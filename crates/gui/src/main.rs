@@ -18,6 +18,7 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 /// 7878, or `HASHHEATER_PORT` (development: run a second app next to the real one).
@@ -82,6 +83,37 @@ fn start_core(core: tauri::State<'_, Arc<Core>>) -> Result<(), String> {
     core.ensure().map_err(|e| e.to_string())
 }
 
+/// Open one of *our own* pages (dashboard, /metrics, JSON endpoints) in the
+/// default browser. Anything else is refused.
+#[tauri::command]
+fn open_in_browser(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    if !path.starts_with('/') || path.contains("://") || path.contains('\\') {
+        return Err("only paths on this HashHeater are allowed".into());
+    }
+    let url = format!("http://localhost:{}{path}", port());
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Show HashHeater's data folder (config, history) in the file manager.
+#[tauri::command]
+fn open_data_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = hashheater_core::config::data_dir().ok_or("no data folder")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Window title that tells test and simulated instances apart from the real one.
+fn window_title() -> String {
+    let sim = std::env::args().any(|a| a == "--sim");
+    let dev = std::env::var_os("HASHHEATER_HOME").is_some() || std::env::var_os("HASHHEATER_PORT").is_some();
+    match (dev, sim) {
+        (true, true) => format!("HashHeater — dev, simulated (port {})", port()),
+        (true, false) => format!("HashHeater — dev (port {})", port()),
+        (false, true) => "HashHeater — simulated".into(),
+        (false, false) => "HashHeater".into(),
+    }
+}
+
 #[derive(Serialize)]
 struct UpdateInfo {
     available: bool,
@@ -142,12 +174,19 @@ fn main() {
     let core_for_exit = core.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
         .manage(core)
-        .invoke_handler(tauri::generate_handler![start_core, check_update, install_update])
+        .invoke_handler(tauri::generate_handler![
+            start_core,
+            check_update,
+            install_update,
+            open_in_browser,
+            open_data_folder
+        ])
         .setup(move |app| {
             let url = format!("http://localhost:{}/", port());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
-                .title("HashHeater")
+                .title(window_title())
                 .inner_size(1180.0, 820.0)
                 .min_inner_size(420.0, 520.0)
                 .initialization_script(&init)

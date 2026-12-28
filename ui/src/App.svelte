@@ -27,6 +27,9 @@
 
   let snap = $state<Snapshot | null>(null)
   let live = $state(false)
+  $effect(() => {
+    document.title = live && snap?.demo ? 'HashHeater — simulated' : 'HashHeater'
+  })
   let starting = $state(false)
   async function start() {
     starting = true

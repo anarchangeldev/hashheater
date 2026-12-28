@@ -23,6 +23,9 @@ export interface UpdateInfo {
 }
 
 export const startCore = () => invoke<void>('start_core')
+/** Open a page of this HashHeater (e.g. "/", "/metrics") in the default browser. */
+export const openInBrowser = (path: string) => window.__TAURI__!.core.invoke<void>('open_in_browser', { path })
+export const openDataFolder = () => invoke<void>('open_data_folder')
 export const checkUpdate = () => invoke<UpdateInfo>('check_update')
 /** Downloads, verifies the signature, installs and restarts the app. */
 export const installUpdate = () => invoke<void>('install_update')

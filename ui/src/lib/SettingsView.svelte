@@ -2,7 +2,35 @@
   import { onMount } from 'svelte'
   import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS } from './settings.svelte'
-  import { checkUpdate, installUpdate, isDesktop } from './desktop'
+  import { checkUpdate, installUpdate, isDesktop, openDataFolder, openInBrowser } from './desktop'
+
+  // Developer mode: click the version 5 times.
+  const DEV_KEY = 'hashheater.dev'
+  let devMode = $state(localStorage.getItem(DEV_KEY) === '1')
+  let clicks = 0
+  let clickTimer: ReturnType<typeof setTimeout> | undefined
+  function versionClick() {
+    clicks += 1
+    clearTimeout(clickTimer)
+    clickTimer = setTimeout(() => (clicks = 0), 1500)
+    if (clicks >= 5) {
+      clicks = 0
+      devMode = !devMode
+      localStorage.setItem(DEV_KEY, devMode ? '1' : '0')
+    }
+  }
+  function open(path: string) {
+    if (isDesktop()) openInBrowser(path)
+    else window.open(path, '_blank', 'noopener')
+  }
+  const DEV_LINKS = [
+    { path: '/metrics', label: 'Prometheus metrics' },
+    { path: '/api/snapshot', label: 'Snapshot (JSON)' },
+    { path: '/api/fleet', label: 'Fleet (JSON)' },
+    { path: '/api/config', label: 'Config (JSON)' },
+    { path: '/api/events?limit=50', label: 'Event log (JSON)' },
+    { path: '/api/history?series=heat_w', label: 'Heat history (JSON)' },
+  ]
 
   let updateMsg = $state('')
   let updateVersion = $state<string | null>(null)
@@ -179,9 +207,12 @@
 
   <section class="card">
     <h3>ℹ️ About</h3>
-    <p class="muted">HashHeater <b class="num">{version ?? 'demo'}</b></p>
+    <p class="muted">HashHeater <button class="ver" title={devMode ? 'Developer mode is on' : ''} onclick={versionClick}>{version ?? 'demo'}</button>{#if devMode}<span class="devtag">dev</span>{/if}</p>
     <p class="muted small">Open source (MIT) · <a href="https://github.com/anarchangeldev/hashheater" target="_blank" rel="noreferrer">github.com/anarchangeldev/hashheater</a></p>
     {#if isDesktop()}
+      <div class="row upd">
+        <button onclick={() => openInBrowser('/')}>Open in browser</button>
+      </div>
       <div class="row upd">
         <button onclick={check} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
         {#if updateVersion}<button class="go" onclick={install}>Install {updateVersion} and restart</button>{/if}
@@ -190,6 +221,19 @@
       <p class="muted small">Updates are signed; the app only installs packages signed with the HashHeater key.</p>
     {/if}
   </section>
+
+  {#if devMode}
+    <section class="card">
+      <h3>🛠️ Developer</h3>
+      <div class="row">
+        {#each DEV_LINKS as l (l.path)}
+          <button onclick={() => open(l.path)}>{l.label}</button>
+        {/each}
+        {#if isDesktop()}<button onclick={openDataFolder}>Open data folder</button>{/if}
+      </div>
+      <p class="muted small">Click the version 5 times to hide this again.</p>
+    </section>
+  {/if}
 
   <footer>
     <span class={['status', saveState]}>
@@ -227,6 +271,8 @@
   .small { font-size: 0.8rem; }
   a { color: var(--ember-2); }
   .upd { margin-top: 12px; }
+  button.ver { all: unset; cursor: default; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+  .devtag { margin-left: 8px; font-size: 0.7rem; color: var(--warn); border: 1px solid #5a4a1f; border-radius: 999px; padding: 1px 8px; }
   button.go { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
   footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 32px; }
