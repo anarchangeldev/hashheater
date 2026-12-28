@@ -84,6 +84,8 @@ The desktop app runs the same engine and dashboard in a window. If
 Run `hashheater serve --lan` on each machine. They find each other on the
 local network (mDNS) and the dashboard's **Fleet** tab shows them together.
 
+<img src="docs/media/fleet.png" alt="Fleet tab: two machines and the total heat of the home" width="820">
+
 > **Privacy:** with `--lan`, anyone on your network can *read* each machine's
 > snapshot — heat, device names and temperatures, and room size and
 > temperature. Changing anything still needs that machine's API token. Use
