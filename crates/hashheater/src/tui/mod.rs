@@ -383,7 +383,7 @@ impl App {
             Some(dk) => vec![
                 Line::from(format!("{:.1} °C", s.room.current_c + dk)).bold(),
                 Line::from(format!("+{dk:.1} °C above room")).fg(MUTED),
-                Line::from("~100 CFM airflow").fg(MUTED),
+                Line::from(format!("~{:.0} CFM airflow", s.heat.airflow_cfm)).fg(MUTED),
             ],
             None => vec![Line::from("airflow unknown").fg(MUTED)],
         };

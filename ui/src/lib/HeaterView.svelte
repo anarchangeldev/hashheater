@@ -67,7 +67,7 @@
         <h3>💨 Exhaust air</h3>
         {#if exhaustC != null}
           <div class="value num">{exhaustC.toFixed(1)} °C</div>
-          <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room{#if snap.heat.airflow_cfm} · ~{Math.round(snap.heat.airflow_cfm)} CFM{/if}</div>
+          <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room{snap.heat.airflow_cfm ? ` · ~${Math.round(snap.heat.airflow_cfm)} CFM` : ''}</div>
         {:else}
           <div class="muted">airflow unknown</div>
         {/if}

@@ -1,33 +1,58 @@
+<div align="center">
+
 # 🔥 HashHeater
 
 **Your PC is a space heater. Make it a useful one.**
 
+[![CI](https://github.com/anarchangeldev/hashheater/actions/workflows/ci.yml/badge.svg)](https://github.com/anarchangeldev/hashheater/actions/workflows/ci.yml)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-ff7a2f)
+![Rust](https://img.shields.io/badge/rust-stable-ffb347)
+[![License: MIT](https://img.shields.io/badge/license-MIT-7bd389)](LICENSE)
+
+<img src="docs/media/dashboard.gif" alt="HashHeater dashboard: a flame, heat output in watts, exhaust air, room forecast and devices" width="820">
+
+</div>
+
 Every watt your computer draws ends up as heat in your room — a PC is a
 100 %-efficient electric heater that happens to compute. HashHeater leans
 into that: it shows how much your PC is heating, learns how your room
-behaves, tells you when it will be warm, and spends the heat on something
-useful — **crypto mining** or **science** (Folding@home, BOINC).
+behaves, tells you when it will be warm, and (soon) spends the heat on
+something useful — **crypto mining** or **science** (Folding@home, BOINC).
 
-> 🚧 Early development. Nothing to download yet.
+> 🚧 Early development: the heater, room model, dashboard, TUI, desktop app
+> and fleet work today; workloads (mining, science) and the thermostat are next.
 
-## Features (planned)
+## A look around
 
-- 🌡️ **Heater dashboard** — heat output in watts, component temperatures,
-  estimated exhaust air temperature, fun comparisons ("0.2 space heaters").
-- 🏠 **Room model** — enter room size, get the max reachable temperature and
-  time to your target. The model **self-calibrates** from measurements and
-  keeps improving over time.
-- ⛏️ **Mining** — XMRig (CPU) and GPU miners, earnings vs. electricity cost.
-- 🧬 **Science** — Folding@home and BOINC with progress and points.
-- 🎛️ **Thermostat** — stop or throttle when the room is warm enough; quiet
-  mode for the night.
-- 🔌 **Works with what you have** — NVIDIA, AMD, Intel, Apple Silicon.
-  Missing sensors or tools never break the app; data shows up as soon as
-  it becomes available. Estimated values are always marked as such.
-- 🖥️ **GUI, TUI and web** — native window on Windows/macOS/Linux, a
-  terminal UI, and a local web dashboard — all the same data.
-- 🏡 **Smart home** — MQTT + Home Assistant auto-discovery, Prometheus.
-- 🌐 **Fleet mode** — see all HashHeaters on your network as one.
+**Terminal UI** — the default when you run `hashheater`:
+
+<img src="docs/media/tui.gif" alt="Terminal UI: animated fire, big wattage, room progress, devices, sensors and settings tabs" width="820">
+
+<table>
+<tr>
+<td width="50%"><img src="docs/media/app-macos.png" alt="Desktop app on macOS"><br><sub><b>Desktop app</b> — the same dashboard in a native window</sub></td>
+<td width="50%"><img src="docs/media/settings.png" alt="Dashboard settings: room, temperatures, electricity, this PC"><br><sub><b>Settings</b> — room, temperatures, electricity, PC assumptions</sub></td>
+</tr>
+</table>
+
+<sub>All pictures use simulated hardware (`--sim`).</sub>
+
+## Features
+
+| | | |
+|---|---|---|
+| 🌡️ **Heater** | heat in watts, exhaust air temperature, fun comparisons | ✅ |
+| 🏠 **Room model** | max reachable temperature, time to target, "📍 it's X °C now" corrections | ✅ |
+| 🔌 **Works with what you have** | NVIDIA, AMD, CPU power and load; missing sensors never break it; estimates are marked | ✅ |
+| 🖥️ **GUI, TUI, web** | desktop app (Win/macOS/Linux), terminal UI, local web dashboard | ✅ |
+| 🌐 **Fleet** | every HashHeater on your network, together | ✅ |
+| 📈 **Prometheus** | `/metrics` for Grafana | ✅ |
+| ⛏️ **Mining** · 🧬 **Science** | XMRig, GPU miners; Folding@home, BOINC; watchdog | 🔜 |
+| 🎛️ **Thermostat** | power-limit control, quiet mode, preheat, spot prices | 🔜 |
+| 🧠 **Self-calibration** | the room model learns from measurements | 🔜 |
+| 🏡 **Smart home** | MQTT, Home Assistant climate entity, notifications | 🔜 |
+
+See the full [roadmap](docs/DESIGN.md#roadmap).
 
 ## Install
 
