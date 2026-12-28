@@ -29,12 +29,43 @@ useful — **crypto mining** or **science** (Folding@home, BOINC).
 - 🏡 **Smart home** — MQTT + Home Assistant auto-discovery, Prometheus.
 - 🌐 **Fleet mode** — see all HashHeaters on your network as one.
 
-## Try it (from source)
+## Install
+
+Grab the latest build from [Releases](../../releases):
+
+| Platform | Desktop app | Command line (TUI, server) |
+|---|---|---|
+| Windows | `HashHeater_x.y.z_x64-setup.exe` or `.msi` | `hashheater-x86_64-pc-windows-msvc.exe` |
+| macOS | `HashHeater_x.y.z_aarch64.dmg` (Apple Silicon) / `_x64.dmg` (Intel) | `hashheater-aarch64-apple-darwin` |
+| Linux | `.AppImage`, `.deb` or `.rpm` | `hashheater-x86_64-unknown-linux-gnu` |
+
+> Builds are not code-signed yet. Windows SmartScreen: *More info → Run anyway*.
+> macOS: right-click the app → *Open* the first time.
+
+## Use it
 
 ```sh
-cargo run -p hashheater -- detect
-cargo run -p hashheater -- watch --room 3.5x5x3 --room-temp 20 --target 23
+hashheater            # terminal dashboard (TUI)
+hashheater serve      # local API + web dashboard at http://localhost:7878
+hashheater detect     # which sensors were found
+hashheater --sim ...  # any of the above on simulated hardware
 ```
+
+The desktop app runs the same engine and dashboard in a window. If
+`hashheater serve` is already running, the app connects to it instead.
+
+## Build from source
+
+Needs Rust (stable) and Node.js 20+.
+
+```sh
+npm --prefix ui ci && npm --prefix ui run build   # dashboard
+cargo install --path crates/hashheater            # CLI / TUI
+cd crates/gui && node ../../ui/node_modules/@tauri-apps/cli/tauri.js build   # desktop app + installers
+```
+
+Linux also needs WebKitGTK for the desktop app:
+`sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`.
 
 ## Docs
 

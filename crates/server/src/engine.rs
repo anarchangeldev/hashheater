@@ -42,7 +42,7 @@ impl Engine {
     }
 
     fn run(mut self) {
-        let mut room_c: Option<f64> = None;
+        let mut room_c = self.resume_room_estimate();
         let mut last_tick = Instant::now();
         let mut last_record = Instant::now() - RECORD_EVERY;
         let mut last_downsample = Instant::now() - DOWNSAMPLE_EVERY;
@@ -87,6 +87,21 @@ impl Engine {
 
             let _ = self.tx.send(Some(Arc::new(snap)));
         }
+    }
+
+    /// Continue from the last stored room estimate instead of starting over.
+    /// While the app was closed the PC was (as far as we know) not heating,
+    /// so the room cooled towards its base temperature in the meantime.
+    fn resume_room_estimate(&self) -> Option<f64> {
+        let store = self.store.as_ref()?;
+        let last = store.latest("room_c").ok()??;
+        let gap = (unix_now() - last.ts as f64).max(0.0);
+        if gap > 7.0 * 86_400.0 {
+            return None; // too old to mean anything
+        }
+        let config = self.config.read().ok()?.clone();
+        let base = config.room.base_c;
+        Some(config.room.model().temperature_after(last.value, base, 0.0, gap))
     }
 
     fn record(&mut self, ts: i64, snap: &Snapshot) {

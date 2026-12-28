@@ -157,6 +157,18 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The most recent point of a series, at any resolution.
+    pub fn latest(&self, series: &str) -> anyhow::Result<Option<Point>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ts, value FROM metrics WHERE series = ?1 ORDER BY ts DESC LIMIT 1",
+                params![series],
+                |r| Ok(Point { ts: r.get(0)?, value: r.get(1)? }),
+            )
+            .optional()?)
+    }
+
     /// Integrate a power series (W) into energy (kWh) over `[from, to]`.
     pub fn energy_kwh(&self, series: &str, from: i64, to: i64) -> anyhow::Result<f64> {
         let pts = self.series(series, from, to)?;
@@ -238,6 +250,15 @@ mod tests {
         let p = s.series("heat_w", 0, 200).unwrap();
         assert_eq!(p.len(), 2);
         assert!(s.series("bad", 0, 200).unwrap().is_empty());
+    }
+
+    #[test]
+    fn latest_point() {
+        let mut s = Store::open_in_memory().unwrap();
+        assert!(s.latest("room_c").unwrap().is_none());
+        s.record(10, &[("room_c", 20.5)]).unwrap();
+        s.record(20, &[("room_c", 21.0)]).unwrap();
+        assert_eq!(s.latest("room_c").unwrap(), Some(Point { ts: 20, value: 21.0 }));
     }
 
     #[test]

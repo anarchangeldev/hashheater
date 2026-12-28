@@ -34,7 +34,11 @@ const FRAME: Duration = Duration::from_millis(80);
 const TABS: [&str; 3] = ["Heater", "Devices", "Sensors"];
 
 pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: Option<PathBuf>) -> anyhow::Result<()> {
-    let (engine, latest) = Engine::new(hub, sim, config.clone(), None);
+    // Record history too (and resume the room estimate); same DB as the server.
+    let db = hashheater_core::storage::default_db_path()
+        .map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
+        .and_then(|p| hashheater_core::storage::Store::open(&p).ok());
+    let (engine, latest) = Engine::new(hub, sim, config.clone(), db);
     engine.spawn();
     let mut app = App {
         latest,
