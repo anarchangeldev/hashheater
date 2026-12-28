@@ -156,6 +156,14 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 ### Phase 6 — Room intelligence
 - 🔴 Online calibration of the room model (RLS / Kalman), confidence in UI
 - 🟠 Two-node model (air + walls)
+- 🔴 Separate boundaries instead of one base temperature: outdoors (outer
+  walls + windows), unheated space (cellar/attic), heated neighbours — each
+  with its own area and loss; a cold cellar under a large floor can be the
+  biggest loss
+- 🔴 Machines in the same room: the room model uses the fleet's total heat
+  for all members assigned to that room, not just this machine's
+- 🟠 Other heat sources (space heater, radiator, people) as on/off inputs,
+  recorded with every correction so calibration isn't fooled by them
 - 🔴 Outdoor temperature from Open-Meteo (location in config)
 - 🟠 Room thermometers (USB/BLE, HA, MQTT), smart plug for real wall power
 - 🟠 Humidity: feels-like temperature, dew point, condensation warning
