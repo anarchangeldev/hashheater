@@ -101,6 +101,8 @@ export interface WorkloadStatus {
   hint_max_w: number | null
   since: number | null
   stopped: { ts: number; reason: string } | null
+  /** Why the heat load can't start here (e.g. code "no_cpu_temp"); missing from older cores. */
+  blocked?: { code: string; message: string } | null
   modes: { mode: WorkloadMode; availability: Availability }[]
 }
 

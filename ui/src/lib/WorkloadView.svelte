@@ -43,8 +43,11 @@
     { mode: 'mining', label: 'Mining', icon: '⛏️' },
   ]
   const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
-  const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available'
+  const blockedFor = (m: WorkloadMode) => (m === 'heat' && w?.mode !== 'heat' ? (w?.blocked ?? null) : null)
+  const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available' && !blockedFor(m)
   const modeHint = (m: WorkloadMode) => {
+    const b = blockedFor(m)
+    if (b) return b.message
     const a = availability(m)
     return a && a.state === 'unavailable' ? (a.hint ?? a.reason) : ''
   }
@@ -144,7 +147,11 @@
           <p class="warn">{w.stopped?.reason}</p>
         {:else}
           <div class="big off">Off</div>
-          <p class="muted">Nothing is running. Pick Heat to turn spare power into warmth.</p>
+          {#if w.blocked}
+            <p class="warn">The heat load can't start on this machine — see below.</p>
+          {:else}
+            <p class="muted">Nothing is running. Pick Heat to turn spare power into warmth.</p>
+          {/if}
         {/if}
       </div>
       <div class="state">
@@ -163,10 +170,14 @@
             title={modeHint(m.mode) || m.label}
             onclick={() => send({ mode: m.mode })}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if !modeReady(m.mode)}<small>soon</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if availability(m.mode)?.state === 'unavailable'}<small>soon</small>{/if}
           </button>
         {/each}
       </div>
+
+      {#if w.blocked}
+        <div class="blocked" role="status">⚠ {w.blocked.message}</div>
+      {/if}
 
       <label class="slider">
         <span>Intensity <b class="num">{Math.round(intensity)} %</b></span>
@@ -214,7 +225,11 @@
 
       <section class="card">
         <h3>Component guard</h3>
-        <p class={w.guard.state === 'ok' ? 'ok' : 'warn'}>{w.guard.state === 'ok' ? '✓ ' : '⚠ '}{describeGuard(w.guard)}</p>
+        {#if w.blocked && w.guard.state === 'ok'}
+          <p class="warn">⚠ A temperature the heat load needs is missing ({w.blocked.code}) — blocked.</p>
+        {:else}
+          <p class={w.guard.state === 'ok' ? 'ok' : 'warn'}>{w.guard.state === 'ok' ? '✓ ' : '⚠ '}{describeGuard(w.guard)}</p>
+        {/if}
         <ul class="temps">
           {#each guarded as g (g.d.id)}
             <li>
@@ -310,6 +325,7 @@
   .limits { display: grid; gap: 6px; margin: 10px 0; }
   .limits label { display: grid; grid-template-columns: 1fr 80px 24px; gap: 8px; align-items: center; font-size: 0.9rem; }
   .limits input { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+  .blocked { margin-top: 14px; padding: 12px 14px; border: 1px solid #5a4a1f; border-radius: 12px; background: rgba(255, 204, 77, 0.06); color: var(--warn); font-size: 0.9rem; line-height: 1.5; }
   .onstart { display: flex; gap: 10px; align-items: center; font-size: 0.9rem; color: var(--muted); margin-top: 10px; }
   .onstart select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
   .note { border-color: #5a4a1f; background: linear-gradient(180deg, rgba(255, 204, 77, 0.05), var(--panel)); }

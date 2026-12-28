@@ -548,7 +548,10 @@ fn workload_line(s: &Snapshot) -> Line<'static> {
     match w.state {
         RunState::Off => {
             spans.push("off".fg(MUTED));
-            spans.push(format!(" · press w to start at {:.0} %", w.intensity_pct).fg(LINE));
+            match &w.blocked {
+                Some(b) => spans.push(format!(" · {}", b.message).fg(WARN)),
+                None => spans.push(format!(" · press w to start at {:.0} %", w.intensity_pct).fg(LINE)),
+            }
         }
         RunState::Running => {
             spans.push(format!("running {:.0} %", w.effective_pct).fg(EMBER_2).bold());
@@ -704,6 +707,15 @@ mod tests {
                 assert!(out.contains("HashHeater"), "{w}x{h} tab {tab}");
             }
         }
+        // A machine without CPU temperature says why heating is off.
+        let mut blocked = app();
+        if let Some(s) = blocked.snap.as_mut() {
+            Arc::make_mut(s).workload.blocked = Some(hashheater_core::workload::Blocked {
+                code: "no_cpu_temp",
+                message: "CPU temperature not available".into(),
+            });
+        }
+        assert!(render(&mut blocked, 200, 34).contains("CPU temperature not available"));
         let mut shown = app();
         shown.tab = std::env::var("SHOW_TUI_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
         let out = render(&mut shown, 120, 34);

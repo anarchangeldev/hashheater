@@ -84,8 +84,38 @@ impl GuardState {
                 format!("{name} at {temp_c:.0} °C (limit {stop_c:.0} °C) — resumes below {rearm_c:.0} °C")
             }
             GuardState::Stale { age_s } => format!("no fresh sensor data for {age_s:.0} s"),
-            GuardState::MissingSensor { what } => format!("{what} — not heating without it"),
+            GuardState::MissingSensor { what } => what.clone(),
         }
+    }
+}
+
+/// Short code for a missing temperature, e.g. `no_cpu_temp`.
+pub fn missing_code(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Cpu => "no_cpu_temp",
+        DeviceKind::Gpu => "no_gpu_temp",
+        DeviceKind::Storage => "no_drive_temp",
+        DeviceKind::Board => "no_board_temp",
+    }
+}
+
+/// Why a workload can't run without this kind's temperature, and what to do.
+pub fn missing_message(kind: DeviceKind) -> String {
+    match kind {
+        DeviceKind::Cpu => {
+            if cfg!(windows) {
+                "CPU temperature not available — start LibreHardwareMonitor with its web server on \
+                 (Options → Remote Web Server, port 8085). The heat load stays off for safety."
+                    .into()
+            } else if cfg!(target_os = "macos") {
+                "CPU temperature not available on this Mac — the heat load stays off for safety.".into()
+            } else {
+                "CPU temperature not available on this system yet — the heat load stays off for safety.".into()
+            }
+        }
+        DeviceKind::Gpu => "GPU temperature not available — the heat load stays off for safety.".into(),
+        DeviceKind::Storage => "Drive temperature not available — the heat load stays off for safety.".into(),
+        DeviceKind::Board => "Board temperature not available — the heat load stays off for safety.".into(),
     }
 }
 
@@ -149,7 +179,7 @@ impl ComponentGuard {
             if now.duration_since(since) >= FORGET_MISSING_AFTER {
                 return false; // removed (or gone for good): stop waiting for it
             }
-            missing.get_or_insert_with(|| format!("{name}: temperature reading lost"));
+            missing.get_or_insert_with(|| format!("{name}: temperature reading lost — paused until it's back"));
             true
         });
 
@@ -194,13 +224,7 @@ impl ComponentGuard {
 
         for kind in required {
             if !guarded.iter().any(|(d, _, _)| d.kind == *kind) {
-                let what = match kind {
-                    DeviceKind::Cpu => "No CPU temperature (on Windows, run LibreHardwareMonitor)",
-                    DeviceKind::Gpu => "No GPU temperature",
-                    DeviceKind::Storage => "No drive temperature",
-                    DeviceKind::Board => "No board temperature",
-                };
-                return GuardState::MissingSensor { what: what.into() };
+                return GuardState::MissingSensor { what: missing_message(*kind) };
             }
         }
         if let Some(what) = missing {

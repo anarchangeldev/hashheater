@@ -111,7 +111,10 @@ impl SensorProvider for SimProvider {
 
         let mut cpu = DeviceSample::new("sim:cpu", DeviceKind::Cpu, "Simulated CPU");
         cpu.power_w = Some(Reading::measured(self.cpu_power));
-        cpu.temp_c = Some(Reading::measured(self.cpu_temp));
+        // `HASHHEATER_SIM_NO_CPU_TEMP=1`: a machine without a CPU temperature (e.g. a Mac).
+        if std::env::var_os("HASHHEATER_SIM_NO_CPU_TEMP").is_none() {
+            cpu.temp_c = Some(Reading::measured(self.cpu_temp));
+        }
         cpu.load_pct = Some(l);
         Ok(vec![gpu, cpu])
     }

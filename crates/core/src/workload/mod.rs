@@ -210,6 +210,14 @@ pub struct StopInfo {
     pub reason: String,
 }
 
+/// Why the heat load can't run on this machine right now (shown even while off).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Blocked {
+    /// e.g. `no_cpu_temp`.
+    pub code: &'static str,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ModeInfo {
     pub mode: Mode,
@@ -239,6 +247,8 @@ pub struct WorkloadStatus {
     pub since: Option<f64>,
     /// The last time it stopped and why.
     pub stopped: Option<StopInfo>,
+    /// Set when the heat load can't start here (e.g. no CPU temperature).
+    pub blocked: Option<Blocked>,
     pub modes: Vec<ModeInfo>,
 }
 
@@ -258,6 +268,7 @@ impl Default for WorkloadStatus {
             hint_max_w: None,
             since: None,
             stopped: None,
+            blocked: None,
             modes: Vec::new(),
         }
     }
@@ -291,6 +302,7 @@ pub struct WorkloadManager {
     baseline_w: Option<f64>,
     added_w: Option<Reading>,
     hint_max_w: Option<f64>,
+    blocked: Option<Blocked>,
     events: Vec<WorkloadEvent>,
 }
 
@@ -310,6 +322,7 @@ impl WorkloadManager {
             baseline_w: None,
             added_w: None,
             hint_max_w: None,
+            blocked: None,
             events: Vec::new(),
         };
         if cfg.on_start == OnStart::Resume && cfg.last_mode != Mode::Off {
@@ -371,6 +384,9 @@ impl WorkloadManager {
             if let Availability::Unavailable { reason, .. } = self.mode_availability(m) {
                 return Err(format!("{} mode is not available: {reason}", m.label()));
             }
+            if let (Mode::Heat, Some(b)) = (m, &self.blocked) {
+                return Err(b.message.clone());
+            }
         }
         if let Some(p) = intensity_pct {
             let new = p / 100.0;
@@ -417,6 +433,13 @@ impl WorkloadManager {
         ts: f64,
     ) {
         self.limits = cfg.guard;
+        // Can the heat load run here at all? Known even while off, so UIs can say so.
+        self.blocked = self
+            .heat
+            .heats()
+            .iter()
+            .find(|k| !devices.iter().any(|d| d.kind == **k && d.temp_c.is_some_and(|t| t.value.is_finite())))
+            .map(|k| Blocked { code: guard::missing_code(*k), message: guard::missing_message(*k) });
         let age = self.last_tick.map(|t| now.saturating_duration_since(t)).unwrap_or_default();
         let dt = age.as_secs_f64().max(0.0);
         self.last_tick = Some(now);
@@ -520,6 +543,7 @@ impl WorkloadManager {
             hint_max_w: self.hint_max_w,
             since: self.since,
             stopped: self.stopped.clone(),
+            blocked: self.blocked.clone(),
             modes: [Mode::Off, Mode::Heat, Mode::Science, Mode::Mining]
                 .into_iter()
                 .map(|m| ModeInfo { mode: m, availability: self.mode_availability(m) })
@@ -688,6 +712,25 @@ mod tests {
         tick(&mut m, 95.0, Instant::now(), 100.0);
         assert_eq!(p.starts.load(Ordering::SeqCst), 0, "too hot: stays off");
         assert_eq!(m.status().state, RunState::Paused);
+    }
+
+    #[test]
+    fn no_cpu_temperature_blocks_heat_mode_with_a_reason() {
+        let (mut m, p, t0) = setup();
+        let mut d = cpu(50.0);
+        d[0].temp_c = None;
+        m.tick(&d, None, &WorkloadConfig::default(), t0, 0.0);
+        let b = m.status().blocked.expect("blocked while off");
+        assert_eq!(b.code, "no_cpu_temp");
+        assert!(b.message.contains("CPU temperature not available"));
+        assert_eq!(m.set(Some(Mode::Heat), None, 0.0), Err(b.message));
+        assert_eq!(m.mode(), Mode::Off);
+        // Temperature back: allowed again.
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+        assert!(m.status().blocked.is_none());
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0 + Duration::from_secs(2), 100.0);
+        assert_eq!(p.starts.load(Ordering::SeqCst), 1);
     }
 
     #[test]
