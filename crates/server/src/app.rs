@@ -62,10 +62,19 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
     let observation = engine.observation();
+    let activity = engine.activity();
     engine.spawn();
 
-    let state =
-        AppState { latest, config: shared, config_path, store: reader, guard, observation, fleet: fleet.clone() };
+    let state = AppState {
+        latest,
+        config: shared,
+        config_path,
+        store: reader,
+        guard,
+        observation,
+        activity,
+        fleet: fleet.clone(),
+    };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());
     fleet.restore(saved_fleet.enabled, saved_fleet.networks);

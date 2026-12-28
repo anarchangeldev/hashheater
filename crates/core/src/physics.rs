@@ -142,6 +142,89 @@ impl RoomModel {
     }
 }
 
+/// Volumetric heat capacity of air × 1/3600: W per (m³/h · K).
+pub const AIR_W_PER_M3H_K: f64 = AIR_DENSITY * AIR_CP / 3600.0;
+
+/// What is on the other side of a surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryKind {
+    /// Outside air: outer walls, windows, roof.
+    Outdoor,
+    /// Unheated space: cellar, attic, garage, stairwell.
+    Unheated,
+    /// Heated rooms or flats next door, above or below.
+    Heated,
+}
+
+/// One surface of the room, e.g. "window", 2 m², U = 2.8 W/(m²·K).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Boundary {
+    pub name: String,
+    pub kind: BoundaryKind,
+    pub area_m2: f64,
+    /// Thermal transmittance, W/(m²·K).
+    pub u_value: f64,
+}
+
+/// Temperatures on the other side of the boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Surroundings {
+    pub outdoor_c: f64,
+    pub unheated_c: f64,
+    pub heated_c: f64,
+    /// Natural air exchange with outside (infiltration), per hour.
+    pub air_changes_per_h: f64,
+}
+
+impl Default for Surroundings {
+    fn default() -> Self {
+        Self { outdoor_c: 5.0, unheated_c: 10.0, heated_c: 20.0, air_changes_per_h: 0.5 }
+    }
+}
+
+impl Surroundings {
+    fn temp(&self, kind: BoundaryKind) -> f64 {
+        match kind {
+            BoundaryKind::Outdoor => self.outdoor_c,
+            BoundaryKind::Unheated => self.unheated_c,
+            BoundaryKind::Heated => self.heated_c,
+        }
+    }
+}
+
+/// Air changes per hour while a window is wide open (airing).
+pub const AIRING_AIR_CHANGES_PER_H: f64 = 10.0;
+
+/// Losses through each boundary and through air exchange, combined into one
+/// loss coefficient and the temperature the room would settle at without
+/// any internal heat (the UA-weighted mean of the surroundings).
+///
+/// Returns `(UA in W/K, base temperature in °C)`.
+pub fn boundary_losses(
+    geometry: RoomGeometry,
+    boundaries: &[Boundary],
+    s: &Surroundings,
+    extra_air_changes_per_h: f64,
+) -> (f64, f64) {
+    let mut ua = 0.0;
+    let mut weighted = 0.0;
+    for b in boundaries {
+        let u = (b.u_value.max(0.0)) * b.area_m2.max(0.0);
+        ua += u;
+        weighted += u * s.temp(b.kind);
+    }
+    let ach = (s.air_changes_per_h + extra_air_changes_per_h).max(0.0);
+    let vent = AIR_W_PER_M3H_K * geometry.volume_m3() * ach;
+    ua += vent;
+    weighted += vent * s.outdoor_c;
+    if ua <= 0.0 {
+        return (0.0, s.heated_c);
+    }
+    (ua, weighted / ua)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +253,24 @@ mod tests {
         assert!((reached - 23.0).abs() < 1e-6);
         // A few hours, not minutes and not days.
         assert!((3600.0..12.0 * 3600.0).contains(&t), "{t}");
+    }
+
+    #[test]
+    fn boundaries_weight_the_base_temperature() {
+        let g = RoomGeometry { width_m: 4.0, length_m: 5.0, height_m: 2.5 }; // 50 m³
+        let b = vec![
+            Boundary { name: "window".into(), kind: BoundaryKind::Outdoor, area_m2: 2.0, u_value: 3.0 },
+            Boundary { name: "floor".into(), kind: BoundaryKind::Unheated, area_m2: 20.0, u_value: 1.0 },
+            Boundary { name: "ceiling".into(), kind: BoundaryKind::Heated, area_m2: 20.0, u_value: 1.0 },
+        ];
+        let s = Surroundings { outdoor_c: 0.0, unheated_c: 10.0, heated_c: 20.0, air_changes_per_h: 0.0 };
+        let (ua, base) = boundary_losses(g, &b, &s, 0.0);
+        assert!((ua - 46.0).abs() < 1e-9, "{ua}");
+        assert!((base - (0.0 * 6.0 + 10.0 * 20.0 + 20.0 * 20.0) / 46.0).abs() < 1e-9, "{base}");
+        // Airing adds a big loss to the outdoor temperature.
+        let (ua_airing, base_airing) = boundary_losses(g, &b, &s, AIRING_AIR_CHANGES_PER_H);
+        assert!(ua_airing > ua + 150.0, "{ua_airing}");
+        assert!(base_airing < base - 5.0, "{base_airing}");
     }
 
     #[test]

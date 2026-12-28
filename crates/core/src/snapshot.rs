@@ -1,6 +1,6 @@
 //! The one message every UI renders. Mirrors `ui/src/lib/types.ts`.
 
-use crate::config::Config;
+use crate::config::{Config, RoomActivity};
 use crate::heat::{self, HeatSummary, RoomForecast};
 use crate::sensors::{DeviceSample, ProviderStatus};
 use serde::Serialize;
@@ -12,6 +12,14 @@ pub struct RoomState {
     pub height_m: f64,
     pub current_c: f64,
     pub target_c: f64,
+    /// Where the room settles without internal heat (computed from the
+    /// boundaries when they are described).
+    pub base_c: f64,
+    /// Whether the forecast uses described boundaries (true) or the simple preset.
+    pub detailed: bool,
+    pub activity: RoomActivity,
+    /// Heat from other sources right now (space heater), W.
+    pub other_heat_w: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,10 +47,12 @@ impl Snapshot {
         providers: Vec<ProviderStatus>,
         config: &Config,
         room_c: f64,
+        activity: RoomActivity,
     ) -> Self {
         let heat = heat::summarize(&devices, &config.heat);
         let r = &config.room;
-        let forecast = heat::forecast(&r.model(), room_c, r.base_c, heat.heat_w.value, r.target_c);
+        let th = r.thermal(activity);
+        let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
         Self {
             ts,
             demo,
@@ -56,6 +66,10 @@ impl Snapshot {
                 height_m: r.geometry.height_m,
                 current_c: room_c,
                 target_c: r.target_c,
+                base_c: th.base_c,
+                detailed: !r.boundaries.is_empty(),
+                activity,
+                other_heat_w: th.extra_heat_w,
             },
             forecast,
         }

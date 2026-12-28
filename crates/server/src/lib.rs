@@ -67,7 +67,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use engine::{LatestSnapshot, RoomObservation, SharedConfig};
+use engine::{ActivityHandle, LatestSnapshot, RoomObservation, SharedConfig};
 use hashheater_core::config::Config;
 use hashheater_core::storage::Store;
 use security::Guard;
@@ -85,7 +85,7 @@ pub struct AppState {
     pub store: Option<Arc<Mutex<Store>>>,
     pub guard: Arc<Guard>,
     pub observation: RoomObservation,
-    /// Other HashHeaters on the LAN (`--lan` only).
+    pub activity: ActivityHandle,
     /// Fleet on/off and the other members.
     pub fleet: Arc<lan::FleetControl>,
 }
@@ -96,6 +96,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/ws", get(ws))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/room/observe", post(observe_room))
+        .route("/api/room/activity", post(set_activity))
         .route("/api/fleet", get(fleet_view).put(set_fleet))
         .route("/api/fleet/members/{name}", axum::routing::delete(forget_member))
         .route("/api/history", get(history))
@@ -323,6 +324,29 @@ async fn forget_member(
 }
 
 #[derive(Deserialize)]
+struct ActivityChange {
+    airing: Option<bool>,
+    space_heater: Option<bool>,
+}
+
+/// "I'm airing the room" / "the space heater is on" — changes the model
+/// right away and is logged for calibration.
+async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): Json<ActivityChange>) -> Response {
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let now = st.activity.update(|a| {
+        if let Some(v) = c.airing {
+            a.airing = v;
+        }
+        if let Some(v) = c.space_heater {
+            a.space_heater = v;
+        }
+    });
+    Json(now).into_response()
+}
+
+#[derive(Deserialize)]
 struct HistoryQuery {
     series: String,
     from: Option<i64>,
@@ -412,8 +436,15 @@ mod tests {
         let config = Arc::new(RwLock::new(Config::default()));
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
-        let snap =
-            hashheater_core::snapshot::Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0);
+        let snap = hashheater_core::snapshot::Snapshot::build(
+            0.0,
+            true,
+            devices,
+            hub.statuses(),
+            &Config::default(),
+            20.0,
+            Default::default(),
+        );
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
         let guard = Arc::new(Guard::new(vec![], "x".repeat(48)));
@@ -424,6 +455,7 @@ mod tests {
             store: None,
             guard: guard.clone(),
             observation: RoomObservation::default(),
+            activity: ActivityHandle::default(),
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),

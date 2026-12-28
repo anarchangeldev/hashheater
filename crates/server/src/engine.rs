@@ -3,7 +3,7 @@
 //!
 //! Runs on its own OS thread — sensor libraries are blocking.
 
-use hashheater_core::config::Config;
+use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
@@ -18,6 +18,25 @@ pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
 /// estimate. The engine takes it on its next tick.
 #[derive(Clone, Default)]
 pub struct RoomObservation(Arc<Mutex<Option<f64>>>);
+
+/// What's going on in the room (airing, space heater), shared with the API.
+#[derive(Clone, Default)]
+pub struct ActivityHandle(Arc<Mutex<RoomActivity>>);
+
+impl ActivityHandle {
+    pub fn get(&self) -> RoomActivity {
+        self.0.lock().map(|a| *a).unwrap_or_default()
+    }
+    pub fn update(&self, f: impl FnOnce(&mut RoomActivity)) -> RoomActivity {
+        match self.0.lock() {
+            Ok(mut a) => {
+                f(&mut a);
+                *a
+            }
+            Err(_) => RoomActivity::default(),
+        }
+    }
+}
 
 impl RoomObservation {
     pub fn set(&self, temp_c: f64) {
@@ -45,12 +64,29 @@ pub struct Engine {
     store: Option<Store>,
     tx: watch::Sender<Option<Arc<Snapshot>>>,
     observation: RoomObservation,
+    activity: ActivityHandle,
 }
 
 impl Engine {
     pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
-        (Self { hub, demo, config, store, tx, observation: RoomObservation::default() }, rx)
+        (
+            Self {
+                hub,
+                demo,
+                config,
+                store,
+                tx,
+                observation: RoomObservation::default(),
+                activity: ActivityHandle::default(),
+            },
+            rx,
+        )
+    }
+
+    /// Handle for airing / space heater on and off.
+    pub fn activity(&self) -> ActivityHandle {
+        self.activity.clone()
     }
 
     /// Handle for sending room temperature corrections to this engine.
@@ -65,6 +101,7 @@ impl Engine {
 
     fn run(mut self) {
         let mut room_c = self.resume_room_estimate();
+        let mut last_activity = self.activity.get();
         let mut last_tick = Instant::now();
         let mut last_record = Instant::now() - RECORD_EVERY;
         let mut last_downsample = Instant::now() - DOWNSAMPLE_EVERY;
@@ -85,8 +122,10 @@ impl Engine {
             let config = self.config.read().map(|c| c.clone()).unwrap_or_default();
 
             // No room thermometer yet: advance the model's own estimate.
-            let heat_w = hashheater_core::heat::summarize(&devices, &config.heat).heat_w.value;
-            let base = config.room.base_c;
+            let activity = self.activity.get();
+            let thermal = config.room.thermal(activity);
+            let heat_w = hashheater_core::heat::summarize(&devices, &config.heat).heat_w.value + thermal.extra_heat_w;
+            let base = thermal.base_c;
             let current = room_c.unwrap_or(base);
             let ts = unix_now();
             let next = match self.observation.take() {
@@ -95,11 +134,15 @@ impl Engine {
                     self.log_observation(ts as i64, current, observed);
                     observed
                 }
-                None => config.room.model().temperature_after(current, base, heat_w, dt),
+                None => thermal.model.temperature_after(current, base, heat_w, dt),
             };
             room_c = Some(next);
 
-            let snap = Snapshot::build(ts, self.demo, devices, providers, &config, next);
+            if activity != last_activity {
+                self.log_activity(ts as i64, last_activity, activity, next);
+                last_activity = activity;
+            }
+            let snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity);
 
             if now - last_record >= RECORD_EVERY {
                 last_record = now;
@@ -129,8 +172,35 @@ impl Engine {
             return None; // too old to mean anything
         }
         let config = self.config.read().ok()?.clone();
-        let base = config.room.base_c;
-        Some(config.room.model().temperature_after(last.value, base, 0.0, gap))
+        let th = config.room.thermal(RoomActivity::default());
+        Some(th.model.temperature_after(last.value, th.base_c, 0.0, gap))
+    }
+
+    /// Airing / space heater changes go to the event log, so calibration can
+    /// leave those periods out (or model them).
+    fn log_activity(&mut self, ts: i64, before: RoomActivity, now: RoomActivity, room_c: f64) {
+        let Some(store) = self.store.as_mut() else { return };
+        let mut changes = Vec::new();
+        if before.airing != now.airing {
+            changes.push(if now.airing {
+                ("room.airing.start", "Airing started")
+            } else {
+                ("room.airing.stop", "Airing stopped")
+            });
+        }
+        if before.space_heater != now.space_heater {
+            changes.push(if now.space_heater {
+                ("room.heater.on", "Space heater on")
+            } else {
+                ("room.heater.off", "Space heater off")
+            });
+        }
+        let data = serde_json::json!({ "room_c": room_c, "airing": now.airing, "space_heater": now.space_heater });
+        for (kind, msg) in changes {
+            if let Err(e) = store.log_event(ts, Level::Info, kind, msg, Some(&data)) {
+                tracing::warn!("logging activity failed: {e}");
+            }
+        }
     }
 
     fn log_observation(&mut self, ts: i64, estimated: f64, observed: f64) {

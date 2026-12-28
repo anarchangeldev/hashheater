@@ -1,7 +1,7 @@
 //! User configuration, stored as JSON in the OS config directory.
 
 use crate::heat::HeatAssumptions;
-use crate::physics::{Construction, Insulation, RoomGeometry, RoomModel};
+use crate::physics::{self, Boundary, Construction, Insulation, RoomGeometry, RoomModel, Surroundings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -11,9 +11,16 @@ pub struct RoomConfig {
     pub geometry: RoomGeometry,
     pub insulation: Insulation,
     pub construction: Construction,
-    /// Room temperature without the PC running, °C.
+    /// Room temperature without the PC running, °C. Used only while no
+    /// boundaries are described; otherwise computed from them.
     pub base_c: f64,
     pub target_c: f64,
+    /// Walls, windows, floor, ceiling and what's behind them. Empty = the
+    /// simple insulation preset + `base_c`.
+    pub boundaries: Vec<Boundary>,
+    pub surroundings: Surroundings,
+    /// Power of a portable heater in the room, W (used while it's on).
+    pub space_heater_w: f64,
 }
 
 impl Default for RoomConfig {
@@ -24,13 +31,57 @@ impl Default for RoomConfig {
             construction: Construction::Medium,
             base_c: 20.0,
             target_c: 23.0,
+            boundaries: Vec::new(),
+            surroundings: Surroundings::default(),
+            space_heater_w: 2000.0,
         }
     }
 }
 
+/// Things going on in the room right now that the model must know about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomActivity {
+    /// A window is wide open.
+    pub airing: bool,
+    /// The portable heater is running.
+    pub space_heater: bool,
+}
+
+/// The room model for the current moment.
+#[derive(Debug, Clone, Copy)]
+pub struct Thermal {
+    pub model: RoomModel,
+    /// Where the room settles without any internal heat, °C.
+    pub base_c: f64,
+    /// Heat from other sources (space heater), W.
+    pub extra_heat_w: f64,
+}
+
 impl RoomConfig {
+    /// The model with no activity (no airing, no heater).
     pub fn model(&self) -> RoomModel {
-        RoomModel::estimate(self.geometry, self.insulation, self.construction)
+        self.thermal(RoomActivity::default()).model
+    }
+
+    pub fn thermal(&self, activity: RoomActivity) -> Thermal {
+        let simple = RoomModel::estimate(self.geometry, self.insulation, self.construction);
+        let airing_ach = if activity.airing { physics::AIRING_AIR_CHANGES_PER_H } else { 0.0 };
+        let extra_heat_w = if activity.space_heater { self.space_heater_w.max(0.0) } else { 0.0 };
+        if self.boundaries.is_empty() {
+            // Simple model: airing adds outside-air loss on top of the preset.
+            let vent = physics::AIR_W_PER_M3H_K * self.geometry.volume_m3() * airing_ach;
+            let ua = simple.loss_w_per_k + vent;
+            let base = (simple.loss_w_per_k * self.base_c + vent * self.surroundings.outdoor_c) / ua;
+            return Thermal { model: RoomModel { loss_w_per_k: ua, ..simple }, base_c: base, extra_heat_w };
+        }
+        let (ua, base) = physics::boundary_losses(self.geometry, &self.boundaries, &self.surroundings, airing_ach);
+        let ua = ua.max(1.0);
+        Thermal {
+            model: RoomModel { heat_capacity_j_per_k: simple.heat_capacity_j_per_k, loss_w_per_k: ua },
+            base_c: base,
+            extra_heat_w,
+        }
     }
 }
 
@@ -81,9 +132,28 @@ impl Config {
             ("case airflow", self.heat.case_airflow_cfm, 1.0, 2000.0),
             ("rest of system", self.heat.rest_of_system_w, 0.0, 1000.0),
             ("electricity price", self.electricity.price_per_kwh, 0.0, 10_000.0),
+            ("outdoor temperature", self.room.surroundings.outdoor_c, -50.0, 50.0),
+            ("unheated space temperature", self.room.surroundings.unheated_c, -50.0, 50.0),
+            ("neighbour temperature", self.room.surroundings.heated_c, -10.0, 40.0),
+            ("air changes", self.room.surroundings.air_changes_per_h, 0.0, 20.0),
+            ("space heater power", self.room.space_heater_w, 0.0, 10_000.0),
         ] {
             if !(v.is_finite() && (lo..=hi).contains(&v)) {
                 return Err(format!("{name} must be between {lo} and {hi}"));
+            }
+        }
+        if self.room.boundaries.len() > 50 {
+            return Err("at most 50 boundaries".into());
+        }
+        for b in &self.room.boundaries {
+            if !(b.area_m2.is_finite() && (0.0..=500.0).contains(&b.area_m2)) {
+                return Err(format!("{}: area must be between 0 and 500 m²", b.name));
+            }
+            if !(b.u_value.is_finite() && (0.0..=10.0).contains(&b.u_value)) {
+                return Err(format!("{}: U-value must be between 0 and 10 W/(m²·K)", b.name));
+            }
+            if b.name.len() > 60 {
+                return Err("boundary names can be at most 60 characters".into());
             }
         }
         let c = &self.electricity.currency;

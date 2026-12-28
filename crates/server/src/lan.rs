@@ -34,9 +34,148 @@ const RECHECK_EVERY: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeAddr {
     pub ip: Ipv4Addr,
-    /// e.g. "192.168.1.0/24"
+    /// Identifies the network for consent: subnet + the router's MAC, e.g.
+    /// "192.168.1.0/24 via 3c:84:6a:00:00:01". Subnets alone repeat
+    /// everywhere (every iPhone hotspot is 172.20.10.0/28).
     pub network: String,
+    pub subnet: String,
+    /// MAC address of the default gateway on this interface, if any.
+    pub router: Option<String>,
     pub interface: String,
+}
+
+fn network_key(subnet: &str, router: Option<&str>) -> String {
+    match router {
+        Some(mac) => format!("{subnet} via {mac}"),
+        None => format!("{subnet} (no router)"),
+    }
+}
+
+/// "AA-BB-CC-DD-EE-FF" / "aa:bb:cc:dd:ee:ff" / "a:b:c:d:e:f" → "aa:bb:cc:dd:ee:ff".
+fn normalize_mac(raw: &str) -> Option<String> {
+    let parts: Vec<&str> = raw.trim().split([':', '-']).collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(6);
+    for p in parts {
+        let v = u8::from_str_radix(p, 16).ok()?;
+        out.push(format!("{v:02x}"));
+    }
+    let mac = out.join(":");
+    // Incomplete ARP entries show up as all zeros or broadcast.
+    (mac != "00:00:00:00:00:00" && mac != "ff:ff:ff:ff:ff:ff").then_some(mac)
+}
+
+/// Interface name → MAC of its default gateway. Cached briefly.
+pub fn gateway_macs() -> HashMap<String, String> {
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, HashMap<String, String>)>> = Mutex::new(None);
+    let Ok(mut cache) = CACHE.lock() else { return HashMap::new() };
+    if let Some((at, v)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return v.clone();
+        }
+    }
+    let v = detect_gateways();
+    *cache = Some((Instant::now(), v.clone()));
+    v
+}
+
+#[cfg(windows)]
+fn detect_gateways() -> HashMap<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+        Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | \
+        Where-Object NextHop -ne '0.0.0.0' | ForEach-Object { \
+          $n = Get-NetNeighbor -IPAddress $_.NextHop -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue | Select-Object -First 1; \
+          if ($n) { \"$($_.InterfaceAlias)`t$($n.LinkLayerAddress)\" } }";
+    let Ok(out) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return HashMap::new();
+    };
+    parse_tab_pairs(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_tab_pairs(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let (iface, mac) = l.split_once('\t')?;
+            Some((iface.trim().to_string(), normalize_mac(mac)?))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn detect_gateways() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for dev in physical_interfaces().unwrap_or_default() {
+        let Ok(r) = std::process::Command::new("/usr/sbin/ipconfig").args(["getoption", &dev, "router"]).output()
+        else {
+            continue;
+        };
+        let gw = String::from_utf8_lossy(&r.stdout).trim().to_string();
+        if gw.parse::<Ipv4Addr>().is_err() {
+            continue;
+        }
+        if let Ok(a) = std::process::Command::new("/usr/sbin/arp").args(["-n", &gw]).output() {
+            if let Some(mac) = parse_arp_line(&String::from_utf8_lossy(&a.stdout)) {
+                out.insert(dev, mac);
+            }
+        }
+    }
+    out
+}
+
+/// "? (192.168.1.1) at 3c:84:6a:0:0:1 on en0 ifscope [ethernet]" → MAC.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_arp_line(text: &str) -> Option<String> {
+    let after = text.split(" at ").nth(1)?;
+    normalize_mac(after.split_whitespace().next()?)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_gateways() -> HashMap<String, String> {
+    let route = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let arp = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
+    parse_linux_gateways(&route, &arp)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_linux_gateways(route: &str, arp: &str) -> HashMap<String, String> {
+    // /proc/net/route: Iface Destination Gateway … (hex, little-endian)
+    let mut gw_by_iface = HashMap::new();
+    for l in route.lines().skip(1) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() > 2 && f[1] == "00000000" {
+            if let Ok(g) = u32::from_str_radix(f[2], 16) {
+                gw_by_iface.insert(f[0].to_string(), Ipv4Addr::from(g.swap_bytes()));
+            }
+        }
+    }
+    // /proc/net/arp: IP HWtype Flags HWaddress Mask Device
+    let mut out = HashMap::new();
+    for l in arp.lines().skip(1) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() >= 6 {
+            if let (Ok(ip), Some(mac)) = (f[0].parse::<Ipv4Addr>(), normalize_mac(f[3])) {
+                if gw_by_iface.get(f[5]) == Some(&ip) {
+                    out.insert(f[5].to_string(), mac);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn detect_gateways() -> HashMap<String, String> {
+    HashMap::new()
 }
 
 /// Interface names that are tunnels, VPNs or virtual machines/containers.
@@ -172,12 +311,21 @@ fn detect_physical() -> Option<Vec<String>> {
 pub fn home_addrs() -> Vec<HomeAddr> {
     let Some(physical) = physical_interfaces() else { return Vec::new() };
     let Ok(ifs) = if_addrs::get_if_addrs() else { return Vec::new() };
+    let gateways = gateway_macs();
     let mut out: Vec<HomeAddr> = ifs
         .into_iter()
         .filter(|i| !i.is_loopback() && !is_virtual_or_tunnel(&i.name) && physical.contains(&i.name))
         .filter_map(|i| match i.addr {
             if_addrs::IfAddr::V4(v4) if is_private(&v4.ip) => {
-                Some(HomeAddr { ip: v4.ip, network: network_of(v4.ip, v4.netmask), interface: i.name })
+                let subnet = network_of(v4.ip, v4.netmask);
+                let router = gateways.get(&i.name).cloned();
+                Some(HomeAddr {
+                    ip: v4.ip,
+                    network: network_key(&subnet, router.as_deref()),
+                    subnet,
+                    router,
+                    interface: i.name,
+                })
             }
             _ => None,
         })
@@ -209,7 +357,10 @@ pub struct Status {
 pub struct Candidate {
     pub interface: String,
     pub ip: String,
+    /// Consent key: subnet + router MAC.
     pub network: String,
+    pub subnet: String,
+    pub router: Option<String>,
     pub approved: bool,
 }
 
@@ -300,6 +451,8 @@ impl FleetControl {
                 interface: a.interface,
                 ip: a.ip.to_string(),
                 network: a.network,
+                subnet: a.subnet,
+                router: a.router,
             })
             .collect();
         Status {
@@ -458,6 +611,32 @@ mod tests {
             println!("{:<50} {:<18} excluded={}", i.name, i.ip().to_string(), is_virtual_or_tunnel(&i.name));
         }
         println!("home: {:?}", home_addrs());
+    }
+
+    #[test]
+    fn same_subnet_different_router_is_a_different_network() {
+        let home = network_key("172.20.10.0/28", Some("aa:bb:cc:00:00:01"));
+        let other = network_key("172.20.10.0/28", Some("aa:bb:cc:00:00:02"));
+        assert_ne!(home, other);
+        assert_eq!(network_key("10.0.0.0/24", None), "10.0.0.0/24 (no router)");
+    }
+
+    #[test]
+    fn gateway_parsing() {
+        assert_eq!(normalize_mac("3C-84-6A-0A-0B-0C").as_deref(), Some("3c:84:6a:0a:0b:0c"));
+        assert_eq!(normalize_mac("3c:84:6a:a:b:c").as_deref(), Some("3c:84:6a:0a:0b:0c"));
+        assert_eq!(normalize_mac("00-00-00-00-00-00"), None);
+        assert_eq!(normalize_mac("garbage"), None);
+        let win = parse_tab_pairs("Wi-Fi\t3C-84-6A-0A-0B-0C\r\nEthernet\t00-11-22-33-44-55\r\n");
+        assert_eq!(win.get("Wi-Fi").map(String::as_str), Some("3c:84:6a:0a:0b:0c"));
+        assert_eq!(
+            parse_arp_line("? (192.168.1.1) at 3c:84:6a:a:b:c on en0 ifscope [ethernet]").as_deref(),
+            Some("3c:84:6a:0a:0b:0c")
+        );
+        let route = "Iface\tDestination\tGateway\tFlags\nwlp2s0\t00000000\t0101A8C0\t0003\n";
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n\
+                   192.168.1.1      0x1         0x2         3c:84:6a:0a:0b:0c     *        wlp2s0\n";
+        assert_eq!(parse_linux_gateways(route, arp).get("wlp2s0").map(String::as_str), Some("3c:84:6a:0a:0b:0c"));
     }
 
     #[test]

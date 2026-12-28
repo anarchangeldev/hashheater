@@ -23,7 +23,7 @@
     pending_networks?: string[]
     approved_networks?: string[]
     /** Home-network adapters found now (physical only; VPNs never appear). */
-    candidates?: { interface: string; ip: string; network: string; approved: boolean }[]
+    candidates?: { interface: string; ip: string; network: string; subnet?: string; router?: string | null; approved: boolean }[]
     listening?: string[]
     name?: string
     error?: string | null
@@ -114,7 +114,7 @@
         <li>
           <label>
             <input type="checkbox" checked={ticked.includes(c.network)} onchange={(e) => tick(c.network, e.currentTarget.checked)} />
-            <b>{c.interface}</b> <span class="muted">{c.ip} · network {c.network}</span>
+            <b>{c.interface}</b> <span class="muted">{c.ip} · network {c.subnet ?? c.network}{c.router ? ` · router ${c.router}` : ''}</span>
           </label>
         </li>
       {/each}
