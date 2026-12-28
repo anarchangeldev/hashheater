@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/server", "crates/hashheater"]
+members = ["crates/core", "crates/server", "crates/hashheater", "crates/gui"]
+# The GUI needs system webview libraries (WebKitGTK on Linux) and a built UI,
+# so plain `cargo build/test` skips it. Build it with `npm --prefix ui run tauri build`.
+default-members = ["crates/core", "crates/server", "crates/hashheater"]
 
 [workspace.package]
 version = "0.1.0"

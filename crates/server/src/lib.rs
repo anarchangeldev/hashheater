@@ -14,8 +14,49 @@
 //!
 //! Every route passes the Host/Origin guard.
 
+pub mod app;
+#[cfg(feature = "embed-ui")]
+mod embedded;
 pub mod engine;
 pub mod security;
+
+/// Where the dashboard files come from.
+#[derive(Debug, Clone)]
+pub enum UiSource {
+    /// A folder on disk, e.g. `ui/dist` during development.
+    Dir(PathBuf),
+    /// Baked into the binary (`embed-ui` feature).
+    #[cfg(feature = "embed-ui")]
+    Embedded,
+    None,
+}
+
+impl UiSource {
+    /// Embedded if compiled in, otherwise the first folder that has an `index.html`.
+    pub fn detect(explicit: Option<PathBuf>, candidates: &[PathBuf]) -> Self {
+        if let Some(d) = explicit {
+            return UiSource::Dir(d);
+        }
+        #[cfg(feature = "embed-ui")]
+        {
+            let _ = candidates;
+            UiSource::Embedded
+        }
+        #[cfg(not(feature = "embed-ui"))]
+        {
+            candidates.iter().find(|d| d.join("index.html").is_file()).cloned().map_or(UiSource::None, UiSource::Dir)
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            UiSource::Dir(d) => d.display().to_string(),
+            #[cfg(feature = "embed-ui")]
+            UiSource::Embedded => "built in".into(),
+            UiSource::None => "not found — build it with `npm --prefix ui run build`".into(),
+        }
+    }
+}
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
@@ -43,7 +84,7 @@ pub struct AppState {
     pub guard: Arc<Guard>,
 }
 
-pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
+pub fn router(state: AppState, ui: UiSource) -> Router {
     let api = Router::new()
         .route("/api/snapshot", get(snapshot))
         .route("/api/ws", get(ws))
@@ -52,14 +93,16 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
 
-    let app = match ui_dir {
-        Some(dir) => {
+    let app = match ui {
+        #[cfg(feature = "embed-ui")]
+        UiSource::Embedded => api.fallback(embedded::serve),
+        UiSource::Dir(dir) => {
             let index = dir.join("index.html");
             api.fallback_service(
                 tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(index)),
             )
         }
-        None => {
+        UiSource::None => {
             api.fallback(|| async { (StatusCode::NOT_FOUND, "dashboard not built — run `npm run build` in ui/") })
         }
     };
@@ -242,7 +285,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_and_metrics() {
-        let app = router(state_with_snapshot(), None);
+        let app = router(state_with_snapshot(), UiSource::None);
         let (st, body) = call(
             app.clone(),
             HttpRequest::get("/api/snapshot").header("host", "localhost").body(Body::empty()).unwrap(),
@@ -259,7 +302,7 @@ mod tests {
 
     #[tokio::test]
     async fn foreign_host_is_refused() {
-        let app = router(state_with_snapshot(), None);
+        let app = router(state_with_snapshot(), UiSource::None);
         let (st, _) =
             call(app, HttpRequest::get("/api/snapshot").header("host", "evil.example").body(Body::empty()).unwrap())
                 .await;
@@ -269,7 +312,7 @@ mod tests {
     #[tokio::test]
     async fn config_update_needs_token() {
         let state = state_with_snapshot();
-        let app = router(state.clone(), None);
+        let app = router(state.clone(), UiSource::None);
         let mut cfg = Config::default();
         cfg.room.target_c = 21.0;
         let body = serde_json::to_string(&cfg).unwrap();

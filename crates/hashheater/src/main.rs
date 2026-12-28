@@ -3,7 +3,7 @@ use hashheater_core::heat::{self, HeatAssumptions};
 use hashheater_core::physics::{Construction, Insulation, RoomGeometry, RoomModel};
 use hashheater_core::sensors::{Availability, Quality, Reading, SensorHub};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -132,11 +132,8 @@ fn watch(sim: bool, room: RoomGeometry, room_temp: f64, target: f64) {
     }
 }
 
-/// `--ui-dir`, else `ui/dist` next to the executable or in the working directory.
-fn find_ui_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
-    if explicit.is_some() {
-        return explicit;
-    }
+/// `ui/dist` in the working directory, next to the executable, or in the repo.
+fn ui_candidates() -> Vec<PathBuf> {
     let mut candidates = vec![PathBuf::from("ui/dist")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -144,7 +141,7 @@ fn find_ui_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
             candidates.push(dir.join("../../ui/dist")); // target/debug → repo
         }
     }
-    candidates.into_iter().find(|d| d.join("index.html").is_file())
+    candidates
 }
 
 fn serve(
@@ -155,40 +152,19 @@ fn serve(
     ui_dir: Option<PathBuf>,
     no_history: bool,
 ) -> anyhow::Result<()> {
-    use hashheater_core::{config, storage};
-    use hashheater_server::{engine::Engine, security, AppState};
+    use hashheater_server::{app, UiSource};
 
-    let (shared, config_path) = load_config()?;
-
-    // Simulated runs get their own database so fake data never mixes with real history.
-    let db_path = if no_history {
-        None
-    } else {
-        storage::default_db_path().map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
-    };
-    let writer = db_path.as_deref().map(storage::Store::open).transpose()?;
-    let reader = db_path.as_deref().map(storage::Store::open).transpose()?.map(|s| Arc::new(Mutex::new(s)));
-
-    let token_path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
-    let token = security::load_or_create_token(&token_path)?;
-    let guard = Arc::new(security::Guard::new(allow_hosts, token));
-
-    let (engine, latest) = Engine::new(hub(sim), sim, shared.clone(), writer);
-    engine.spawn();
-
-    let ui = find_ui_dir(ui_dir);
-    let state = AppState { latest, config: shared, config_path, store: reader, guard };
-    let app = hashheater_server::router(state, ui.clone());
+    let ui = UiSource::detect(ui_dir, &ui_candidates());
+    let ui_desc = ui.describe();
+    let built = app::build(app::Options { sim, allow_hosts, ui, history: !no_history })?;
+    let (router, db_path, token_path) = (built.router, built.db_path, built.token_path);
 
     let ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind((ip, port)).await?;
         println!("🔥 HashHeater{} running at http://localhost:{port}", if sim { " (simulated)" } else { "" });
-        match &ui {
-            Some(d) => println!("   dashboard: {}", d.display()),
-            None => println!("   dashboard not found — build it with `npm --prefix ui run build`"),
-        }
+        println!("   dashboard: {ui_desc}");
         if let Some(p) = &db_path {
             println!("   history:   {}", p.display());
         }
@@ -196,7 +172,7 @@ fn serve(
         if lan {
             println!("   ⚠ listening on the LAN — add your host names with --allow-host");
         }
-        axum::serve(listener, app)
+        axum::serve(listener, router)
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;
             })
