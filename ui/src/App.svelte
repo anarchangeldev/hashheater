@@ -1,0 +1,64 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte'
+  import HeaterView from './lib/HeaterView.svelte'
+  import SettingsView from './lib/SettingsView.svelte'
+  import { connect } from './lib/connection'
+  import { settings } from './lib/settings.svelte'
+  import type { Snapshot } from './lib/types'
+
+  type Tab = 'heater' | 'workload' | 'devices' | 'settings'
+  const TABS: { id: Tab; label: string; ready: boolean }[] = [
+    { id: 'heater', label: 'Heater', ready: true },
+    { id: 'workload', label: 'Workload', ready: false },
+    { id: 'devices', label: 'Devices', ready: false },
+    { id: 'settings', label: 'Settings', ready: true },
+  ]
+
+  const fromHash = (): Tab => {
+    const h = location.hash.slice(1) as Tab
+    return TABS.some((t) => t.id === h && t.ready) ? h : 'heater'
+  }
+  let tab = $state<Tab>(fromHash())
+  const onHash = () => (tab = fromHash())
+
+  let snap = $state<Snapshot | null>(null)
+  const stop = connect({ getSettings: () => settings, onSnapshot: (s) => (snap = s) })
+  onDestroy(stop)
+</script>
+
+<svelte:window onhashchange={onHash} />
+
+<main>
+  <header>
+    <div class="brand">🔥 <b>HashHeater</b></div>
+    <nav>
+      {#each TABS as t (t.id)}
+        {#if t.ready}
+          <a class={['tab', { active: tab === t.id }]} href="#{t.id}">{t.label}</a>
+        {:else}
+          <span class="tab soon" title="Coming soon">{t.label}</span>
+        {/if}
+      {/each}
+    </nav>
+    {#if snap?.demo}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>{/if}
+  </header>
+
+  {#if tab === 'heater'}
+    <HeaterView {snap} baseC={settings.base_c} />
+  {:else if tab === 'settings'}
+    <SettingsView />
+  {/if}
+</main>
+
+<style>
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  header { display: flex; align-items: center; gap: 24px; margin-bottom: 8px; flex-wrap: wrap; }
+  .brand { font-size: 1.2rem; }
+  nav { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tab { color: var(--muted); padding: 6px 14px; border-radius: 999px; border: 1px solid transparent; text-decoration: none; }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--text); border-color: var(--line); background: var(--panel); }
+  .tab.soon { opacity: 0.45; cursor: default; }
+  .tab.soon:hover { color: var(--muted); }
+  .pill { margin-left: auto; font-size: 0.75rem; color: var(--warn); border: 1px solid #5a4a1f; padding: 3px 10px; border-radius: 999px; cursor: help; }
+</style>

@@ -1,0 +1,195 @@
+# HashHeater design
+
+## Principles
+
+1. **Use whatever is there.** Every data source and workload is a module
+   that probes itself and reports `available` or `unavailable { reason, hint }`.
+   Unavailable modules are re-probed periodically and start working without
+   a restart.
+2. **Never pretend.** Every value is `measured` or `estimated`, and the UI
+   shows which.
+3. **Core does the thinking, UIs only display.**
+4. **Fail cold.** If temperature data goes stale or a component overheats,
+   stop heating.
+
+## Architecture
+
+```
+                 ┌────────────────────────────────────┐
+                 │          hashheater-core           │
+                 │  sensors · workloads · room model  │
+                 │  physics · calibration · thermostat│
+                 │  history (SQLite)                  │
+                 └──────────────┬─────────────────────┘
+                 ┌──────────────▼─────────────────────┐
+                 │   local API (HTTP + WebSocket)     │
+                 └──┬──────────┬───────────┬──────────┘
+             ┌──────▼───┐ ┌────▼─────┐ ┌───▼──────────┐
+             │ GUI      │ │ browser  │ │ TUI          │
+             │ (Tauri)  │ │ dashboard│ │ (ratatui)    │
+             └──────────┘ └──────────┘ └──────────────┘
+                 + MQTT / Home Assistant · Prometheus · fleet (mDNS)
+```
+
+The Tauri GUI and the browser dashboard are the same frontend.
+
+### API security
+
+- Binds to `127.0.0.1` by default; LAN access is opt-in.
+- Mutating endpoints require a bearer token in a header (never in the URL).
+- `Host`/`Origin` checks against DNS rebinding and cross-site requests.
+
+## Modules
+
+### Sensors
+
+| Source | Windows | Linux | macOS |
+|---|---|---|---|
+| NVIDIA GPU | NVML | NVML | — |
+| AMD GPU | ADLX / LibreHardwareMonitor | amdgpu sysfs (hottest of all temp sensors) | — |
+| Intel GPU | LibreHardwareMonitor | sysfs/hwmon | — |
+| Apple Silicon | — | — | IOReport/SMC |
+| CPU power | LibreHardwareMonitor (admin) | RAPL/powercap | IOReport |
+| CPU fallback | load × TDP estimate | same | same |
+| Wall power | smart plug (Shelly, Tasmota, HA) | same | same |
+| Room temperature | USB/BLE thermometer, HA/MQTT, idle-offset estimate | same | same |
+
+### Workloads
+
+Ordered as a **ladder** with per-step wattage, so the thermostat can add or
+remove heat in steps and stay within a power budget:
+
+- 🔥 built-in heat load (no external software)
+- ⛏️ XMRig (CPU), GPU miners (Rigel / lolMiner / SRBMiner / TeamRedMiner) on Kryptex pool
+- 🧬 Folding@home, BOINC
+
+Plus: pause for N hours (gaming), resume only what we paused, daily schedule.
+
+## Physics
+
+**Heat** = wall power = (CPU + GPU + rest of system) / PSU efficiency.
+
+**Exhaust air**: `ΔT = P / (ρ · cₚ · Q)` — 400 W at 100 CFM ≈ +7 °C.
+
+**Room** — lumped RC model:
+
+```
+C · dT/dt = P − UA · (T − T_base)
+T_eq      = T_base + P / UA
+T(t)      = T_eq + (T₀ − T_eq) · e^(−t/τ),   τ = C / UA
+t_target  = τ · ln((T_eq − T₀) / (T_eq − T_target))
+```
+
+`T_base` = the temperature the room would have without the PC.
+`C` and `UA` start from presets (insulation, construction) and are later
+**estimated online** (recursive least squares / Kalman filter) from logged
+power and room temperature, moving to a two-node model (air + walls) when
+there is enough data. The UI shows model confidence.
+
+## Thermostat
+
+Hysteresis band + PI controller on GPU/CPU **power limits** (smooth heat
+instead of on/off), with anti-windup, minimum on/off times and the workload
+ladder for coarse steps. Component guard: stop at a limit, re-arm below a
+lower one.
+
+## Storage
+
+Everything durable lives in one SQLite database in the OS data directory
+(`%APPDATA%\HashHeater`, `~/Library/Application Support/HashHeater`,
+`~/.local/share/hashheater`):
+
+- **Metrics** with downsampling (seconds → minutes → hours) so it never bloats.
+- **Event log** — every notification is stored even when no notifier is
+  configured; shown on the dashboard and re-sendable with a button.
+- **Earnings & payouts** with the exchange rate at payout time.
+- **Achievements, science contributions** — the source for "Heat Wrapped".
+
+## External data (all optional modules, all local-first)
+
+| Data | Sources |
+|---|---|
+| Electricity price | manual tariff (flat, time-of-use schedule, fixed fees) · ENTSO-E (EU, free key) · OTE (CZ) · aWATTar (DE/AT) · Nord Pool · Tibber · Octopus Agile · generic URL + JSON path |
+| Outdoor weather | Open-Meteo (no key); location from config, stays local |
+| Crypto prices | CoinGecko |
+| Fiat exchange rates | ECB reference rates (any currency) |
+| Earnings | miner APIs (hashrate) + pool API (real balance/payouts) |
+
+## Roadmap
+
+Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
+
+### Phase 1 — Foundations ← *we are here*
+- 🔴 Workspace, sensor modules (NVIDIA, AMD, CPU), heat estimate
+- 🔴 Simulated mode (fake sensors + room) for dev, CI and screenshots
+- 🔴 SQLite storage: metrics with downsampling, event log
+- 🔴 `hashheater status --json`
+
+### Phase 2 — Heater
+- 🔴 Heater screen in TUI: heat, temps, exhaust air, room forecast, time to target
+- 🔴 Room settings: size, insulation, construction, target
+- 🟠 Fun comparisons widget ("0.2 space heaters", "tea in 4 min")
+- 🟠 Animated fireplace (ASCII in TUI, animated in GUI)
+
+### Phase 3 — API, web, GUI
+- 🔴 Local API (HTTP + WebSocket), token auth, loopback by default
+- 🔴 Web dashboard = Tauri GUI (same frontend)
+- 🟠 Tray icon (colour by heat output, right-click mode switch), desktop widget
+
+### Phase 4 — Workloads & safety
+- 🔴 **Watchdog**: workloads die with the app; no unsupervised miner ever
+- 🔴 Fail cold on stale data; component guard (stop / re-arm temperatures)
+- 🔴 Built-in heat load
+- 🔴 Mining: XMRig (CPU), GPU miners on Kryptex pool, stats
+- 🔴 Folding@home, BOINC, stats
+- 🔴 Mode switch: earn / science / pause / **auto** (rule-based, user-configurable)
+- 🟠 Game auto-pause: detection (Steam, fullscreen) + configurable list + picker from running processes
+- 🟠 "I'm gaming" hotkey / Stream Deck button: pause and resume only what we paused
+
+### Phase 5 — Thermostat & schedule
+- 🔴 Thermostat: hysteresis + PI on power limits, workload ladder
+- 🔴 Quiet mode / night power limit
+- 🔴 **Preheat**: "22 °C at 7:00" — start time computed from the room model
+- 🟠 Price-aware scheduling (heat in cheap hours, negative prices)
+- 🟠 Open window/door detection — with "that's not true" feedback that the model learns from
+
+### Phase 6 — Room intelligence
+- 🔴 Online calibration of the room model (RLS / Kalman), confidence in UI
+- 🟠 Two-node model (air + walls)
+- 🔴 Outdoor temperature from Open-Meteo (location in config)
+- 🟠 Room thermometers (USB/BLE, HA, MQTT), smart plug for real wall power
+- 🟠 Humidity: feels-like temperature, dew point, condensation warning
+- ⚪ Room heat map (multiple sensors)
+
+### Phase 7 — Money
+- 🔴 Real balance: energy cost vs. earnings vs. "saved vs. a space heater"
+- 🔴 **Tax export**: CSV of payouts in any currency at the rate on payout day
+- 🟠 "Is it worth it?" widget
+
+### Phase 8 — Smart home & integrations
+- 🔴 MQTT + Home Assistant auto-discovery, HA **climate entity**
+- 🔴 Prometheus `/metrics` + example Grafana dashboard
+- 🟠 Notifications: webhooks, ntfy, Telegram, Discord (fallback: event log)
+- 🟠 Discord Rich Presence ("🔥 Heating 380 W · folding proteins")
+- 🟢 Voice assistants via HA (Google, Alexa, Siri)
+- ⚪ Radiator valves (Netatmo, tado, Shelly TRV): PC heats first
+
+### Phase 9 — Community & fun
+- 🔴 "Your contribution to science": work units, diseases, CPU/GPU hours
+- 🟠 HashHeater team on Folding@home and BOINC, leaderboard
+- 🟠 Achievements ("first kWh", "100 proteins", "night owl")
+- 🟠 Monthly **Heat Wrapped**
+- 🟢 Fireplace sounds, "Sauna" mode, energy comparisons (tea, snowman, bathtub)
+
+### Phase 10 — Hardware care
+- 🟠 Wear tracking: hours under load, fan trends, "time for new paste?"
+- 🟠 Dust warning: same load, higher temps → clean the filters
+
+### Phase 11 — Distribution
+- 🔴 Installers for Windows / macOS / Linux via GitHub Actions
+- 🟠 Plugin system for miners, sensors and integrations
+
+### Phase 12 — Fleet
+- 🟠 mDNS discovery, household overview, apartment map
+- 🟢 Fleet thermostat: split the load across machines
+- ⚪ Anonymous public community stats

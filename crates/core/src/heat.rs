@@ -1,0 +1,98 @@
+//! Turn per-device samples into "how much am I heating".
+
+use crate::physics::{self, RoomModel, CFM_TO_M3S};
+use crate::sensors::{DeviceSample, Quality, Reading};
+use serde::Serialize;
+
+/// Assumptions used where nothing is measured. All user-overridable.
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+pub struct HeatAssumptions {
+    /// Motherboard, RAM, drives, fans, RGB… (DC side), W.
+    pub rest_of_system_w: f64,
+    /// PSU efficiency at typical load (0–1). Losses are heat too.
+    pub psu_efficiency: f64,
+    /// Total case airflow, CFM.
+    pub case_airflow_cfm: f64,
+}
+
+impl Default for HeatAssumptions {
+    fn default() -> Self {
+        Self { rest_of_system_w: 40.0, psu_efficiency: 0.90, case_airflow_cfm: 100.0 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HeatSummary {
+    /// Sum of CPU + GPU power.
+    pub components_w: Reading,
+    pub rest_w: Reading,
+    pub psu_loss_w: Reading,
+    /// = wall power = heat delivered to the room.
+    pub heat_w: Reading,
+    /// Exhaust air temperature above room temperature, K.
+    pub exhaust_delta_k: Option<f64>,
+}
+
+fn worst(a: Quality, b: Quality) -> Quality {
+    if a == Quality::Estimated || b == Quality::Estimated {
+        Quality::Estimated
+    } else {
+        Quality::Measured
+    }
+}
+
+pub fn summarize(samples: &[DeviceSample], a: &HeatAssumptions) -> HeatSummary {
+    let mut comp = 0.0;
+    let mut q = Quality::Measured;
+    for p in samples.iter().filter_map(|s| s.power_w) {
+        comp += p.value;
+        q = worst(q, p.quality);
+    }
+    let dc = comp + a.rest_of_system_w;
+    let eff = a.psu_efficiency.clamp(0.5, 1.0);
+    let wall = dc / eff;
+    // The rest-of-system figure is always a guess for now; a smart plug
+    // provider will later replace `heat_w` with a measured value.
+    let heat_q = Quality::Estimated;
+    HeatSummary {
+        components_w: Reading { value: comp, quality: q },
+        rest_w: Reading::estimated(a.rest_of_system_w),
+        psu_loss_w: Reading::estimated(wall - dc),
+        heat_w: Reading { value: wall, quality: heat_q },
+        exhaust_delta_k: physics::exhaust_delta_t(wall, a.case_airflow_cfm * CFM_TO_M3S),
+    }
+}
+
+/// Room-level forecast for the UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct RoomForecast {
+    pub equilibrium_c: f64,
+    pub time_constant_h: f64,
+    /// `None` = never reaches target at this power.
+    pub time_to_target_s: Option<f64>,
+}
+
+pub fn forecast(model: &RoomModel, current_c: f64, base_c: f64, heat_w: f64, target_c: f64) -> RoomForecast {
+    RoomForecast {
+        equilibrium_c: model.equilibrium_c(base_c, heat_w),
+        time_constant_h: model.time_constant_s() / 3600.0,
+        time_to_target_s: model.time_to_reach(current_c, base_c, heat_w, target_c),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sensors::DeviceKind;
+
+    #[test]
+    fn my_pc_at_full_load() {
+        let mut gpu = DeviceSample::new("nvidia:0", DeviceKind::Gpu, "RTX 5070");
+        gpu.power_w = Some(Reading::measured(250.0));
+        let mut cpu = DeviceSample::new("cpu", DeviceKind::Cpu, "5700X");
+        cpu.power_w = Some(Reading::estimated(88.0));
+        let s = summarize(&[gpu, cpu], &HeatAssumptions::default());
+        assert_eq!(s.components_w.quality, Quality::Estimated);
+        assert!((s.heat_w.value - 420.0).abs() < 1.0, "{}", s.heat_w.value);
+    }
+}

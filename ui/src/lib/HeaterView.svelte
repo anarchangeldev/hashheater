@@ -1,0 +1,147 @@
+<script lang="ts">
+  import Flame from './Flame.svelte'
+  import { comparisons, fmtDuration } from './fun'
+  import type { Reading, Snapshot } from './types'
+
+  let { snap, baseC }: { snap: Snapshot | null; baseC: number } = $props()
+
+  const w = (r: Reading | null | undefined) => (r ? Math.round(r.value) : null)
+  const est = (r: Reading | null | undefined) => r?.quality === 'estimated'
+  const tempClass = (c: number | undefined) => (c == null ? '' : c >= 85 ? 'hot' : c >= 75 ? 'warm' : '')
+
+  const heatW = $derived(snap?.heat.heat_w.value ?? 0)
+  const intensity = $derived(heatW / 500)
+  const exhaustC = $derived(snap && snap.heat.exhaust_delta_k != null ? snap.room.current_c + snap.heat.exhaust_delta_k : null)
+  const progress = $derived.by(() => {
+    if (!snap) return 0
+    const { current_c, target_c } = snap.room
+    const span = target_c - baseC
+    return span <= 0 ? 1 : Math.max(0, Math.min(1, (current_c - baseC) / span))
+  })
+</script>
+
+<div>
+  {#if snap}
+    <section class="hero">
+      <Flame {intensity} />
+      <div class="hero-text">
+        <div class="label">Heating your room with</div>
+        <div class="big num">{Math.round(heatW)}<span class="unit">W</span>{#if est(snap.heat.heat_w)}<span class="est">est.</span>{/if}</div>
+        <div class="breakdown muted num">
+          components {w(snap.heat.components_w)} W · rest ~{w(snap.heat.rest_w)} W · PSU loss ~{w(snap.heat.psu_loss_w)} W
+        </div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h3>💨 Exhaust air</h3>
+        {#if exhaustC != null}
+          <div class="value num">{exhaustC.toFixed(1)} °C</div>
+          <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room · ~100 CFM</div>
+        {:else}
+          <div class="muted">airflow unknown</div>
+        {/if}
+      </article>
+
+      <article class="card room">
+        <h3>🏠 Room</h3>
+        <div class="value num">{snap.room.current_c.toFixed(1)} °C <span class="muted small">→ {snap.room.target_c.toFixed(1)} °C</span></div>
+        <div class="bar"><div class="fill" style="width: {progress * 100}%"></div></div>
+        <div class="muted">
+          {#if snap.forecast.time_to_target_s == null}
+            Can't reach target at this power — max {snap.forecast.equilibrium_c.toFixed(1)} °C. Get a blanket 🧣
+          {:else if snap.forecast.time_to_target_s === 0}
+            Target reached 🎉
+          {:else}
+            Target in <b>{fmtDuration(snap.forecast.time_to_target_s)}</b> · max {snap.forecast.equilibrium_c.toFixed(1)} °C
+          {/if}
+        </div>
+        <div class="muted small">
+          {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
+          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h
+        </div>
+      </article>
+
+      <article class="card">
+        <h3>✨ That's like…</h3>
+        <ul class="fun">
+          {#each comparisons(heatW) as c}
+            <li><span>{c.icon}</span>{c.text}</li>
+          {/each}
+        </ul>
+      </article>
+    </section>
+
+    <section class="devices">
+      {#each snap.devices as d (d.id)}
+        <article class="card device">
+          <div class="dev-head">
+            <span class="kind">{d.kind.toUpperCase()}</span>
+            <span class="name">{d.name}</span>
+          </div>
+          <div class="stats num">
+            <div><small>power</small><b>{w(d.power_w) ?? '—'} W</b>{#if est(d.power_w)}<span class="est">est.</span>{/if}</div>
+            <div class={tempClass(d.temp_c?.value)}><small>temp</small><b>{w(d.temp_c) ?? '—'} °C</b></div>
+            <div><small>load</small><b>{d.load_pct != null ? Math.round(d.load_pct) : '—'} %</b></div>
+            {#if d.fan_pct != null}<div><small>fan</small><b>{Math.round(d.fan_pct)} %</b></div>{/if}
+          </div>
+          {#if d.power_limit_w && d.power_w}
+            <div class="bar thin"><div class="fill" style="width: {Math.min(100, (d.power_w.value / d.power_limit_w) * 100)}%"></div></div>
+            <div class="muted small">{Math.round(d.power_w.value)} / {Math.round(d.power_limit_w)} W limit</div>
+          {/if}
+        </article>
+      {/each}
+    </section>
+
+    <section class="providers">
+      {#each snap.providers as p (p.id)}
+        <span class={['prov', { off: p.availability.state !== 'available' }]}
+          title={p.availability.state === 'unavailable' ? `${p.availability.reason}${p.availability.hint ? ' — ' + p.availability.hint : ''}` : 'available'}>
+          {p.availability.state === 'available' ? '●' : '○'} {p.label}
+        </span>
+      {/each}
+    </section>
+  {/if}
+</div>
+
+<style>
+  .hero { display: flex; align-items: flex-end; gap: 32px; padding: 32px 8px 24px; }
+  .label { color: var(--muted); }
+  .big { font-size: 5rem; font-weight: 800; line-height: 1; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .unit { font-size: 2rem; margin-left: 6px; }
+  .big .est { font-size: 0.9rem; font-weight: 500; -webkit-text-fill-color: var(--muted); color: var(--muted); margin-left: 10px; vertical-align: super; }
+  .breakdown { margin-top: 8px; font-size: 0.9rem; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .value { font-size: 1.9rem; font-weight: 700; margin-bottom: 4px; }
+  .small { font-size: 0.8rem; }
+  .room .muted { margin-top: 6px; }
+
+  .bar { height: 8px; border-radius: 99px; background: var(--panel-2); overflow: hidden; margin: 10px 0 4px; }
+  .bar.thin { height: 5px; }
+  .fill { height: 100%; background: linear-gradient(90deg, var(--cold), var(--ember-2), var(--ember)); transition: width 1s ease; }
+
+  .fun { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .fun span { display: inline-block; width: 1.6em; }
+
+  .devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 16px; }
+  .dev-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .kind { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--ember); border: 1px solid var(--line); padding: 2px 8px; border-radius: 6px; }
+  .name { font-weight: 600; }
+  .stats { display: flex; gap: 22px; }
+  .stats div { display: flex; flex-direction: column; }
+  .stats small { color: var(--muted); font-size: 0.75rem; }
+  .stats b { font-size: 1.3rem; }
+  .stats .warm b { color: var(--warn); }
+  .stats .hot b { color: #ff5a5a; }
+
+  .providers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  .prov { font-size: 0.8rem; color: var(--ok); background: var(--panel); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; cursor: help; }
+  .prov.off { color: var(--muted); }
+
+  @media (max-width: 640px) {
+    .hero { flex-direction: column; align-items: center; text-align: center; }
+    .big { font-size: 3.5rem; }
+  }
+</style>

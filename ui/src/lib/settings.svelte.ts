@@ -1,0 +1,61 @@
+// User settings. Stored in the browser for now; will move to the core's
+// config once the API exists (the core is the source of truth then).
+
+export type Insulation = 'poor' | 'average' | 'good'
+export type Construction = 'light' | 'medium' | 'heavy'
+
+export interface Settings {
+  room: { width_m: number; length_m: number; height_m: number }
+  insulation: Insulation
+  construction: Construction
+  /** Room temperature without the PC running. */
+  base_c: number
+  target_c: number
+  /** Price per kWh in `currency`. */
+  price_per_kwh: number
+  currency: string
+}
+
+export const DEFAULTS: Settings = {
+  room: { width_m: 3.5, length_m: 5, height_m: 3 },
+  insulation: 'average',
+  construction: 'medium',
+  base_c: 20,
+  target_c: 23,
+  price_per_kwh: 5.5,
+  currency: 'CZK',
+}
+
+const KEY = 'hashheater.settings.v1'
+
+function load(): Settings {
+  try {
+    const raw = localStorage.getItem(KEY)
+    if (raw) {
+      const s = JSON.parse(raw)
+      return { ...DEFAULTS, ...s, room: { ...DEFAULTS.room, ...s.room } }
+    }
+  } catch {
+    // ignore corrupt or unavailable storage
+  }
+  return structuredClone(DEFAULTS)
+}
+
+export const settings = $state<Settings>(load())
+
+export function saveSettings() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(settings))
+  } catch {
+    // storage unavailable (private mode) — settings live for this session only
+  }
+}
+
+export function resetSettings() {
+  Object.assign(settings, structuredClone(DEFAULTS))
+  saveSettings()
+}
+
+// Model presets — must match crates/core/src/physics.rs.
+export const LOSS_PER_M3: Record<Insulation, number> = { poor: 1.0, average: 0.6, good: 0.35 }
+export const MASS_MULTIPLIER: Record<Construction, number> = { light: 10, medium: 20, heavy: 40 }
