@@ -156,6 +156,14 @@ fn serve(
 ) -> anyhow::Result<()> {
     use hashheater_server::{app, UiSource};
 
+    // Check first: on macOS a second listener on 127.0.0.1 can bind next to one
+    // on 0.0.0.0 without an error, so bind() alone doesn't catch it.
+    if app::already_running(port) {
+        anyhow::bail!(
+            "HashHeater is already running on port {port} (open http://localhost:{port}), \
+             or pick another port with --port"
+        );
+    }
     let ui = UiSource::detect(ui_dir, &ui_candidates());
     let ui_desc = ui.describe();
     let built = app::build(app::Options { sim, allow_hosts, ui, history: !no_history, lan_port: lan.then_some(port) })?;

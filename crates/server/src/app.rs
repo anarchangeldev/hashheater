@@ -53,7 +53,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
             guard = guard.for_lan(&crate::fleet::host_name());
             // Simulated instances get their own name so they can run next to a real one.
             let name = crate::fleet::host_name() + if opts.sim { "-sim" } else { "" };
-            match crate::fleet::start(port, name) {
+            match fleet_id().and_then(|id| crate::fleet::start(port, name, &id)) {
                 Ok(f) => Some(f),
                 Err(e) => {
                     eprintln!("   ⚠ fleet discovery unavailable: {e}");
@@ -72,6 +72,21 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     let state = AppState { latest, config: shared, config_path, store: reader, guard, observation, fleet };
     Ok(Built { router: crate::router(state, opts.ui), db_path, token_path, token })
+}
+
+/// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).
+fn fleet_id() -> anyhow::Result<String> {
+    let path =
+        config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?.with_file_name("fleet-id");
+    if let Ok(id) = std::fs::read_to_string(&path) {
+        let id = id.trim();
+        if id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(id.to_string());
+        }
+    }
+    let id = security::generate_token()[..8].to_string();
+    std::fs::write(&path, &id)?;
+    Ok(id)
 }
 
 /// The API token of this user (created on first use).

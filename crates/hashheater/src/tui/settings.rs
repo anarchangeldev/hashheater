@@ -44,7 +44,9 @@ fn cycle<T: Copy + PartialEq>(items: &[T], current: T, dir: i8) -> T {
 }
 
 fn step(v: &mut f64, by: f64, dir: i8) {
-    *v = ((*v + by * dir as f64) / by).round() * by;
+    // Plain add (no snapping to the step grid, so e.g. 8 W ±5 returns to 8),
+    // rounded only to hide floating point noise.
+    *v = ((*v + by * dir as f64) * 1e6).round() / 1e6;
 }
 
 impl Field {

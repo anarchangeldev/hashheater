@@ -54,6 +54,16 @@ hashheater --sim ...  # any of the above on simulated hardware
 The desktop app runs the same engine and dashboard in a window. If
 `hashheater serve` is already running, the app connects to it instead.
 
+## Fleet (several machines)
+
+Run `hashheater serve --lan` on each machine. They find each other on the
+local network (mDNS) and the dashboard's **Fleet** tab shows them together.
+
+> **Privacy:** with `--lan`, anyone on your network can *read* each machine's
+> snapshot — heat, device names and temperatures, and room size and
+> temperature. Changing anything still needs that machine's API token. Use
+> `--lan` only on networks you trust.
+
 ## Build from source
 
 Needs Rust (stable) and Node.js 20+.

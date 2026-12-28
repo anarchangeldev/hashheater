@@ -72,8 +72,30 @@ impl Fleet {
     }
 }
 
+/// Friendly machine name, e.g. "Office-PC" (macOS may report "Office-PC.local").
 pub fn host_name() -> String {
-    gethostname::gethostname().to_string_lossy().trim().to_string()
+    let raw = gethostname::gethostname().to_string_lossy().trim().to_string();
+    let trimmed = raw.trim_end_matches('.');
+    trimmed.strip_suffix(".local").unwrap_or(trimmed).to_string()
+}
+
+/// Addresses we can actually reach: no loopback, no unspecified, and no IPv6
+/// link-local (fe80::/10 needs a scope id like %en0, which mDNS doesn't give us).
+fn usable(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_unspecified() && !v4.is_link_local(),
+        IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified() && (v6.segments()[0] & 0xffc0) != 0xfe80,
+    }
+}
+
+/// Merge new addresses into the known ones, IPv4 first.
+fn merge_addrs(known: &mut Vec<IpAddr>, new: impl IntoIterator<Item = IpAddr>) {
+    for ip in new.into_iter().filter(usable) {
+        if !known.contains(&ip) {
+            known.push(ip);
+        }
+    }
+    known.sort_by_key(|a| !a.is_ipv4());
 }
 
 fn unix_now() -> f64 {
@@ -82,11 +104,15 @@ fn unix_now() -> f64 {
 
 /// Advertise this machine and start discovering and polling the others.
 /// Returns the shared view; the daemon lives as long as the process.
-pub fn start(port: u16, name: String) -> anyhow::Result<Fleet> {
+///
+/// `service_id` is a stable random id for this install. The mDNS *host* name
+/// is `hashheater-<id>.local.` — never the computer's own `<name>.local.`,
+/// which belongs to the OS (claiming it made macOS rename the computer).
+pub fn start(port: u16, name: String, service_id: &str) -> anyhow::Result<Fleet> {
     let fleet = Fleet { peers: Arc::default(), self_name: name.clone() };
 
     let daemon = ServiceDaemon::new()?;
-    let host = format!("{}.local.", host_name().replace(' ', "-"));
+    let host = format!("hashheater-{service_id}.local.");
     let props = [("version", env!("CARGO_PKG_VERSION"))];
     let info = ServiceInfo::new(SERVICE, &name, &host, "", port, &props[..])?.enable_addr_auto();
     daemon.register(info)?;
@@ -102,12 +128,10 @@ pub fn start(port: u16, name: String) -> anyhow::Result<Fleet> {
                 if instance == me {
                     continue;
                 }
-                let mut addrs: Vec<IpAddr> = info.get_addresses().iter().copied().collect();
-                // Prefer IPv4 (simpler Host headers, fewer link-local surprises).
-                addrs.sort_by_key(|a| !a.is_ipv4());
                 if let Ok(mut map) = peers.write() {
                     let p = map.entry(instance).or_default();
-                    p.addrs = addrs;
+                    // Address records can arrive in several events; keep them all.
+                    merge_addrs(&mut p.addrs, info.get_addresses().iter().copied());
                     p.port = info.get_port();
                     p.version = info.get_property_val_str("version").map(str::to_owned);
                     p.discovered = Some(Instant::now());
@@ -161,4 +185,20 @@ fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_jso
     };
     let body = agent.get(format!("http://{host}/api/snapshot")).call()?.body_mut().read_to_string()?;
     Ok(serde_json::from_str(&body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_local_and_loopback_are_skipped_and_ipv4_comes_first() {
+        let mut known = vec!["fe80::1".parse().unwrap()];
+        known.retain(usable);
+        merge_addrs(&mut known, ["fe80::abcd".parse().unwrap(), "2001:db8::5".parse().unwrap()]);
+        merge_addrs(&mut known, ["127.0.0.1".parse().unwrap(), "192.168.1.20".parse().unwrap()]);
+        merge_addrs(&mut known, ["192.168.1.20".parse().unwrap()]);
+        let expected: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "2001:db8::5".parse().unwrap()];
+        assert_eq!(known, expected);
+    }
 }
