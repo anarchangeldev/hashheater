@@ -6,6 +6,7 @@ use serde::Serialize;
 
 /// Assumptions used where nothing is measured. All user-overridable.
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HeatAssumptions {
     /// Motherboard, RAM, drives, fans, RGB… (DC side), W.
     pub rest_of_system_w: f64,

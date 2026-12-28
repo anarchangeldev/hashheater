@@ -1,0 +1,260 @@
+//! HashHeater local server: JSON API, live WebSocket, Prometheus metrics and
+//! the web dashboard — all from one port.
+//!
+//! | Route | Auth | |
+//! |---|---|---|
+//! | `GET /api/snapshot` | – | latest snapshot |
+//! | `GET /api/ws` | – | snapshot every second |
+//! | `GET /api/config` | – | current config |
+//! | `PUT /api/config` | token | replace config |
+//! | `GET /api/history?series=heat_w&from=&to=` | – | stored points |
+//! | `GET /api/events?limit=` | – | event log |
+//! | `GET /metrics` | – | Prometheus text format |
+//! | `GET /*` | – | dashboard (static files) |
+//!
+//! Every route passes the Host/Origin guard.
+
+pub mod engine;
+pub mod security;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use engine::{LatestSnapshot, SharedConfig};
+use hashheater_core::config::Config;
+use hashheater_core::storage::Store;
+use security::Guard;
+use serde::Deserialize;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub latest: LatestSnapshot,
+    pub config: SharedConfig,
+    pub config_path: Option<PathBuf>,
+    /// Read connection to the history database (the engine has its own writer).
+    pub store: Option<Arc<Mutex<Store>>>,
+    pub guard: Arc<Guard>,
+}
+
+pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
+    let api = Router::new()
+        .route("/api/snapshot", get(snapshot))
+        .route("/api/ws", get(ws))
+        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/history", get(history))
+        .route("/api/events", get(events))
+        .route("/metrics", get(metrics));
+
+    let app = match ui_dir {
+        Some(dir) => {
+            let index = dir.join("index.html");
+            api.fallback_service(tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(index)))
+        }
+        None => api.fallback(|| async { (StatusCode::NOT_FOUND, "dashboard not built — run `npm run build` in ui/") }),
+    };
+
+    app.layer(middleware::from_fn_with_state(state.clone(), guard_layer)).with_state(state)
+}
+
+async fn guard_layer(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    if let Err(e) = st.guard.check_origin(req.headers()) {
+        return e.into_response();
+    }
+    next.run(req).await
+}
+
+fn no_data() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, "no data yet").into_response()
+}
+
+async fn snapshot(State(st): State<AppState>) -> Response {
+    match st.latest.borrow().clone() {
+        Some(s) => Json(s.as_ref().clone()).into_response(),
+        None => no_data(),
+    }
+}
+
+async fn ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest))
+}
+
+async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot) {
+    loop {
+        let snap = latest.borrow_and_update().clone();
+        if let Some(s) = snap {
+            let Ok(json) = serde_json::to_string(s.as_ref()) else { break };
+            if socket.send(Message::Text(json.into())).await.is_err() {
+                break;
+            }
+        }
+        if latest.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn get_config(State(st): State<AppState>) -> Response {
+    match st.config.read() {
+        Ok(c) => Json(c.clone()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(new): Json<Config>) -> Response {
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    if let Err(msg) = new.validate() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
+    }
+    if let Some(path) = &st.config_path {
+        if let Err(e) = new.save(path) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("saving config failed: {e}")).into_response();
+        }
+    }
+    match st.config.write() {
+        Ok(mut c) => *c = new.clone(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    Json(new).into_response()
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    series: String,
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+async fn history(State(st): State<AppState>, Query(q): Query<HistoryQuery>) -> Response {
+    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
+    let to = q.to.unwrap_or(i64::MAX);
+    let from = q.from.unwrap_or(0);
+    let result = tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.series(&q.series, from, to)).await;
+    match result {
+        Ok(Ok(points)) => Json(points).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    limit: Option<usize>,
+}
+
+async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) -> Response {
+    let Some(store) = st.store else { return Json(Vec::<()>::new()).into_response() };
+    let limit = q.limit.unwrap_or(100).min(1000);
+    let result = tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.recent_events(limit)).await;
+    match result {
+        Ok(Ok(ev)) => Json(ev).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn prom_label(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+}
+
+async fn metrics(State(st): State<AppState>) -> Response {
+    let Some(s) = st.latest.borrow().clone() else { return no_data() };
+    let mut out = String::new();
+    let mut gauge = |name: &str, help: &str, rows: Vec<(String, f64)>| {
+        let _ = writeln!(out, "# HELP hashheater_{name} {help}\n# TYPE hashheater_{name} gauge");
+        for (labels, v) in rows {
+            let _ = writeln!(out, "hashheater_{name}{labels} {v}");
+        }
+    };
+    gauge("heat_watts", "Heat delivered to the room (= wall power).", vec![(String::new(), s.heat.heat_w.value)]);
+    gauge("room_celsius", "Room temperature (measured or modelled).", vec![(String::new(), s.room.current_c)]);
+    gauge("room_target_celsius", "Target room temperature.", vec![(String::new(), s.room.target_c)]);
+    gauge("room_equilibrium_celsius", "Temperature the room settles at with current heat.", vec![(String::new(), s.forecast.equilibrium_c)]);
+    if let Some(dk) = s.heat.exhaust_delta_k {
+        gauge("exhaust_delta_kelvin", "Exhaust air above room temperature.", vec![(String::new(), dk)]);
+    }
+    let dev = |f: &dyn Fn(&hashheater_core::sensors::DeviceSample) -> Option<f64>| {
+        s.devices
+            .iter()
+            .filter_map(|d| f(d).map(|v| (format!("{{device=\"{}\",name=\"{}\"}}", prom_label(&d.id), prom_label(&d.name)), v)))
+            .collect::<Vec<_>>()
+    };
+    gauge("device_power_watts", "Device power draw.", dev(&|d| d.power_w.map(|r| r.value)));
+    gauge("device_temperature_celsius", "Device temperature.", dev(&|d| d.temp_c.map(|r| r.value)));
+    gauge("device_load_percent", "Device utilisation.", dev(&|d| d.load_pct));
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use hashheater_core::sensors::SensorHub;
+    use http_body_util::BodyExt;
+    use std::sync::RwLock;
+    use tower::ServiceExt;
+
+    fn state_with_snapshot() -> AppState {
+        let config = Arc::new(RwLock::new(Config::default()));
+        let mut hub = SensorHub::simulated();
+        let devices = hub.poll();
+        let snap = hashheater_core::snapshot::Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0);
+        let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
+        std::mem::forget(tx); // keep the channel open for the test
+        AppState { latest: rx, config, config_path: None, store: None, guard: Arc::new(Guard::new(vec![], "x".repeat(48))) }
+    }
+
+    async fn call(app: Router, req: HttpRequest<Body>) -> (StatusCode, String) {
+        let res = app.oneshot(req).await.unwrap();
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_metrics() {
+        let app = router(state_with_snapshot(), None);
+        let (st, body) = call(app.clone(), HttpRequest::get("/api/snapshot").header("host", "localhost").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("\"heat\""));
+        let (st, body) = call(app, HttpRequest::get("/metrics").header("host", "localhost").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("hashheater_heat_watts"));
+        assert!(body.contains("device=\"sim:gpu\""));
+    }
+
+    #[tokio::test]
+    async fn foreign_host_is_refused() {
+        let app = router(state_with_snapshot(), None);
+        let (st, _) = call(app, HttpRequest::get("/api/snapshot").header("host", "evil.example").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn config_update_needs_token() {
+        let state = state_with_snapshot();
+        let app = router(state.clone(), None);
+        let mut cfg = Config::default();
+        cfg.room.target_c = 21.0;
+        let body = serde_json::to_string(&cfg).unwrap();
+        let req = |auth: Option<&str>| {
+            let mut b = HttpRequest::put("/api/config").header("host", "localhost").header("content-type", "application/json");
+            if let Some(a) = auth {
+                b = b.header("authorization", a);
+            }
+            b.body(Body::from(body.clone())).unwrap()
+        };
+        let (st, _) = call(app.clone(), req(None)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let (st, _) = call(app, req(Some(&format!("Bearer {}", "x".repeat(48))))).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(state.config.read().unwrap().room.target_c, 21.0);
+    }
+}

@@ -2,6 +2,8 @@
 use hashheater_core::heat::{self, HeatAssumptions};
 use hashheater_core::physics::{Construction, Insulation, RoomGeometry, RoomModel};
 use hashheater_core::sensors::{Availability, Quality, Reading, SensorHub};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -29,6 +31,23 @@ enum Command {
         /// Target room temperature, °C
         #[arg(long, default_value_t = 23.0)]
         target: f64,
+    },
+    /// Run the engine with the local API and web dashboard
+    Serve {
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+        /// Listen on all interfaces (LAN). Off by default: localhost only.
+        #[arg(long)]
+        lan: bool,
+        /// Extra host names to accept with --lan, e.g. my-pc.local
+        #[arg(long = "allow-host")]
+        allow_hosts: Vec<String>,
+        /// Folder with the built dashboard (ui/dist)
+        #[arg(long)]
+        ui_dir: Option<std::path::PathBuf>,
+        /// Don't record history to disk
+        #[arg(long)]
+        no_history: bool,
     },
 }
 
@@ -98,11 +117,85 @@ fn watch(sim: bool, room: RoomGeometry, room_temp: f64, target: f64) {
     }
 }
 
+/// `--ui-dir`, else `ui/dist` next to the executable or in the working directory.
+fn find_ui_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
+    if explicit.is_some() {
+        return explicit;
+    }
+    let mut candidates = vec![PathBuf::from("ui/dist")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("ui"));
+            candidates.push(dir.join("../../ui/dist")); // target/debug → repo
+        }
+    }
+    candidates.into_iter().find(|d| d.join("index.html").is_file())
+}
+
+fn serve(sim: bool, port: u16, lan: bool, allow_hosts: Vec<String>, ui_dir: Option<PathBuf>, no_history: bool) -> anyhow::Result<()> {
+    use hashheater_core::{config, storage};
+    use hashheater_server::{engine::Engine, security, AppState};
+
+    let config_path = config::default_config_path();
+    let cfg = match &config_path {
+        Some(p) => config::Config::load(p)?,
+        None => config::Config::default(),
+    };
+    let shared = Arc::new(RwLock::new(cfg));
+
+    // Simulated runs get their own database so fake data never mixes with real history.
+    let db_path = if no_history {
+        None
+    } else {
+        storage::default_db_path().map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
+    };
+    let writer = db_path.as_deref().map(storage::Store::open).transpose()?;
+    let reader = db_path.as_deref().map(storage::Store::open).transpose()?.map(|s| Arc::new(Mutex::new(s)));
+
+    let token_path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+    let token = security::load_or_create_token(&token_path)?;
+    let guard = Arc::new(security::Guard::new(allow_hosts, token));
+
+    let (engine, latest) = Engine::new(hub(sim), sim, shared.clone(), writer);
+    engine.spawn();
+
+    let ui = find_ui_dir(ui_dir);
+    let state = AppState { latest, config: shared, config_path, store: reader, guard };
+    let app = hashheater_server::router(state, ui.clone());
+
+    let ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind((ip, port)).await?;
+        println!("🔥 HashHeater{} running at http://localhost:{port}", if sim { " (simulated)" } else { "" });
+        match &ui {
+            Some(d) => println!("   dashboard: {}", d.display()),
+            None => println!("   dashboard not found — build it with `npm --prefix ui run build`"),
+        }
+        if let Some(p) = &db_path {
+            println!("   history:   {}", p.display());
+        }
+        println!("   API token: {}", token_path.display());
+        if lan {
+            println!("   ⚠ listening on the LAN — add your host names with --allow-host");
+        }
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+        anyhow::Ok(())
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Detect) {
         Command::Detect => detect(cli.sim),
         Command::Watch { room, room_temp, target } => watch(cli.sim, parse_room(&room)?, room_temp, target),
+        Command::Serve { port, lan, allow_hosts, ui_dir, no_history } => {
+            serve(cli.sim, port, lan, allow_hosts, ui_dir, no_history)?
+        }
     }
     Ok(())
 }

@@ -1,0 +1,111 @@
+//! The engine: polls sensors every second, keeps the room estimate moving,
+//! records history and publishes snapshots.
+//!
+//! Runs on its own OS thread — sensor libraries are blocking.
+
+use hashheater_core::config::Config;
+use hashheater_core::sensors::SensorHub;
+use hashheater_core::snapshot::Snapshot;
+use hashheater_core::storage::Store;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
+
+pub type SharedConfig = Arc<RwLock<Config>>;
+pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
+
+const TICK: Duration = Duration::from_secs(1);
+const RECORD_EVERY: Duration = Duration::from_secs(5);
+const DOWNSAMPLE_EVERY: Duration = Duration::from_secs(3600);
+
+fn unix_now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+pub struct Engine {
+    hub: SensorHub,
+    demo: bool,
+    config: SharedConfig,
+    store: Option<Store>,
+    tx: watch::Sender<Option<Arc<Snapshot>>>,
+}
+
+impl Engine {
+    pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
+        let (tx, rx) = watch::channel(None);
+        (Self { hub, demo, config, store, tx }, rx)
+    }
+
+    /// Start the engine thread. It stops when every receiver is dropped.
+    pub fn spawn(self) -> std::thread::JoinHandle<()> {
+        std::thread::Builder::new().name("hashheater-engine".into()).spawn(move || self.run()).expect("spawn engine")
+    }
+
+    fn run(mut self) {
+        let mut room_c: Option<f64> = None;
+        let mut last_tick = Instant::now();
+        let mut last_record = Instant::now() - RECORD_EVERY;
+        let mut last_downsample = Instant::now() - DOWNSAMPLE_EVERY;
+        // First CPU reading needs a baseline.
+        self.hub.poll();
+
+        loop {
+            std::thread::sleep(TICK);
+            if self.tx.is_closed() {
+                return;
+            }
+            let now = Instant::now();
+            let dt = (now - last_tick).as_secs_f64();
+            last_tick = now;
+
+            let devices = self.hub.poll();
+            let providers = self.hub.statuses();
+            let config = self.config.read().map(|c| c.clone()).unwrap_or_default();
+
+            // No room thermometer yet: advance the model's own estimate.
+            let heat_w = hashheater_core::heat::summarize(&devices, &config.heat).heat_w.value;
+            let base = config.room.base_c;
+            let current = room_c.unwrap_or(base);
+            let next = config.room.model().temperature_after(current, base, heat_w, dt);
+            room_c = Some(next);
+
+            let ts = unix_now();
+            let snap = Snapshot::build(ts, self.demo, devices, providers, &config, next);
+
+            if now - last_record >= RECORD_EVERY {
+                last_record = now;
+                self.record(ts as i64, &snap);
+            }
+            if now - last_downsample >= DOWNSAMPLE_EVERY {
+                last_downsample = now;
+                if let Some(store) = self.store.as_mut() {
+                    if let Err(e) = store.downsample(ts as i64) {
+                        tracing::warn!("downsample failed: {e}");
+                    }
+                }
+            }
+
+            let _ = self.tx.send(Some(Arc::new(snap)));
+        }
+    }
+
+    fn record(&mut self, ts: i64, snap: &Snapshot) {
+        let Some(store) = self.store.as_mut() else { return };
+        let mut values: Vec<(String, f64)> = vec![
+            ("heat_w".into(), snap.heat.heat_w.value),
+            ("room_c".into(), snap.room.current_c),
+        ];
+        for d in &snap.devices {
+            if let Some(p) = d.power_w {
+                values.push((format!("{}/power_w", d.id), p.value));
+            }
+            if let Some(t) = d.temp_c {
+                values.push((format!("{}/temp_c", d.id), t.value));
+            }
+        }
+        let refs: Vec<(&str, f64)> = values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        if let Err(e) = store.record(ts, &refs) {
+            tracing::warn!("recording metrics failed: {e}");
+        }
+    }
+}
