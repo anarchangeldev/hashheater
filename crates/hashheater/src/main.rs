@@ -16,8 +16,12 @@ struct Cli {
     command: Option<Command>,
 }
 
+mod tui;
+
 #[derive(Subcommand)]
 enum Command {
+    /// Terminal dashboard (default)
+    Tui,
     /// Show which sensors and devices were found
     Detect,
     /// Print live heat readings every second
@@ -154,12 +158,7 @@ fn serve(
     use hashheater_core::{config, storage};
     use hashheater_server::{engine::Engine, security, AppState};
 
-    let config_path = config::default_config_path();
-    let cfg = match &config_path {
-        Some(p) => config::Config::load(p)?,
-        None => config::Config::default(),
-    };
-    let shared = Arc::new(RwLock::new(cfg));
+    let (shared, config_path) = load_config()?;
 
     // Simulated runs get their own database so fake data never mixes with real history.
     let db_path = if no_history {
@@ -206,9 +205,23 @@ fn serve(
     })
 }
 
+fn load_config() -> anyhow::Result<(Arc<RwLock<hashheater_core::config::Config>>, Option<PathBuf>)> {
+    use hashheater_core::config;
+    let path = config::default_config_path();
+    let cfg = match &path {
+        Some(p) => config::Config::load(p)?,
+        None => config::Config::default(),
+    };
+    Ok((Arc::new(RwLock::new(cfg)), path))
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Detect) {
+    match cli.command.unwrap_or(Command::Tui) {
+        Command::Tui => {
+            let (config, path) = load_config()?;
+            tui::run(hub(cli.sim), cli.sim, config, path)?
+        }
         Command::Detect => detect(cli.sim),
         Command::Watch { room, room_temp, target } => watch(cli.sim, parse_room(&room)?, room_temp, target),
         Command::Serve { port, lan, allow_hosts, ui_dir, no_history } => {

@@ -13,4 +13,6 @@ hashheater-server = { path = "../server" }
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "signal"] }
+rand = "0.9"
+ratatui = "0.29"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync"] }
