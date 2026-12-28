@@ -1,6 +1,6 @@
 //! The one message every UI renders. Mirrors `ui/src/lib/types.ts`.
 
-use crate::config::{Config, RoomActivity};
+use crate::config::{Config, HeatSource, RoomActivity};
 use crate::heat::{self, HeatSummary, RoomForecast};
 use crate::sensors::{DeviceSample, ProviderStatus};
 use serde::Serialize;
@@ -18,8 +18,10 @@ pub struct RoomState {
     /// Whether the forecast uses described boundaries (true) or the simple preset.
     pub detailed: bool,
     pub activity: RoomActivity,
-    /// Heat from other sources right now (space heater), W.
+    /// Heat from other sources right now (space heater, people, cat), W.
     pub other_heat_w: f64,
+    /// What `other_heat_w` is made of.
+    pub heat_sources: Vec<HeatSource>,
     /// Room temperature estimated from a built-in sensor, if one is set up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensor_estimate: Option<SensorEstimate>,
@@ -68,6 +70,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The copy served to other machines (fleet peers on the LAN): who is
+    /// in the room stays on this machine.
+    pub fn redacted_for_network(&self) -> Snapshot {
+        let mut s = self.clone();
+        s.room.activity.people = 0;
+        s.room.activity.cat = false;
+        s.room.heat_sources.retain(|h| h.source != "people" && h.source != "cat");
+        s.room.other_heat_w = s.room.heat_sources.iter().map(|h| h.watts).sum();
+        s
+    }
+
     /// `room_c` is the current room temperature: measured if a thermometer
     /// is available, otherwise the model's own estimate.
     pub fn build(
@@ -110,9 +123,29 @@ impl Snapshot {
                 detailed: !r.boundaries.is_empty(),
                 activity,
                 other_heat_w: th.extra_heat_w,
+                heat_sources: th.sources.clone(),
                 sensor_estimate,
             },
             forecast,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_is_redacted_for_the_network() {
+        use crate::config::{Config, RoomActivity};
+        let cfg = Config::default();
+        let act = RoomActivity { people: 2, cat: true, space_heater: true, ..Default::default() };
+        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act);
+        assert!(s.room.other_heat_w > 2000.0);
+        let r = s.redacted_for_network();
+        assert_eq!(r.room.activity.people, 0);
+        assert!(!r.room.activity.cat);
+        assert_eq!(r.room.heat_sources.len(), 1, "only the space heater stays");
+        assert!((r.room.other_heat_w - 2000.0).abs() < 1e-9);
     }
 }

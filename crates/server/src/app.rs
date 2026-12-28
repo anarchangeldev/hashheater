@@ -64,6 +64,14 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let engine = engine.with_config_path(config_path.clone());
     let observation = engine.observation();
     let activity = engine.activity();
+    // Who's in the room survives a restart (airing and the heater don't).
+    if let Ok(cfg) = shared.read() {
+        let p = cfg.room.presence;
+        activity.update(|a| {
+            a.people = p.people;
+            a.cat = p.cat;
+        });
+    }
     engine.spawn();
 
     let state = AppState {

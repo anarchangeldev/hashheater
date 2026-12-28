@@ -81,8 +81,8 @@ export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }
 
-export const setActivity = async (change: { airing?: boolean; space_heater?: boolean }) =>
-  (await call('POST', '/api/room/activity', change)).json() as Promise<{ airing: boolean; space_heater: boolean }>
+export const setActivity = async (change: { airing?: boolean; space_heater?: boolean; people?: number; cat?: boolean }) =>
+  (await call('POST', '/api/room/activity', change)).json() as Promise<{ airing: boolean; space_heater: boolean; people: number; cat: boolean }>
 
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })

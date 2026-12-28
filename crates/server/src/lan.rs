@@ -51,6 +51,13 @@ fn network_key(subnet: &str, router: Option<&str>) -> String {
     }
 }
 
+/// A network we couldn't identify by its router: the subnet alone matches
+/// every network like it (all iPhone hotspots), so an approval of it is only
+/// good while we stay on it, and is never saved.
+pub fn is_unidentified(network: &str) -> bool {
+    network.ends_with("(no router)")
+}
+
 /// "AA-BB-CC-DD-EE-FF" / "aa:bb:cc:dd:ee:ff" / "a:b:c:d:e:f" → "aa:bb:cc:dd:ee:ff".
 fn normalize_mac(raw: &str) -> Option<String> {
     let parts: Vec<&str> = raw.trim().split([':', '-']).collect();
@@ -111,10 +118,16 @@ fn parse_tab_pairs(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// macOS hides the ARP table from `arp` started by most apps, so ask the
+/// System Configuration store first: each IPv4 service lists its interface,
+/// router and the router's resolved MAC. `arp` stays as a fallback.
 #[cfg(target_os = "macos")]
 fn detect_gateways() -> HashMap<String, String> {
-    let mut out = HashMap::new();
+    let mut out = scutil_gateways();
     for dev in physical_interfaces().unwrap_or_default() {
+        if out.contains_key(&dev) {
+            continue;
+        }
         let Ok(r) = std::process::Command::new("/usr/sbin/ipconfig").args(["getoption", &dev, "router"]).output()
         else {
             continue;
@@ -127,6 +140,66 @@ fn detect_gateways() -> HashMap<String, String> {
             if let Some(mac) = parse_arp_line(&String::from_utf8_lossy(&a.stdout)) {
                 out.insert(dev, mac);
             }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn scutil_gateways() -> HashMap<String, String> {
+    fn scutil(input: &str) -> Option<String> {
+        use std::io::Write;
+        let mut child = std::process::Command::new("/usr/sbin/scutil")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        child.stdin.take()?.write_all(input.as_bytes()).ok()?;
+        let out = child.wait_with_output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+    let Some(list) = scutil("list State:/Network/Service/.*/IPv4\n") else { return HashMap::new() };
+    let keys = parse_scutil_keys(&list);
+    if keys.is_empty() {
+        return HashMap::new();
+    }
+    let script: String = keys.iter().map(|k| format!("show {k}\n")).collect();
+    let Some(dump) = scutil(&script) else { return HashMap::new() };
+    parse_scutil_services(&dump)
+}
+
+/// "  subKey [0] = State:/Network/Service/ABC/IPv4" → keys.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_scutil_keys(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_once(" = ").map(|(_, k)| k.trim().to_string()))
+        .filter(|k| k.starts_with("State:/Network/Service/") && k.ends_with("/IPv4"))
+        .collect()
+}
+
+/// Dictionaries printed by `show` → interface → router MAC, only where the
+/// MAC was resolved for the router itself.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_scutil_services(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for dict in text.split("<dictionary> {").skip(1) {
+        let get = |name: &str| {
+            dict.lines().find_map(|l| {
+                let (k, v) = l.trim().split_once(" : ")?;
+                (k.trim() == name).then(|| v.trim().to_string())
+            })
+        };
+        let (Some(iface), Some(router), Some(ip), Some(mac)) =
+            (get("InterfaceName"), get("Router"), get("ARPResolvedIPAddress"), get("ARPResolvedHardwareAddress"))
+        else {
+            continue;
+        };
+        if router != ip {
+            continue;
+        }
+        if let Some(mac) = normalize_mac(&mac) {
+            out.insert(iface, mac);
         }
     }
     out
@@ -362,6 +435,8 @@ pub struct Candidate {
     pub subnet: String,
     pub router: Option<String>,
     pub approved: bool,
+    /// No router identified: approval lasts only until the network changes.
+    pub temporary: bool,
 }
 
 /// Which networks to approve when turning the fleet on.
@@ -411,7 +486,9 @@ impl FleetControl {
     pub fn restore(self: &Arc<Self>, wanted: bool, approved: Vec<String>) {
         if let Ok(mut i) = self.inner.lock() {
             i.wanted = wanted;
-            i.approved = approved;
+            // Old "(no router)" approvals no longer count (they matched any
+            // network with the same subnet).
+            i.approved = approved.into_iter().filter(|n| !is_unidentified(n)).collect();
         }
         self.reconcile();
         // Follow network changes for as long as the process runs.
@@ -448,6 +525,7 @@ impl FleetControl {
             .into_iter()
             .map(|a| Candidate {
                 approved: i.approved.contains(&a.network),
+                temporary: is_unidentified(&a.network),
                 interface: a.interface,
                 ip: a.ip.to_string(),
                 network: a.network,
@@ -460,7 +538,8 @@ impl FleetControl {
             active: !i.listeners.is_empty(),
             listening,
             pending_networks: i.pending.clone(),
-            approved_networks: i.approved.clone(),
+            // What gets saved: never an unidentified network.
+            approved_networks: i.approved.iter().filter(|n| !is_unidentified(n)).cloned().collect(),
             candidates,
             name: self.name.clone(),
             error: i.error.clone(),
@@ -499,6 +578,9 @@ impl FleetControl {
     pub fn reconcile(&self) {
         let Ok(mut i) = self.inner.lock() else { return };
         let here = if i.wanted { home_addrs() } else { Vec::new() };
+        // An approval of an unidentified network lasts only while we're on it.
+        let nets: Vec<String> = here.iter().map(|a| a.network.clone()).collect();
+        i.approved.retain(|n| !is_unidentified(n) || nets.contains(n));
         let (ok, pending): (Vec<HomeAddr>, Vec<HomeAddr>) =
             here.into_iter().partition(|a| i.approved.contains(&a.network));
         let mut pending: Vec<String> = pending.into_iter().map(|a| a.network).collect();
@@ -619,6 +701,8 @@ mod tests {
         let other = network_key("172.20.10.0/28", Some("aa:bb:cc:00:00:02"));
         assert_ne!(home, other);
         assert_eq!(network_key("10.0.0.0/24", None), "10.0.0.0/24 (no router)");
+        assert!(is_unidentified(&network_key("10.0.0.0/24", None)));
+        assert!(!is_unidentified(&home));
     }
 
     #[test]
@@ -663,5 +747,16 @@ Hardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:00:00:00:0
     fn network_names() {
         assert_eq!(network_of("192.168.1.20".parse().unwrap(), "255.255.255.0".parse().unwrap()), "192.168.1.0/24");
         assert_eq!(network_of("192.168.50.7".parse().unwrap(), "255.255.255.240".parse().unwrap()), "192.168.50.0/28");
+    }
+
+    #[test]
+    fn parses_scutil() {
+        let list = "subKey [0] = State:/Network/Service/AAA/IPv4\n  subKey [1] = State:/Network/Service/BBB/IPv4\n  subKey [2] = State:/Network/Global/IPv4\n";
+        assert_eq!(parse_scutil_keys(list).len(), 2);
+        let dump = "<dictionary> {\n  ARPResolvedHardwareAddress : 3c:84:6a:0:0:1\n  ARPResolvedIPAddress : 192.168.1.1\n  Addresses : <array> {\n    0 : 192.168.1.20\n  }\n  InterfaceName : en0\n  Router : 192.168.1.1\n}\n<dictionary> {\n  ARPResolvedHardwareAddress : aa:bb:cc:dd:ee:ff\n  ARPResolvedIPAddress : 10.0.0.9\n  InterfaceName : en1\n  Router : 10.0.0.1\n}\n<dictionary> {\n  InterfaceName : utun4\n}\n";
+        let m = parse_scutil_services(dump);
+        assert_eq!(m.get("en0").map(String::as_str), Some("3c:84:6a:00:00:01"));
+        assert!(!m.contains_key("en1"), "MAC resolved for another IP than the router");
+        assert_eq!(m.len(), 1);
     }
 }

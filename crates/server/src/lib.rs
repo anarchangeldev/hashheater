@@ -131,22 +131,29 @@ fn no_data() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, "no data yet").into_response()
 }
 
-async fn snapshot(State(st): State<AppState>) -> Response {
+async fn snapshot(State(st): State<AppState>, peer: Peer) -> Response {
     match st.latest.borrow().clone() {
-        Some(s) => Json(s.as_ref().clone()).into_response(),
+        Some(s) if is_local(&peer) => Json(s.as_ref().clone()).into_response(),
+        Some(s) => Json(s.redacted_for_network()).into_response(),
         None => no_data(),
     }
 }
 
-async fn ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest))
+async fn ws(State(st): State<AppState>, peer: Peer, upgrade: WebSocketUpgrade) -> Response {
+    let local = is_local(&peer);
+    upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest, local))
 }
 
-async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot) {
+async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot, local: bool) {
     loop {
         let snap = latest.borrow_and_update().clone();
         if let Some(s) = snap {
-            let Ok(json) = serde_json::to_string(s.as_ref()) else { break };
+            let json = if local {
+                serde_json::to_string(s.as_ref())
+            } else {
+                serde_json::to_string(&s.redacted_for_network())
+            };
+            let Ok(json) = json else { break };
             if socket.send(Message::Text(json.into())).await.is_err() {
                 break;
             }
@@ -334,6 +341,8 @@ async fn forget_member(
 struct ActivityChange {
     airing: Option<bool>,
     space_heater: Option<bool>,
+    people: Option<u8>,
+    cat: Option<bool>,
 }
 
 /// "I'm airing the room" / "the space heater is on" — changes the model
@@ -342,6 +351,9 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
+    if c.people.is_some_and(|p| p > 20) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, "at most 20 people").into_response();
+    }
     let now = st.activity.update(|a| {
         if let Some(v) = c.airing {
             a.airing = v;
@@ -349,7 +361,25 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
         if let Some(v) = c.space_heater {
             a.space_heater = v;
         }
+        if let Some(v) = c.people {
+            a.people = v;
+        }
+        if let Some(v) = c.cat {
+            a.cat = v;
+        }
     });
+    if c.people.is_some() || c.cat.is_some() {
+        // Remember presence across restarts (local config only).
+        if let Ok(mut cfg) = st.config.write() {
+            cfg.room.presence.people = now.people;
+            cfg.room.presence.cat = now.cat;
+            if let Some(p) = &st.config_path {
+                if let Err(e) = cfg.save(p) {
+                    tracing::warn!("saving presence failed: {e}");
+                }
+            }
+        }
+    }
     Json(now).into_response()
 }
 

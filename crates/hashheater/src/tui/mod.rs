@@ -44,6 +44,13 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
     let engine = engine.with_config_path(config_path.clone());
     let observation = engine.observation();
     let activity = engine.activity();
+    if let Ok(cfg) = config.read() {
+        let p = cfg.room.presence;
+        activity.update(|a| {
+            a.people = p.people;
+            a.cat = p.cat;
+        });
+    }
     engine.spawn();
     let mut app = App {
         latest,
@@ -134,6 +141,17 @@ impl App {
                             let msg = if a.space_heater { "Space heater on" } else { "Space heater off" };
                             self.status = Some((msg.into(), Instant::now()));
                         }
+                        KeyCode::Char('p') => {
+                            let a = self.activity.update(|a| a.people = (a.people + 1) % 4);
+                            self.save_presence(a.people, a.cat);
+                            self.status = Some((format!("People in the room: {}", a.people), Instant::now()));
+                        }
+                        KeyCode::Char('c') => {
+                            let a = self.activity.update(|a| a.cat = !a.cat);
+                            self.save_presence(a.people, a.cat);
+                            let msg = if a.cat { "🐈 Cat counted in the model" } else { "Cat no longer counted" };
+                            self.status = Some((msg.into(), Instant::now()));
+                        }
                         KeyCode::Up if editing => self.selected = self.selected.and_then(|i| i.checked_sub(1)),
                         KeyCode::Down if on_settings => {
                             self.selected = Some(self.selected.map_or(0, |i| (i + 1).min(settings::FIELDS.len() - 1)))
@@ -172,6 +190,16 @@ impl App {
                 self.status = Some((msg, Instant::now()));
             }
             _ => {}
+        }
+    }
+
+    /// Who's in the room survives a restart; local config only.
+    fn save_presence(&self, people: u8, cat: bool) {
+        let Ok(mut cfg) = self.config.write() else { return };
+        cfg.room.presence.people = people;
+        cfg.room.presence.cat = cat;
+        if let Some(p) = &self.config_path {
+            let _ = cfg.save(p);
         }
     }
 
@@ -298,7 +326,9 @@ impl App {
                     key("a"),
                     txt(" airing  "),
                     key("h"),
-                    txt(" heater"),
+                    txt(" heater  "),
+                    key("p"),
+                    txt(" people"),
                 ]),
             }
         };
@@ -448,8 +478,15 @@ impl App {
         if s.room.activity.airing {
             dims_line.push("  🪟 airing".fg(COLD));
         }
+        let watts = |src: &str| s.room.heat_sources.iter().find(|h| h.source == src).map_or(0.0, |h| h.watts);
+        if s.room.activity.people > 0 {
+            dims_line.push(format!("  🧑 {} +{:.0} W", s.room.activity.people, watts("people")).fg(MUTED));
+        }
+        if s.room.activity.cat {
+            dims_line.push(format!("  🐈 cat +{:.0} W", watts("cat")).fg(EMBER_2));
+        }
         if s.room.activity.space_heater {
-            dims_line.push(format!("  🔥 heater +{:.0} W", s.room.other_heat_w).fg(EMBER_2));
+            dims_line.push(format!("  🔥 heater +{:.0} W", watts("space_heater")).fg(EMBER_2));
         }
         f.render_widget(Line::from(dims_line), dims);
 

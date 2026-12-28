@@ -19,14 +19,19 @@
   }
 
   let activityBusy = $state(false)
-  async function toggleActivity(key: 'airing' | 'space_heater') {
+  async function toggleActivity(key: 'airing' | 'space_heater' | 'cat') {
+    if (!snap?.room.activity) return
+    await changeActivity({ [key]: !snap.room.activity[key] })
+  }
+  const watts = (src: string) => snap?.room.heat_sources?.find((h) => h.source === src)?.watts ?? 0
+  async function changeActivity(change: Parameters<typeof setActivity>[0]) {
     if (!snap?.room.activity || !getToken()) {
       correctMsg = 'Add the API token in Settings first.'
       return
     }
     activityBusy = true
     try {
-      await setActivity({ [key]: !snap.room.activity[key] })
+      await setActivity(change)
     } catch (e) {
       correctMsg = `Failed: ${e}`
     } finally {
@@ -131,8 +136,21 @@
           {#if snap.room.activity}
             <div class="acts">
               <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>
-              <button class={['act', { on: snap.room.activity.space_heater }]} disabled={activityBusy} onclick={() => toggleActivity('space_heater')} title="Your portable heater is running — its power is added to the room's heat">🔥 Space heater{snap.room.activity.space_heater && snap.room.other_heat_w ? ` +${Math.round(snap.room.other_heat_w)} W` : ''}</button>
+              <button class={['act', { on: snap.room.activity.space_heater }]} disabled={activityBusy} onclick={() => toggleActivity('space_heater')} title="Your portable heater is running — its power is added to the room's heat">🔥 Space heater{snap.room.activity.space_heater && watts('space_heater') ? ` +${Math.round(watts('space_heater'))} W` : ''}</button>
+              <span class="people" title="People in the room warm it too (~70 W each, sitting). Stays on this computer: not in metrics, not shared with the fleet.">
+                🧑
+                {#each [0, 1, 2, 3] as n}
+                  <button class={['act', 'num', { on: (snap.room.activity.people ?? 0) === n || (n === 3 && (snap.room.activity.people ?? 0) > 3) }]} disabled={activityBusy} onclick={() => changeActivity({ people: n })}>{n === 3 ? '3+' : n}</button>
+                {/each}
+              </span>
+              <button class={['cat-toggle', { on: snap.room.activity.cat }]} disabled={activityBusy} onclick={() => toggleActivity('cat')} aria-label="Cat in the room" title={snap.room.activity.cat ? 'Cat counted in the model — click to remove' : 'Is the cat here? (it counts, a little)'}>🐈</button>
             </div>
+            {#if snap.room.activity.cat}
+              <div class="small cat-line">🐈 Cat +{Math.round(watts('cat'))} W (counted in the model)</div>
+            {/if}
+            {#if (snap.room.activity.people ?? 0) > 0}
+              <div class="small muted">🧑 {snap.room.activity.people} {snap.room.activity.people === 1 ? 'person' : 'people'} +{Math.round(watts('people'))} W</div>
+            {/if}
           {/if}
         {/if}
       </article>
@@ -201,6 +219,12 @@
   .correct button.ghost { background: none; color: var(--muted); }
   .note { color: var(--ok); margin-top: 6px; }
   .est-line { margin-top: 6px; }
+  .people { display: inline-flex; align-items: center; gap: 4px; }
+  .act.num { min-width: 34px; padding-left: 8px; padding-right: 8px; }
+  .cat-toggle { background: none; border: 1px solid transparent; border-radius: 8px; padding: 2px 6px; font-size: 1.05rem; opacity: 0.3; cursor: pointer; filter: grayscale(1); }
+  .cat-toggle:hover { opacity: 0.7; }
+  .cat-toggle.on { opacity: 1; filter: none; border-color: var(--ember-2); }
+  .cat-line { color: var(--ember-2); margin-top: 6px; }
   .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .act { font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
   .act:hover { color: var(--text); }

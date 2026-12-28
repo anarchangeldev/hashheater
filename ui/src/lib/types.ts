@@ -64,7 +64,8 @@ export interface Room {
   /** Missing from older cores. */
   base_c?: number
   detailed?: boolean
-  activity?: { airing: boolean; space_heater: boolean }
+  activity?: { airing: boolean; space_heater: boolean; people?: number; cat?: boolean }
+  heat_sources?: { source: 'space_heater' | 'people' | 'cat'; watts: number }[]
   other_heat_w?: number
   sensor_estimate?: { sensor_id: string; label: string; sensor_c: number; room_c: number | null; calibrations: number }
 }

@@ -21,6 +21,22 @@ pub struct RoomConfig {
     pub surroundings: Surroundings,
     /// Power of a portable heater in the room, W (used while it's on).
     pub space_heater_w: f64,
+    /// Heat per person that warms the air (sensible heat), W. ~70 W for a
+    /// person sitting at rest (of ~115 W total; the rest leaves as moisture).
+    pub person_w: f64,
+    /// Heat from a cat, W. Small, but honest.
+    pub cat_w: f64,
+    /// Who's in the room, remembered across restarts. Local only.
+    pub presence: Presence,
+}
+
+/// People and pets in the room — sensitive, so local only: never in
+/// /metrics, never shared with other machines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Presence {
+    pub people: u8,
+    pub cat: bool,
 }
 
 impl Default for RoomConfig {
@@ -34,6 +50,9 @@ impl Default for RoomConfig {
             boundaries: Vec::new(),
             surroundings: Surroundings::default(),
             space_heater_w: 2000.0,
+            person_w: 70.0,
+            cat_w: 12.0,
+            presence: Presence::default(),
         }
     }
 }
@@ -46,16 +65,30 @@ pub struct RoomActivity {
     pub airing: bool,
     /// The portable heater is running.
     pub space_heater: bool,
+    /// People in the room.
+    pub people: u8,
+    /// The cat is in the room (easter egg — but it really counts).
+    pub cat: bool,
+}
+
+/// One extra heat source currently counted by the model.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HeatSource {
+    /// "space_heater", "people", "cat"
+    pub source: &'static str,
+    pub watts: f64,
 }
 
 /// The room model for the current moment.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Thermal {
     pub model: RoomModel,
     /// Where the room settles without any internal heat, °C.
     pub base_c: f64,
-    /// Heat from other sources (space heater), W.
+    /// Heat from other sources (space heater, people, cat), W.
     pub extra_heat_w: f64,
+    /// What `extra_heat_w` is made of, for an honest breakdown in the UI.
+    pub sources: Vec<HeatSource>,
 }
 
 impl RoomConfig {
@@ -67,13 +100,23 @@ impl RoomConfig {
     pub fn thermal(&self, activity: RoomActivity) -> Thermal {
         let simple = RoomModel::estimate(self.geometry, self.insulation, self.construction);
         let airing_ach = if activity.airing { physics::AIRING_AIR_CHANGES_PER_H } else { 0.0 };
-        let extra_heat_w = if activity.space_heater { self.space_heater_w.max(0.0) } else { 0.0 };
+        let mut sources = Vec::new();
+        if activity.space_heater && self.space_heater_w > 0.0 {
+            sources.push(HeatSource { source: "space_heater", watts: self.space_heater_w });
+        }
+        if activity.people > 0 && self.person_w > 0.0 {
+            sources.push(HeatSource { source: "people", watts: activity.people as f64 * self.person_w });
+        }
+        if activity.cat && self.cat_w > 0.0 {
+            sources.push(HeatSource { source: "cat", watts: self.cat_w });
+        }
+        let extra_heat_w = sources.iter().map(|s| s.watts).sum();
         if self.boundaries.is_empty() {
             // Simple model: airing adds outside-air loss on top of the preset.
             let vent = physics::AIR_W_PER_M3H_K * self.geometry.volume_m3() * airing_ach;
             let ua = simple.loss_w_per_k + vent;
             let base = (simple.loss_w_per_k * self.base_c + vent * self.surroundings.outdoor_c) / ua;
-            return Thermal { model: RoomModel { loss_w_per_k: ua, ..simple }, base_c: base, extra_heat_w };
+            return Thermal { model: RoomModel { loss_w_per_k: ua, ..simple }, base_c: base, extra_heat_w, sources };
         }
         let (ua, base) = physics::boundary_losses(self.geometry, &self.boundaries, &self.surroundings, airing_ach);
         let ua = ua.max(1.0);
@@ -81,6 +124,7 @@ impl RoomConfig {
             model: RoomModel { heat_capacity_j_per_k: simple.heat_capacity_j_per_k, loss_w_per_k: ua },
             base_c: base,
             extra_heat_w,
+            sources,
         }
     }
 }
@@ -164,6 +208,8 @@ impl Config {
             ("neighbour temperature", self.room.surroundings.heated_c, -10.0, 40.0),
             ("air changes", self.room.surroundings.air_changes_per_h, 0.0, 20.0),
             ("space heater power", self.room.space_heater_w, 0.0, 10_000.0),
+            ("heat per person", self.room.person_w, 0.0, 300.0),
+            ("cat heat", self.room.cat_w, 0.0, 100.0),
         ] {
             if !(v.is_finite() && (lo..=hi).contains(&v)) {
                 return Err(format!("{name} must be between {lo} and {hi}"));
@@ -254,6 +300,16 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"room":{"target_c":21.5}}"#).unwrap();
         assert_eq!(c.room.target_c, 21.5);
         assert_eq!(c.room.base_c, 20.0);
+    }
+
+    #[test]
+    fn people_and_cat_add_heat() {
+        let r = RoomConfig::default();
+        let none = r.thermal(RoomActivity::default());
+        assert_eq!(none.extra_heat_w, 0.0);
+        let th = r.thermal(RoomActivity { people: 2, cat: true, ..Default::default() });
+        assert!((th.extra_heat_w - (2.0 * 70.0 + 12.0)).abs() < 1e-9);
+        assert_eq!(th.sources.len(), 2);
     }
 
     #[test]

@@ -210,6 +210,16 @@ impl Engine {
                 ("room.airing.stop", "Airing stopped")
             });
         }
+        if before.people != now.people {
+            changes.push(("room.people", "People in the room changed"));
+        }
+        if before.cat != now.cat {
+            changes.push(if now.cat {
+                ("room.cat.on", "Cat counted (easter egg)")
+            } else {
+                ("room.cat.off", "Cat no longer counted")
+            });
+        }
         if before.space_heater != now.space_heater {
             changes.push(if now.space_heater {
                 ("room.heater.on", "Space heater on")
@@ -217,7 +227,11 @@ impl Engine {
                 ("room.heater.off", "Space heater off")
             });
         }
-        let data = serde_json::json!({ "room_c": room_c, "airing": now.airing, "space_heater": now.space_heater });
+        // Local event log only; never served to other machines.
+        let data = serde_json::json!({
+            "room_c": room_c, "airing": now.airing, "space_heater": now.space_heater,
+            "people": now.people, "cat": now.cat,
+        });
         for (kind, msg) in changes {
             if let Err(e) = store.log_event(ts, Level::Info, kind, msg, Some(&data)) {
                 tracing::warn!("logging activity failed: {e}");
