@@ -150,9 +150,9 @@ impl Store {
 
     /// All points of a series in `[from, to]`, finest resolution available, oldest first.
     pub fn series(&self, series: &str, from: i64, to: i64) -> anyhow::Result<Vec<Point>> {
-        let mut st = self.conn.prepare_cached(
-            "SELECT ts, value FROM metrics WHERE series = ?1 AND ts BETWEEN ?2 AND ?3 ORDER BY ts",
-        )?;
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT ts, value FROM metrics WHERE series = ?1 AND ts BETWEEN ?2 AND ?3 ORDER BY ts")?;
         let rows = st.query_map(params![series, from, to], |r| Ok(Point { ts: r.get(0)?, value: r.get(1)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -194,7 +194,11 @@ impl Store {
     pub fn event(&self, id: i64) -> anyhow::Result<Option<Event>> {
         Ok(self
             .conn
-            .query_row("SELECT id, ts, level, kind, message, data, delivered FROM events WHERE id = ?1", params![id], row_to_event)
+            .query_row(
+                "SELECT id, ts, level, kind, message, data, delivered FROM events WHERE id = ?1",
+                params![id],
+                row_to_event,
+            )
             .optional()?)
     }
 
@@ -255,7 +259,7 @@ mod tests {
         }
         let now = 2 * 86_400;
         s.downsample(now).unwrap();
-        let old = s.series("heat_w", 0, 3600).unwrap();
+        let old = s.series("heat_w", 0, 3599).unwrap();
         assert_eq!(old.len(), 60, "first hour is now one point per minute");
         assert!(old.iter().all(|p| (p.value - 400.0).abs() < 1e-9));
         let recent = s.series("heat_w", now - 60, now).unwrap();

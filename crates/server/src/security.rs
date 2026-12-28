@@ -40,7 +40,7 @@ impl Guard {
         } else {
             host.split(':').next().unwrap_or(&host).to_string()
         };
-        self.allowed_hosts.iter().any(|h| *h == name)
+        self.allowed_hosts.contains(&name)
     }
 
     /// Host + Origin checks, for every request.

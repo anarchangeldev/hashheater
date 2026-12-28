@@ -55,9 +55,13 @@ pub fn router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
     let app = match ui_dir {
         Some(dir) => {
             let index = dir.join("index.html");
-            api.fallback_service(tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(index)))
+            api.fallback_service(
+                tower_http::services::ServeDir::new(dir).fallback(tower_http::services::ServeFile::new(index)),
+            )
         }
-        None => api.fallback(|| async { (StatusCode::NOT_FOUND, "dashboard not built — run `npm run build` in ui/") }),
+        None => {
+            api.fallback(|| async { (StatusCode::NOT_FOUND, "dashboard not built — run `npm run build` in ui/") })
+        }
     };
 
     app.layer(middleware::from_fn_with_state(state.clone(), guard_layer)).with_state(state)
@@ -137,7 +141,10 @@ async fn history(State(st): State<AppState>, Query(q): Query<HistoryQuery>) -> R
     let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
     let to = q.to.unwrap_or(i64::MAX);
     let from = q.from.unwrap_or(0);
-    let result = tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.series(&q.series, from, to)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        store.lock().map_err(|_| anyhow::anyhow!("lock"))?.series(&q.series, from, to)
+    })
+    .await;
     match result {
         Ok(Ok(points)) => Json(points).into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -152,7 +159,9 @@ struct EventsQuery {
 async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) -> Response {
     let Some(store) = st.store else { return Json(Vec::<()>::new()).into_response() };
     let limit = q.limit.unwrap_or(100).min(1000);
-    let result = tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.recent_events(limit)).await;
+    let result =
+        tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.recent_events(limit))
+            .await;
     match result {
         Ok(Ok(ev)) => Json(ev).into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -175,14 +184,20 @@ async fn metrics(State(st): State<AppState>) -> Response {
     gauge("heat_watts", "Heat delivered to the room (= wall power).", vec![(String::new(), s.heat.heat_w.value)]);
     gauge("room_celsius", "Room temperature (measured or modelled).", vec![(String::new(), s.room.current_c)]);
     gauge("room_target_celsius", "Target room temperature.", vec![(String::new(), s.room.target_c)]);
-    gauge("room_equilibrium_celsius", "Temperature the room settles at with current heat.", vec![(String::new(), s.forecast.equilibrium_c)]);
+    gauge(
+        "room_equilibrium_celsius",
+        "Temperature the room settles at with current heat.",
+        vec![(String::new(), s.forecast.equilibrium_c)],
+    );
     if let Some(dk) = s.heat.exhaust_delta_k {
         gauge("exhaust_delta_kelvin", "Exhaust air above room temperature.", vec![(String::new(), dk)]);
     }
     let dev = |f: &dyn Fn(&hashheater_core::sensors::DeviceSample) -> Option<f64>| {
         s.devices
             .iter()
-            .filter_map(|d| f(d).map(|v| (format!("{{device=\"{}\",name=\"{}\"}}", prom_label(&d.id), prom_label(&d.name)), v)))
+            .filter_map(|d| {
+                f(d).map(|v| (format!("{{device=\"{}\",name=\"{}\"}}", prom_label(&d.id), prom_label(&d.name)), v))
+            })
             .collect::<Vec<_>>()
     };
     gauge("device_power_watts", "Device power draw.", dev(&|d| d.power_w.map(|r| r.value)));
@@ -205,10 +220,17 @@ mod tests {
         let config = Arc::new(RwLock::new(Config::default()));
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
-        let snap = hashheater_core::snapshot::Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0);
+        let snap =
+            hashheater_core::snapshot::Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0);
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
-        AppState { latest: rx, config, config_path: None, store: None, guard: Arc::new(Guard::new(vec![], "x".repeat(48))) }
+        AppState {
+            latest: rx,
+            config,
+            config_path: None,
+            store: None,
+            guard: Arc::new(Guard::new(vec![], "x".repeat(48))),
+        }
     }
 
     async fn call(app: Router, req: HttpRequest<Body>) -> (StatusCode, String) {
@@ -221,10 +243,15 @@ mod tests {
     #[tokio::test]
     async fn snapshot_and_metrics() {
         let app = router(state_with_snapshot(), None);
-        let (st, body) = call(app.clone(), HttpRequest::get("/api/snapshot").header("host", "localhost").body(Body::empty()).unwrap()).await;
+        let (st, body) = call(
+            app.clone(),
+            HttpRequest::get("/api/snapshot").header("host", "localhost").body(Body::empty()).unwrap(),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         assert!(body.contains("\"heat\""));
-        let (st, body) = call(app, HttpRequest::get("/metrics").header("host", "localhost").body(Body::empty()).unwrap()).await;
+        let (st, body) =
+            call(app, HttpRequest::get("/metrics").header("host", "localhost").body(Body::empty()).unwrap()).await;
         assert_eq!(st, StatusCode::OK);
         assert!(body.contains("hashheater_heat_watts"));
         assert!(body.contains("device=\"sim:gpu\""));
@@ -233,7 +260,9 @@ mod tests {
     #[tokio::test]
     async fn foreign_host_is_refused() {
         let app = router(state_with_snapshot(), None);
-        let (st, _) = call(app, HttpRequest::get("/api/snapshot").header("host", "evil.example").body(Body::empty()).unwrap()).await;
+        let (st, _) =
+            call(app, HttpRequest::get("/api/snapshot").header("host", "evil.example").body(Body::empty()).unwrap())
+                .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
     }
 
@@ -245,7 +274,8 @@ mod tests {
         cfg.room.target_c = 21.0;
         let body = serde_json::to_string(&cfg).unwrap();
         let req = |auth: Option<&str>| {
-            let mut b = HttpRequest::put("/api/config").header("host", "localhost").header("content-type", "application/json");
+            let mut b =
+                HttpRequest::put("/api/config").header("host", "localhost").header("content-type", "application/json");
             if let Some(a) = auth {
                 b = b.header("authorization", a);
             }

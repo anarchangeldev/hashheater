@@ -83,7 +83,8 @@ impl SensorProvider for AmdGpuSysfsProvider {
     fn sample(&mut self) -> anyhow::Result<Vec<DeviceSample>> {
         let mut out = Vec::new();
         for c in &self.cards {
-            let mut s = DeviceSample::new(format!("amdgpu:{}", c.name), DeviceKind::Gpu, format!("AMD GPU ({})", c.name));
+            let mut s =
+                DeviceSample::new(format!("amdgpu:{}", c.name), DeviceKind::Gpu, format!("AMD GPU ({})", c.name));
             s.load_pct = read_num(&c.device.join("gpu_busy_percent"));
             if let Some(h) = &c.hwmon {
                 // Newer kernels expose power1_average, some only power1_input (µW).

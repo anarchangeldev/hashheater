@@ -8,12 +8,12 @@
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
-pub mod cpu;
-pub mod sim;
 #[cfg(target_os = "linux")]
 pub mod amdgpu_linux;
+pub mod cpu;
 #[cfg(feature = "nvidia")]
 pub mod nvidia;
+pub mod sim;
 
 /// Whether a value came from a real sensor or was estimated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -140,6 +140,8 @@ impl SensorHub {
     }
 
     /// All providers compiled in for this platform.
+    // Which pushes exist depends on the platform, so `vec![]` doesn't fit.
+    #[allow(clippy::vec_init_then_push)]
     pub fn with_default_providers() -> Self {
         let mut providers: Vec<Box<dyn SensorProvider>> = Vec::new();
         #[cfg(feature = "nvidia")]
@@ -171,7 +173,7 @@ impl SensorHub {
         let now = Instant::now();
         let mut out = Vec::new();
         for slot in &mut self.slots {
-            let due = slot.last_probe.map_or(true, |t| now - t >= self.reprobe_every);
+            let due = slot.last_probe.is_none_or(|t| now - t >= self.reprobe_every);
             if !slot.availability.is_available() && due {
                 slot.availability = slot.provider.probe();
                 slot.last_probe = Some(now);
@@ -180,8 +182,7 @@ impl SensorHub {
                 match slot.provider.sample() {
                     Ok(mut samples) => out.append(&mut samples),
                     Err(e) => {
-                        slot.availability =
-                            Availability::unavailable(format!("stopped responding: {e}"), None);
+                        slot.availability = Availability::unavailable(format!("stopped responding: {e}"), None);
                     }
                 }
             }

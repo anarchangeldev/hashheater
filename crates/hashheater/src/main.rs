@@ -1,4 +1,4 @@
-﻿use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use hashheater_core::heat::{self, HeatAssumptions};
 use hashheater_core::physics::{Construction, Insulation, RoomGeometry, RoomModel};
 use hashheater_core::sensors::{Availability, Quality, Reading, SensorHub};
@@ -67,15 +67,26 @@ fn fmt(r: Option<Reading>, unit: &str) -> String {
 
 fn fmt_duration(s: f64) -> String {
     let m = (s / 60.0).round() as u64;
-    if m < 60 { format!("{m} min") } else { format!("{} h {:02} min", m / 60, m % 60) }
+    if m < 60 {
+        format!("{m} min")
+    } else {
+        format!("{} h {:02} min", m / 60, m % 60)
+    }
 }
 
 fn hub(sim: bool) -> SensorHub {
-    if sim { SensorHub::simulated() } else { SensorHub::with_default_providers() }
+    if sim {
+        SensorHub::simulated()
+    } else {
+        SensorHub::with_default_providers()
+    }
 }
 
 fn detect(sim: bool) {
     let mut hub = hub(sim);
+    // CPU load needs two readings some time apart.
+    hub.poll();
+    std::thread::sleep(Duration::from_millis(500));
     let samples = hub.poll();
     println!("Providers:");
     for st in hub.statuses() {
@@ -132,7 +143,14 @@ fn find_ui_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
     candidates.into_iter().find(|d| d.join("index.html").is_file())
 }
 
-fn serve(sim: bool, port: u16, lan: bool, allow_hosts: Vec<String>, ui_dir: Option<PathBuf>, no_history: bool) -> anyhow::Result<()> {
+fn serve(
+    sim: bool,
+    port: u16,
+    lan: bool,
+    allow_hosts: Vec<String>,
+    ui_dir: Option<PathBuf>,
+    no_history: bool,
+) -> anyhow::Result<()> {
     use hashheater_core::{config, storage};
     use hashheater_server::{engine::Engine, security, AppState};
 

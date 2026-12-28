@@ -91,10 +91,8 @@ impl Engine {
 
     fn record(&mut self, ts: i64, snap: &Snapshot) {
         let Some(store) = self.store.as_mut() else { return };
-        let mut values: Vec<(String, f64)> = vec![
-            ("heat_w".into(), snap.heat.heat_w.value),
-            ("room_c".into(), snap.room.current_c),
-        ];
+        let mut values: Vec<(String, f64)> =
+            vec![("heat_w".into(), snap.heat.heat_w.value), ("room_c".into(), snap.room.current_c)];
         for d in &snap.devices {
             if let Some(p) = d.power_w {
                 values.push((format!("{}/power_w", d.id), p.value));

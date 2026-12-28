@@ -104,8 +104,7 @@ mod tests {
 
     #[test]
     fn cools_down_at_idle() {
-        let mut s = SimProvider::default();
-        s.target_load_pct = 0.0;
+        let mut s = SimProvider { target_load_pct: 0.0, ..Default::default() };
         for _ in 0..600 {
             s.step(1.0);
         }
