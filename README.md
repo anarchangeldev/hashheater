@@ -61,7 +61,7 @@ Grab the latest build from [Releases](../../releases):
 | Platform | Desktop app | Command line (TUI, server) |
 |---|---|---|
 | Windows | `HashHeater_x.y.z_x64-setup.exe` or `.msi` | `hashheater-x86_64-pc-windows-msvc.exe` |
-| macOS | `HashHeater_x.y.z_aarch64.dmg` (Apple Silicon) / `_x64.dmg` (Intel) | `hashheater-aarch64-apple-darwin` |
+| macOS | `HashHeater_x.y.z_universal.dmg` (Apple Silicon and Intel) | `hashheater-universal-apple-darwin` |
 | Linux | `.AppImage`, `.deb` or `.rpm` | `hashheater-x86_64-unknown-linux-gnu` |
 
 > Builds are not code-signed yet. Windows SmartScreen: *More info → Run anyway*.

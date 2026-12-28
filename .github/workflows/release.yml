@@ -19,12 +19,10 @@ jobs:
       matrix:
         include:
           - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, exe: .exe, platform: windows-x86_64 }
-          - { name: macOS Apple Silicon, os: macos-latest, target: aarch64-apple-darwin, exe: "", platform: darwin-aarch64 }
-          # Optional: macOS runners can be scarce; a missing Intel build must not hold back the release.
-          - { name: macOS Intel, os: macos-latest, target: x86_64-apple-darwin, exe: "", platform: darwin-x86_64, optional: true }
+          # One universal app for Apple Silicon and Intel Macs: one scarce macOS runner instead of two.
+          - { name: macOS (universal), os: macos-latest, target: universal-apple-darwin, exe: "", platform: darwin }
           - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, exe: "", platform: linux-x86_64 }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional == true }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +52,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -70,9 +68,17 @@ jobs:
         shell: bash
         run: |
           # ui/dist was built by the desktop app step above.
-          cargo build --release -p hashheater --features embed-ui --target ${{ matrix.target }}
           mkdir -p dist-cli
-          cp target/${{ matrix.target }}/release/hashheater${{ matrix.exe }} dist-cli/hashheater-${{ matrix.target }}${{ matrix.exe }}
+          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --release -p hashheater --features embed-ui --target $t
+            done
+            lipo -create -output dist-cli/hashheater-universal-apple-darwin \
+              target/aarch64-apple-darwin/release/hashheater target/x86_64-apple-darwin/release/hashheater
+          else
+            cargo build --release -p hashheater --features embed-ui --target ${{ matrix.target }}
+            cp target/${{ matrix.target }}/release/hashheater${{ matrix.exe }} dist-cli/hashheater-${{ matrix.target }}${{ matrix.exe }}
+          fi
 
       - name: Collect files
         shell: bash
@@ -80,10 +86,10 @@ jobs:
           mkdir -p out
           b=target/${{ matrix.target }}/release/bundle
           find "$b" -maxdepth 2 -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} out/ \;
-          # macOS updater bundle: same name on both CPUs, so add the target.
+          # macOS updater bundle (universal): one file for both CPUs.
           for f in "$b"/macos/*.app.tar.gz "$b"/macos/*.app.tar.gz.sig; do
             [ -f "$f" ] || continue
-            base=$(basename "$f"); cp "$f" "out/${base/.app.tar.gz/_${{ matrix.target }}.app.tar.gz}"
+            base=$(basename "$f"); cp "$f" "out/${base/.app.tar.gz/_universal.app.tar.gz}"
           done
           cp dist-cli/* out/
           echo "${{ matrix.platform }}" > out/.platform-${{ matrix.target }}
@@ -97,9 +103,7 @@ jobs:
 
   release:
     needs: build
-    # Runs even if an optional build (macOS Intel) failed or was cancelled;
-    # the check below still requires the main platforms.
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -109,8 +113,7 @@ jobs:
       - name: Required platforms present
         shell: bash
         run: |
-          ls out/*-setup.exe out/*_aarch64-apple-darwin.app.tar.gz out/*.AppImage
-          ls out/*_x86_64-apple-darwin.app.tar.gz 2>/dev/null || echo "::warning::macOS Intel build missing from this release"
+          ls out/*-setup.exe out/*_universal.app.tar.gz out/*.AppImage
 
       - name: latest.json for the updater
         shell: python
@@ -127,8 +130,9 @@ jobs:
               return {"signature": sig, "url": base + os.path.basename(f)}
           platforms = {
               "windows-x86_64": entry("*-setup.exe"),
-              "darwin-aarch64": entry("*_aarch64-apple-darwin.app.tar.gz"),
-              "darwin-x86_64": entry("*_x86_64-apple-darwin.app.tar.gz"),
+              # The universal app serves both Mac CPU types.
+              "darwin-aarch64": entry("*_universal.app.tar.gz"),
+              "darwin-x86_64": entry("*_universal.app.tar.gz"),
               "linux-x86_64": entry("*.AppImage"),
           }
           doc = {
