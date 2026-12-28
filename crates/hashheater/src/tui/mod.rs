@@ -9,6 +9,7 @@ use fire::Fire;
 use hashheater_core::config::Config;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
 use hashheater_core::snapshot::Snapshot;
+use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
 use hashheater_server::engine::{ActivityHandle, Engine, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -44,6 +45,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
     let engine = engine.with_config_path(config_path.clone());
     let observation = engine.observation();
     let activity = engine.activity();
+    let workload = engine.workload();
     engine.spawn();
     let mut app = App {
         latest,
@@ -57,6 +59,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         sim,
         observation,
         activity,
+        workload,
         input: None,
         selected: None,
     };
@@ -78,6 +81,7 @@ struct App {
     sim: bool,
     observation: RoomObservation,
     activity: ActivityHandle,
+    workload: SharedWorkload,
     /// Typing "it's X °C now" when `Some`.
     input: Option<String>,
     /// Selected row on the Settings tab.
@@ -129,6 +133,9 @@ impl App {
                             let msg = if a.airing { "Airing — window open" } else { "Airing stopped" };
                             self.status = Some((msg.into(), Instant::now()));
                         }
+                        KeyCode::Char('w') => self.toggle_heat(),
+                        KeyCode::Char('[') => self.nudge_intensity(-10.0),
+                        KeyCode::Char(']') => self.nudge_intensity(10.0),
                         KeyCode::Char('h') => {
                             let a = self.activity.update(|a| a.space_heater = !a.space_heater);
                             let msg = if a.space_heater { "Space heater on" } else { "Space heater off" };
@@ -200,6 +207,44 @@ impl App {
     fn set_tab(&mut self, tab: usize) {
         self.tab = tab;
         self.selected = None;
+    }
+
+    fn workload_set(&mut self, mode: Option<Mode>, intensity: Option<f64>) -> Option<String> {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let mut w = self.workload.lock().ok()?;
+        Some(match w.set(mode, intensity, ts) {
+            Ok(()) => {
+                let st = w.status();
+                if st.mode == Mode::Heat {
+                    format!("Heat load on at {:.0} % — starts after a guard check", st.intensity_pct)
+                } else {
+                    format!("Heat load off (intensity {:.0} %)", st.intensity_pct)
+                }
+            }
+            Err(e) => e,
+        })
+    }
+
+    /// `w`: built-in heat load on/off.
+    fn toggle_heat(&mut self) {
+        let on = self.workload.lock().map(|w| w.mode() == Mode::Heat).unwrap_or(false);
+        let msg = self.workload_set(Some(if on { Mode::Off } else { Mode::Heat }), None);
+        self.status = msg.map(|m| (m, Instant::now()));
+    }
+
+    /// `[` / `]`: heat load intensity ±10 % (remembered in the config).
+    fn nudge_intensity(&mut self, delta: f64) {
+        let now = self.workload.lock().map(|w| w.status().intensity_pct).unwrap_or(0.0);
+        let p = ((now + delta) / 10.0).round() * 10.0;
+        let p = p.clamp(0.0, 100.0);
+        let msg = self.workload_set(None, Some(p));
+        if let Ok(mut cfg) = self.config.write() {
+            cfg.workload.intensity_pct = p;
+            if let Some(path) = &self.config_path {
+                let _ = cfg.save(path);
+            }
+        }
+        self.status = msg.map(|m| (m, Instant::now()));
     }
 
     fn nudge_target(&mut self, delta: f64) {
@@ -298,7 +343,11 @@ impl App {
                     key("a"),
                     txt(" airing  "),
                     key("h"),
-                    txt(" heater"),
+                    txt(" heater  "),
+                    key("w"),
+                    txt(" heat load  "),
+                    key("[ ]"),
+                    txt(" intensity"),
                 ]),
             }
         };
@@ -389,6 +438,7 @@ impl App {
             ))
             .fg(MUTED),
         );
+        lines.push(workload_line(s));
         f.render_widget(Paragraph::new(lines), big);
 
         // Cards
@@ -482,6 +532,43 @@ impl App {
             fun,
         );
     }
+}
+
+/// "🔥 heat load running 30 % · +42 W" and friends.
+fn workload_line(s: &Snapshot) -> Line<'static> {
+    let w = &s.workload;
+    let mut spans = vec![" ⚙ heat load ".fg(MUTED)];
+    match w.state {
+        RunState::Off => {
+            spans.push("off".fg(MUTED));
+            spans.push(format!(" · press w to start at {:.0} %", w.intensity_pct).fg(LINE));
+        }
+        RunState::Running => {
+            spans.push(format!("running {:.0} %", w.effective_pct).fg(EMBER_2).bold());
+            if (w.effective_pct - w.intensity_pct).abs() >= 1.0 {
+                spans.push(format!(" → {:.0} %", w.intensity_pct).fg(MUTED));
+            }
+            if let Some(a) = w.added_w {
+                spans.push(format!(" · +{:.0} W", a.value).fg(EMBER));
+            } else if let Some(h) = w.hint_w {
+                spans.push(format!(" · ≈ +{h:.0} W").fg(MUTED));
+            }
+        }
+        RunState::Paused => {
+            spans.push("paused".fg(WARN).bold());
+            spans.push(format!(" · {}", w.guard.describe()).fg(WARN));
+        }
+        RunState::Failed => {
+            spans.push("failed".fg(HOT).bold());
+            if let Some(st) = &w.stopped {
+                spans.push(format!(" · {}", st.reason).fg(HOT));
+            }
+        }
+    }
+    if matches!(w.guard, GuardState::Tripped { .. }) && w.state == RunState::Off {
+        spans.push(format!(" · guard: {}", w.guard.describe()).fg(WARN));
+    }
+    Line::from(spans)
 }
 
 fn temp_color(c: f64) -> Color {
@@ -580,6 +667,11 @@ mod tests {
             sim: true,
             observation: RoomObservation::default(),
             activity: ActivityHandle::default(),
+            workload: hashheater_core::workload::WorkloadManager::new(
+                Box::new(hashheater_core::workload::SimHeatLoad::new(Default::default())),
+                &Default::default(),
+            )
+            .shared(),
             input: None,
             selected: None,
         }

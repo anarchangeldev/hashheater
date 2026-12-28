@@ -9,6 +9,8 @@
 //! | `PUT /api/config` | token | replace config |
 //! | `GET /api/history?series=heat_w&from=&to=` | – | stored points |
 //! | `GET /api/events?limit=` | – | event log |
+//! | `GET /api/workload` | – | workload + guard status |
+//! | `POST /api/workload` | token | `{mode?, intensity_pct?}` |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
@@ -88,6 +90,8 @@ pub struct AppState {
     pub activity: ActivityHandle,
     /// Fleet on/off and the other members.
     pub fleet: Arc<lan::FleetControl>,
+    /// Heat load and component guard (owned by the engine).
+    pub workload: hashheater_core::workload::SharedWorkload,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -99,6 +103,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/room/activity", post(set_activity))
         .route("/api/fleet", get(fleet_view).put(set_fleet))
         .route("/api/fleet/members/{name}", axum::routing::delete(forget_member))
+        .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -182,6 +187,8 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new
     // as a side effect of saving other settings.
     if let Ok(current) = st.config.read() {
         new.fleet = current.fleet.clone();
+        // The heat load intensity is set through /api/workload.
+        new.workload.intensity_pct = current.workload.intensity_pct;
         // Choosing a room sensor is a setting; its learned offset is not.
         if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
             new.room_sensor = current.room_sensor.clone();
@@ -354,6 +361,50 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
 }
 
 #[derive(Deserialize)]
+struct WorkloadChange {
+    mode: Option<hashheater_core::workload::Mode>,
+    #[serde(alias = "intensity")]
+    intensity_pct: Option<f64>,
+}
+
+async fn workload_status(State(st): State<AppState>) -> Response {
+    match st.workload.lock() {
+        Ok(w) => Json(w.status()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Heat mode on/off and intensity. Turning off is immediate; turning on
+/// starts within a second, after a fresh guard check. The intensity is
+/// remembered; the mode is not (after a restart heating is off).
+async fn set_workload(State(st): State<AppState>, headers: HeaderMap, Json(c): Json<WorkloadChange>) -> Response {
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let status = match st.workload.lock() {
+        Ok(mut w) => match w.set(c.mode, c.intensity_pct, ts) {
+            Ok(()) => w.status(),
+            Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+        },
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Some(p) = c.intensity_pct {
+        if let Ok(mut cfg) = st.config.write() {
+            if cfg.workload.intensity_pct != p {
+                cfg.workload.intensity_pct = p;
+                if let Some(path) = &st.config_path {
+                    if let Err(e) = cfg.save(path) {
+                        tracing::warn!("saving workload intensity failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+    Json(status).into_response()
+}
+
+#[derive(Deserialize)]
 struct HistoryQuery {
     series: String,
     from: Option<i64>,
@@ -463,6 +514,11 @@ mod tests {
             guard: guard.clone(),
             observation: RoomObservation::default(),
             activity: ActivityHandle::default(),
+            workload: hashheater_core::workload::WorkloadManager::new(
+                Box::new(hashheater_core::workload::SimHeatLoad::new(Default::default())),
+                &Default::default(),
+            )
+            .shared(),
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),
@@ -534,6 +590,31 @@ mod tests {
         assert_eq!(call(app.clone(), req(false, 21.0)).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app.clone(), req(true, 99.0)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(call(app, req(true, 21.3)).await.0, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn workload_switch_needs_token_and_valid_input() {
+        let state = state_with_snapshot();
+        let app = router(state.clone(), UiSource::None);
+        let req = |auth: bool, body: &str| {
+            let mut b = HttpRequest::post("/api/workload")
+                .header("host", "localhost")
+                .header("content-type", "application/json");
+            if auth {
+                b = b.header("authorization", format!("Bearer {}", "x".repeat(48)));
+            }
+            b.body(Body::from(body.to_string())).unwrap()
+        };
+        assert_eq!(call(app.clone(), req(false, r#"{"mode":"heat"}"#)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(app.clone(), req(true, r#"{"intensity":150}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(call(app.clone(), req(true, r#"{"mode":"mining"}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let (st, body) = call(app.clone(), req(true, r#"{"mode":"heat","intensity":15}"#)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("\"mode\":\"heat\"") && body.contains("\"intensity_pct\":15"), "{body}");
+        assert_eq!(state.config.read().unwrap().workload.intensity_pct, 15.0, "intensity remembered");
+        let (_, body) =
+            call(app, HttpRequest::get("/api/workload").header("host", "localhost").body(Body::empty()).unwrap()).await;
+        assert!(body.contains("\"guard\""));
     }
 
     async fn call(app: Router, req: HttpRequest<Body>) -> (StatusCode, String) {

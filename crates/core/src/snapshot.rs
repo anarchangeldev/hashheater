@@ -65,6 +65,8 @@ pub struct Snapshot {
     pub heat: HeatSummary,
     pub room: RoomState,
     pub forecast: RoomForecast,
+    /// Heat load / miners and the component guard (set by the engine).
+    pub workload: crate::workload::WorkloadStatus,
 }
 
 impl Snapshot {
@@ -113,6 +115,7 @@ impl Snapshot {
                 sensor_estimate,
             },
             forecast,
+            workload: Default::default(),
         }
     }
 }

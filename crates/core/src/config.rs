@@ -143,11 +143,14 @@ pub struct Config {
     pub electricity: ElectricityConfig,
     pub fleet: FleetConfig,
     pub room_sensor: RoomSensorConfig,
+    /// Heat load intensity and the component guard's limits.
+    pub workload: crate::workload::WorkloadConfig,
 }
 
 impl Config {
     /// Basic sanity limits so a typo can't break the physics.
     pub fn validate(&self) -> Result<(), String> {
+        self.workload.validate()?;
         let g = &self.room.geometry;
         for (name, v, lo, hi) in [
             ("room width", g.width_m, 0.5, 100.0),

@@ -12,3 +12,4 @@ pub mod physics;
 pub mod sensors;
 pub mod snapshot;
 pub mod storage;
+pub mod workload;
