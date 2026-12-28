@@ -86,10 +86,21 @@ local network (mDNS) and the dashboard's **Fleet** tab shows them together.
 
 <img src="docs/media/fleet.png" alt="Fleet tab: two machines and the total heat of the home" width="820">
 
-> **Privacy:** with `--lan`, anyone on your network can *read* each machine's
-> snapshot — heat, device names and temperatures, and room size and
-> temperature. Changing anything still needs that machine's API token. Use
-> `--lan` only on networks you trust.
+Turn it on in the **Fleet** tab (or run `hashheater serve --lan`). It's off by default.
+
+> **Privacy.** While the fleet is on, anyone on that network can *read* this
+> machine's snapshot — heat, device names and temperatures, room size and
+> temperature. Nobody else can change anything (that needs the machine's API
+> token, and turning the fleet on/off only works on the machine itself).
+>
+> - **Per-network consent:** turning it on approves the network(s) you're on
+>   right now. On any other network (office, café…) the fleet pauses and the
+>   dashboard asks again.
+> - **No VPNs:** only private home-network addresses on ordinary adapters are
+>   used. VPN, tunnel and virtual-machine adapters are skipped by name, and
+>   mDNS runs only on the addresses HashHeater listens on. Known limit: a VPN
+>   adapter with a generic name (some Windows clients) can't be recognised
+>   by name — per-network consent still applies to it.
 
 ## Build from source
 

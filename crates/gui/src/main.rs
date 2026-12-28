@@ -94,7 +94,7 @@ fn main() {
             if let RunEvent::Exit = event {
                 // Withdraw from the fleet cleanly (mDNS goodbye) before quitting.
                 if let Some(f) = &fleet {
-                    let _ = f.set_enabled(false);
+                    f.set_enabled(false, false);
                 }
             }
         });

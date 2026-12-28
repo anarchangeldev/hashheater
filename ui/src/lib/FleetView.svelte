@@ -18,6 +18,10 @@
   }
   interface FleetView {
     enabled: boolean
+    /** Visible on the network right now (older cores: same as enabled). */
+    active?: boolean
+    pending_networks?: string[]
+    approved_networks?: string[]
     listening?: string[]
     name?: string
     error?: string | null
@@ -105,7 +109,7 @@
       {#if view.can_change ?? true}
         {#if confirming}
           <div class="warnbox">
-            <b>Before you turn it on:</b> everyone on this network will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything.
+            <b>Before you turn it on:</b> everyone on <b>this network</b> will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything. On other networks (office, café…) HashHeater pauses and asks again, and VPN connections are never used.
             <div class="actions">
               <button class="primary" disabled={busy} onclick={() => toggle(true)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
               <button class="ghost" disabled={busy} onclick={() => (confirming = false)}>Cancel</button>
@@ -119,6 +123,27 @@
         <p class="muted small">Fleet can only be turned on at that computer itself.</p>
       {/if}
       {#if view.error}<p class="err small">Last attempt failed: {view.error}</p>{/if}
+      {#if message}<p class="err small">{message}</p>{/if}
+    </section>
+  {:else if view && view.active === false}
+    <section class="card empty">
+      <h3>⏸ Fleet is paused here</h3>
+      {#if view.pending_networks?.length}
+        <p class="muted">You're on a network you haven't approved yet ({view.pending_networks.join(', ')}). HashHeater isn't visible here until you say so.</p>
+        {#if view.can_change ?? true}
+          <div class="actions">
+            <button class="primary" disabled={busy} onclick={() => toggle(true)}>{busy ? 'Sharing…' : 'Share on this network too'}</button>
+            <button class="ghost" disabled={busy} onclick={() => toggle(false)}>Turn Fleet off</button>
+          </div>
+          <p class="muted small">Everyone on this network would see this computer's heat, devices, room size and temperature.</p>
+        {/if}
+      {:else}
+        <p class="muted">No home network found — the fleet works over Wi-Fi or Ethernet at home, never over VPN connections.</p>
+        {#if view.can_change ?? true}
+          <button class="ghost" disabled={busy} onclick={() => toggle(false)}>Turn Fleet off</button>
+        {/if}
+      {/if}
+      {#if view.error}<p class="err small">{view.error}</p>{/if}
       {#if message}<p class="err small">{message}</p>{/if}
     </section>
   {:else if view}

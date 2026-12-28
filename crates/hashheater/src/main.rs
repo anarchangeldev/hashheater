@@ -197,14 +197,24 @@ fn serve(
         println!("   history:   {}", p.display());
     }
     println!("   API token: {}", built.token_path.display());
-    match (fleet.enabled, &fleet.error) {
-        (true, _) => println!(
-            "   🌐 fleet on as \"{}\" ({}). Others on your network can read this machine's heat and room.",
+    if !fleet.enabled {
+        println!("   fleet off (turn it on in the dashboard's Fleet tab, or run with --lan)");
+    } else if fleet.active {
+        println!(
+            "   🌐 fleet on as \"{}\" ({}). Others on this network can read this machine's heat and room.",
             fleet.name,
             fleet.listening.join(", ")
-        ),
-        (false, Some(e)) => println!("   ⚠ fleet could not start: {e}"),
-        (false, None) => println!("   fleet off (turn it on in the dashboard's Fleet tab, or run with --lan)"),
+        );
+    } else if !fleet.pending_networks.is_empty() {
+        println!(
+            "   ⏸ fleet paused: this network ({}) isn't approved yet. Approve it in the dashboard's Fleet tab.",
+            fleet.pending_networks.join(", ")
+        );
+    } else {
+        println!("   ⏸ fleet on, but no home network found (VPN and virtual adapters are never used)");
+    }
+    if let Some(e) = &fleet.error {
+        println!("   ⚠ fleet: {e}");
     }
 
     let router = built.router;
@@ -216,7 +226,7 @@ fn serve(
             .await?;
         anyhow::Ok(())
     })?;
-    built.fleet.set_enabled(false)?; // withdraw the mDNS record on exit
+    built.fleet.set_enabled(false, false); // withdraw the mDNS record on exit (not saved)
     Ok(())
 }
 

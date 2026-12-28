@@ -6,10 +6,10 @@
 //! others. A poller reads every member's public `/api/snapshot` (read-only,
 //! no token) every few seconds.
 
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -140,13 +140,21 @@ fn unix_now() -> f64 {
 /// `service_id` is a stable random id for this install. The mDNS *host* name
 /// is `hashheater-<id>.local.` — never the computer's own `<name>.local.`,
 /// which belongs to the OS (claiming it made macOS rename the computer).
-pub fn start(port: u16, name: String, service_id: &str) -> anyhow::Result<Running> {
+/// mDNS runs only on `addrs` (the home-network addresses we listen on), never
+/// on VPN or other interfaces.
+pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> anyhow::Result<Running> {
+    anyhow::ensure!(!addrs.is_empty(), "no home network address");
     let fleet = Fleet { peers: Arc::default(), self_name: name.clone() };
 
     let daemon = ServiceDaemon::new()?;
+    daemon.disable_interface(IfKind::All)?;
+    for a in addrs {
+        daemon.enable_interface(IfKind::Addr(IpAddr::V4(*a)))?;
+    }
     let host = format!("hashheater-{service_id}.local.");
     let props = [("version", hashheater_core::VERSION)];
-    let info = ServiceInfo::new(SERVICE, &name, &host, "", port, &props[..])?.enable_addr_auto();
+    let ips: Vec<IpAddr> = addrs.iter().map(|a| IpAddr::V4(*a)).collect();
+    let info = ServiceInfo::new(SERVICE, &name, &host, &ips[..], port, &props[..])?;
     let fullname = info.get_fullname().to_string();
     daemon.register(info)?;
     let stop = Arc::new(AtomicBool::new(false));

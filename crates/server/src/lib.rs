@@ -173,9 +173,14 @@ fn full_config_json(c: &Config) -> serde_json::Value {
     v
 }
 
-async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(new): Json<Config>) -> Response {
+async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new): Json<Config>) -> Response {
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
+    }
+    // The fleet setting only changes through /api/fleet (local + token), never
+    // as a side effect of saving other settings.
+    if let Ok(current) = st.config.read() {
+        new.fleet = current.fleet.clone();
     }
     if let Err(msg) = new.validate() {
         return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
@@ -257,6 +262,9 @@ async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
 #[derive(Deserialize)]
 struct FleetSwitch {
     enabled: bool,
+    /// Also approve the network(s) this machine is on now. Defaults to true
+    /// when turning on (the user just confirmed), false otherwise.
+    approve_here: Option<bool>,
 }
 
 async fn set_fleet(
@@ -272,12 +280,14 @@ async fn set_fleet(
         return e.into_response();
     }
     let control = st.fleet.clone();
-    let result = tokio::task::spawn_blocking(move || control.set_enabled(sw.enabled)).await;
+    let approve = sw.approve_here.unwrap_or(sw.enabled);
+    let result = tokio::task::spawn_blocking(move || control.set_enabled(sw.enabled, approve)).await;
     match result {
-        Ok(Ok(status)) => {
-            // Remember the choice for the next start.
+        Ok(status) => {
+            // Remember the choice and the approved networks for the next start.
             if let Ok(mut cfg) = st.config.write() {
                 cfg.fleet.enabled = sw.enabled;
+                cfg.fleet.networks = status.approved_networks.clone();
                 if let Some(p) = &st.config_path {
                     if let Err(e) = cfg.save(p) {
                         tracing::warn!("saving fleet setting failed: {e}");
@@ -286,7 +296,6 @@ async fn set_fleet(
             }
             Json(status).into_response()
         }
-        Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -419,6 +428,29 @@ mod tests {
                 tokio::runtime::Handle::current(),
             )),
         }
+    }
+
+    #[tokio::test]
+    async fn saving_settings_never_changes_the_fleet_choice() {
+        let state = state_with_snapshot();
+        state.config.write().unwrap().fleet.enabled = true;
+        state.config.write().unwrap().fleet.networks = vec!["192.168.1.0/24".into()];
+        let app = router(state.clone(), UiSource::None);
+        // A client that sends fleet off (or leaves it out) must not change it.
+        let mut cfg = Config::default();
+        cfg.room.target_c = 21.0;
+        cfg.fleet.enabled = false;
+        let req = HttpRequest::put("/api/config")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", "x".repeat(48)))
+            .body(Body::from(serde_json::to_string(&cfg).unwrap()))
+            .unwrap();
+        assert_eq!(call(app, req).await.0, StatusCode::OK);
+        let saved = state.config.read().unwrap().clone();
+        assert_eq!(saved.room.target_c, 21.0);
+        assert!(saved.fleet.enabled);
+        assert_eq!(saved.fleet.networks, vec!["192.168.1.0/24".to_string()]);
     }
 
     #[tokio::test]

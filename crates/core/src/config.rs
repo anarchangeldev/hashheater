@@ -53,6 +53,9 @@ impl Default for ElectricityConfig {
 pub struct FleetConfig {
     /// Join the home fleet on start (turned on from the dashboard).
     pub enabled: bool,
+    /// Networks the user agreed to share on, e.g. "192.168.1.0/24". On any
+    /// other network the fleet stays paused until approved.
+    pub networks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

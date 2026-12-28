@@ -39,7 +39,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         Some(p) => Config::load(p)?,
         None => Config::default(),
     };
-    let fleet_saved_on = cfg.fleet.enabled;
+    let saved_fleet = cfg.fleet.clone();
     let shared = Arc::new(RwLock::new(cfg));
 
     // Simulated runs get their own database so fake data never mixes with real history.
@@ -68,10 +68,10 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         AppState { latest, config: shared, config_path, store: reader, guard, observation, fleet: fleet.clone() };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());
-    if opts.lan || fleet_saved_on {
-        if let Err(e) = fleet.set_enabled(true) {
-            eprintln!("   ⚠ fleet could not start: {e}");
-        }
+    fleet.restore(saved_fleet.enabled, saved_fleet.networks);
+    if opts.lan {
+        // `--lan` is explicit consent for the networks we're on now (this run only).
+        fleet.set_enabled(true, true);
     }
     Ok(Built { router, db_path, token_path, token, fleet })
 }
