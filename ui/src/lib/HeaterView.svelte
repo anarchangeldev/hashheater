@@ -3,7 +3,36 @@
   import { comparisons, fmtDuration } from './fun'
   import type { Reading, Snapshot } from './types'
 
-  let { snap, baseC }: { snap: Snapshot | null; baseC: number } = $props()
+  import { ApiError, getToken, observeRoom } from './api'
+
+  let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
+
+  // "It's actually X °C in here" — a one-off correction, not a setting.
+  let correcting = $state(false)
+  let observed = $state<number | null>(null)
+  let correctMsg = $state('')
+
+  function startCorrect() {
+    observed = snap ? Math.round(snap.room.current_c * 10) / 10 : 21
+    correctMsg = ''
+    correcting = true
+  }
+
+  async function sendCorrect() {
+    if (observed == null || !Number.isFinite(observed)) return
+    if (!getToken()) {
+      correctMsg = 'Add the API token in Settings first.'
+      return
+    }
+    try {
+      await observeRoom(observed)
+      correcting = false
+      correctMsg = `Thanks — set to ${observed.toFixed(1)} °C. The model learns from this.`
+      setTimeout(() => (correctMsg = ''), 4000)
+    } catch (e) {
+      correctMsg = e instanceof ApiError && e.status === 401 ? 'Wrong API token — check Settings.' : `Failed: ${e}`
+    }
+  }
 
   const w = (r: Reading | null | undefined) => (r ? Math.round(r.value) : null)
   const est = (r: Reading | null | undefined) => r?.quality === 'estimated'
@@ -61,6 +90,20 @@
           {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
           {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h
         </div>
+        {#if live}
+          {#if correcting}
+            <form class="correct" onsubmit={(e) => { e.preventDefault(); sendCorrect() }}>
+              <span class="muted small">It's actually</span>
+              <input type="number" step="0.1" min="-30" max="50" bind:value={observed} />
+              <span class="muted small">°C</span>
+              <button type="submit">Set</button>
+              <button type="button" class="ghost" onclick={() => (correcting = false)}>Cancel</button>
+            </form>
+          {:else}
+            <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
+          {/if}
+          {#if correctMsg}<div class="small note">{correctMsg}</div>{/if}
+        {/if}
       </article>
 
       <article class="card">
@@ -117,6 +160,14 @@
   .value { font-size: 1.9rem; font-weight: 700; margin-bottom: 4px; }
   .small { font-size: 0.8rem; }
   .room .muted { margin-top: 6px; }
+  .room { position: relative; }
+  .link { position: absolute; top: 14px; right: 16px; font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+  .link:hover { color: var(--text); }
+  .correct { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .correct input { width: 80px; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+  .correct button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  .correct button.ghost { background: none; color: var(--muted); }
+  .note { color: var(--ok); margin-top: 6px; }
 
   .bar { height: 8px; border-radius: 99px; background: var(--panel-2); overflow: hidden; margin: 10px 0 4px; }
   .bar.thin { height: 5px; }

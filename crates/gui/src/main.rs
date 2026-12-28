@@ -10,10 +10,17 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 const PORT: u16 = 7878;
 
-/// Start the backend (or find a running one) and return the dashboard URL.
-fn start_backend() -> anyhow::Result<String> {
+struct Backend {
+    url: String,
+    /// API token, handed to the dashboard so settings can be saved.
+    token: String,
+}
+
+/// Start the backend (or find a running one).
+fn start_backend() -> anyhow::Result<Backend> {
     if app::already_running(PORT) {
-        return Ok(format!("http://localhost:{PORT}/"));
+        // Same user, same token file as the running server.
+        return Ok(Backend { url: format!("http://localhost:{PORT}/"), token: app::token()? });
     }
     let sim = std::env::args().any(|a| a == "--sim");
     let built = app::build(app::Options { sim, allow_hosts: vec![], ui: UiSource::detect(None, &[]), history: true })?;
@@ -25,33 +32,37 @@ fn start_backend() -> anyhow::Result<String> {
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
 
+    let router = built.router;
     std::thread::Builder::new().name("hashheater-server".into()).spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
-            if let Err(e) = axum::serve(listener, built.router).await {
+            if let Err(e) = axum::serve(listener, router).await {
                 eprintln!("server stopped: {e}");
             }
         });
     })?;
-    Ok(format!("http://localhost:{port}/"))
+    Ok(Backend { url: format!("http://localhost:{port}/"), token: built.token })
 }
 
 fn main() {
-    let url = match start_backend() {
-        Ok(u) => u,
+    let backend = match start_backend() {
+        Ok(b) => b,
         Err(e) => {
             eprintln!("HashHeater could not start: {e}");
             std::process::exit(1);
         }
     };
+    // The token is hex, so it is safe to put inside a JS string literal.
+    let init = format!("window.__HASHHEATER_TOKEN__ = '{}';", backend.token);
 
     tauri::Builder::default()
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(backend.url.parse()?))
                 .title("HashHeater")
                 .inner_size(1180.0, 820.0)
                 .min_inner_size(420.0, 520.0)
+                .initialization_script(&init)
                 .build()?;
             Ok(())
         })

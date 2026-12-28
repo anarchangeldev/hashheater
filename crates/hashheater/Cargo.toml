@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Bake the web dashboard into `hashheater serve` (build ui/ first).
+embed-ui = ["hashheater-server/embed-ui"]
+
 [dependencies]
 hashheater-core = { path = "../core" }
 hashheater-server = { path = "../server" }

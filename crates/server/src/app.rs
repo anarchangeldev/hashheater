@@ -22,6 +22,7 @@ pub struct Built {
     pub router: Router,
     pub db_path: Option<PathBuf>,
     pub token_path: PathBuf,
+    pub token: String,
 }
 
 /// Load config, open history, start the engine thread and build the router.
@@ -44,14 +45,21 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     let token_path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
     let token = security::load_or_create_token(&token_path)?;
-    let guard = Arc::new(security::Guard::new(opts.allow_hosts, token));
+    let guard = Arc::new(security::Guard::new(opts.allow_hosts, token.clone()));
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
+    let observation = engine.observation();
     engine.spawn();
 
-    let state = AppState { latest, config: shared, config_path, store: reader, guard };
-    Ok(Built { router: crate::router(state, opts.ui), db_path, token_path })
+    let state = AppState { latest, config: shared, config_path, store: reader, guard, observation };
+    Ok(Built { router: crate::router(state, opts.ui), db_path, token_path, token })
+}
+
+/// The API token of this user (created on first use).
+pub fn token() -> anyhow::Result<String> {
+    let path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+    security::load_or_create_token(&path)
 }
 
 /// Is a HashHeater already answering on this port? (Plain HTTP, no client crate.)

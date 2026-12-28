@@ -24,6 +24,8 @@ enum Command {
     Tui,
     /// Show which sensors and devices were found
     Detect,
+    /// Print the API token (paste it into the web dashboard's Settings)
+    Token,
     /// Print live heat readings every second
     Watch {
         /// Room size W×L×H in metres, e.g. 3.5x5x3
@@ -199,6 +201,7 @@ fn main() -> anyhow::Result<()> {
             tui::run(hub(cli.sim), cli.sim, config, path)?
         }
         Command::Detect => detect(cli.sim),
+        Command::Token => println!("{}", hashheater_server::app::token()?),
         Command::Watch { room, room_temp, target } => watch(cli.sim, parse_room(&room)?, room_temp, target),
         Command::Serve { port, lan, allow_hosts, ui_dir, no_history } => {
             serve(cli.sim, port, lan, allow_hosts, ui_dir, no_history)?

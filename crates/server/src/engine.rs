@@ -6,13 +6,29 @@
 use hashheater_core::config::Config;
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
-use hashheater_core::storage::Store;
-use std::sync::{Arc, RwLock};
+use hashheater_core::storage::{Level, Store};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 pub type SharedConfig = Arc<RwLock<Config>>;
 pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
+
+/// "It's actually 21.3 °C in here": a one-off correction of the room
+/// estimate. The engine takes it on its next tick.
+#[derive(Clone, Default)]
+pub struct RoomObservation(Arc<Mutex<Option<f64>>>);
+
+impl RoomObservation {
+    pub fn set(&self, temp_c: f64) {
+        if let Ok(mut o) = self.0.lock() {
+            *o = Some(temp_c);
+        }
+    }
+    fn take(&self) -> Option<f64> {
+        self.0.lock().ok()?.take()
+    }
+}
 
 const TICK: Duration = Duration::from_secs(1);
 const RECORD_EVERY: Duration = Duration::from_secs(5);
@@ -28,12 +44,18 @@ pub struct Engine {
     config: SharedConfig,
     store: Option<Store>,
     tx: watch::Sender<Option<Arc<Snapshot>>>,
+    observation: RoomObservation,
 }
 
 impl Engine {
     pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
-        (Self { hub, demo, config, store, tx }, rx)
+        (Self { hub, demo, config, store, tx, observation: RoomObservation::default() }, rx)
+    }
+
+    /// Handle for sending room temperature corrections to this engine.
+    pub fn observation(&self) -> RoomObservation {
+        self.observation.clone()
     }
 
     /// Start the engine thread. It stops when every receiver is dropped.
@@ -66,10 +88,17 @@ impl Engine {
             let heat_w = hashheater_core::heat::summarize(&devices, &config.heat).heat_w.value;
             let base = config.room.base_c;
             let current = room_c.unwrap_or(base);
-            let next = config.room.model().temperature_after(current, base, heat_w, dt);
+            let ts = unix_now();
+            let next = match self.observation.take() {
+                Some(observed) => {
+                    // Keep the error: calibration will learn from these later.
+                    self.log_observation(ts as i64, current, observed);
+                    observed
+                }
+                None => config.room.model().temperature_after(current, base, heat_w, dt),
+            };
             room_c = Some(next);
 
-            let ts = unix_now();
             let snap = Snapshot::build(ts, self.demo, devices, providers, &config, next);
 
             if now - last_record >= RECORD_EVERY {
@@ -102,6 +131,15 @@ impl Engine {
         let config = self.config.read().ok()?.clone();
         let base = config.room.base_c;
         Some(config.room.model().temperature_after(last.value, base, 0.0, gap))
+    }
+
+    fn log_observation(&mut self, ts: i64, estimated: f64, observed: f64) {
+        let Some(store) = self.store.as_mut() else { return };
+        let data = serde_json::json!({ "estimated_c": estimated, "observed_c": observed });
+        let msg = format!("Room set to {observed:.1} °C (model said {estimated:.1} °C)");
+        if let Err(e) = store.log_event(ts, Level::Info, "room.observed", &msg, Some(&data)) {
+            tracing::warn!("logging observation failed: {e}");
+        }
     }
 
     fn record(&mut self, ts: i64, snap: &Snapshot) {

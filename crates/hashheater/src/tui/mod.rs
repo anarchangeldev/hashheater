@@ -2,13 +2,14 @@
 
 mod bigtext;
 mod fire;
+mod settings;
 
 use crate::{fmt, fmt_duration};
 use fire::Fire;
 use hashheater_core::config::Config;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
 use hashheater_core::snapshot::Snapshot;
-use hashheater_server::engine::{Engine, LatestSnapshot};
+use hashheater_server::engine::{Engine, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -31,7 +32,8 @@ const HOT: Color = Color::Rgb(255, 90, 90);
 
 const HISTORY_LEN: usize = 300;
 const FRAME: Duration = Duration::from_millis(80);
-const TABS: [&str; 3] = ["Heater", "Devices", "Sensors"];
+const TABS: [&str; 4] = ["Heater", "Devices", "Sensors", "Settings"];
+const SETTINGS_TAB: usize = 3;
 
 pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: Option<PathBuf>) -> anyhow::Result<()> {
     // Record history too (and resume the room estimate); same DB as the server.
@@ -39,6 +41,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         .map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
         .and_then(|p| hashheater_core::storage::Store::open(&p).ok());
     let (engine, latest) = Engine::new(hub, sim, config.clone(), db);
+    let observation = engine.observation();
     engine.spawn();
     let mut app = App {
         latest,
@@ -50,6 +53,9 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         tab: 0,
         status: None,
         sim,
+        observation,
+        input: None,
+        selected: 0,
     };
     let mut terminal = ratatui::init();
     let result = app.run(&mut terminal);
@@ -67,6 +73,11 @@ struct App {
     tab: usize,
     status: Option<(String, Instant)>,
     sim: bool,
+    observation: RoomObservation,
+    /// Typing "it's X °C now" when `Some`.
+    input: Option<String>,
+    /// Selected row on the Settings tab.
+    selected: usize,
 }
 
 impl App {
@@ -90,12 +101,28 @@ impl App {
                         continue;
                     }
                     let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(event::KeyModifiers::CONTROL);
+                    if ctrl_c {
+                        return Ok(());
+                    }
+                    if self.input.is_some() {
+                        self.input_key(k.code);
+                        continue;
+                    }
+                    let on_settings = self.tab == SETTINGS_TAB;
                     match k.code {
-                        _ if ctrl_c => return Ok(()),
                         KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                        KeyCode::Tab | KeyCode::Right => self.tab = (self.tab + 1) % TABS.len(),
-                        KeyCode::BackTab | KeyCode::Left => self.tab = (self.tab + TABS.len() - 1) % TABS.len(),
-                        KeyCode::Char(c @ '1'..='3') => self.tab = c as usize - '1' as usize,
+                        KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
+                        KeyCode::BackTab => self.tab = (self.tab + TABS.len() - 1) % TABS.len(),
+                        KeyCode::Char(c @ '1'..='4') => self.tab = c as usize - '1' as usize,
+                        KeyCode::Char('t') => self.input = Some(String::new()),
+                        KeyCode::Up if on_settings => self.selected = self.selected.saturating_sub(1),
+                        KeyCode::Down if on_settings => {
+                            self.selected = (self.selected + 1).min(settings::FIELDS.len() - 1)
+                        }
+                        KeyCode::Left if on_settings => self.change_setting(-1),
+                        KeyCode::Right if on_settings => self.change_setting(1),
+                        KeyCode::Right => self.tab = (self.tab + 1) % TABS.len(),
+                        KeyCode::Left => self.tab = (self.tab + TABS.len() - 1) % TABS.len(),
                         KeyCode::Up | KeyCode::Char('+') => self.nudge_target(0.5),
                         KeyCode::Down | KeyCode::Char('-') => self.nudge_target(-0.5),
                         _ => {}
@@ -103,6 +130,51 @@ impl App {
                 }
             }
         }
+    }
+
+    fn input_key(&mut self, code: KeyCode) {
+        let Some(buf) = self.input.as_mut() else { return };
+        match code {
+            KeyCode::Esc => self.input = None,
+            KeyCode::Backspace => {
+                buf.pop();
+            }
+            KeyCode::Char(c) if (c.is_ascii_digit() || matches!(c, '.' | ',' | '-')) && buf.len() < 6 => buf.push(c),
+            KeyCode::Enter => {
+                let text = buf.replace(',', ".");
+                self.input = None;
+                let msg = match text.parse::<f64>() {
+                    Ok(t) if (-30.0..=50.0).contains(&t) => {
+                        self.observation.set(t);
+                        format!("Room set to {t:.1} °C — thanks, the model will learn from it")
+                    }
+                    _ => format!("\"{text}\" is not a temperature between -30 and 50 °C"),
+                };
+                self.status = Some((msg, Instant::now()));
+            }
+            _ => {}
+        }
+    }
+
+    fn change_setting(&mut self, dir: i8) {
+        let field = settings::FIELDS[self.selected];
+        let Ok(mut cfg) = self.config.write() else { return };
+        let mut next = cfg.clone();
+        field.adjust(&mut next, dir);
+        let msg = match next.validate() {
+            Err(e) => e,
+            Ok(()) => {
+                *cfg = next;
+                match &self.config_path {
+                    Some(p) => match cfg.save(p) {
+                        Ok(()) => format!("{} {} — saved", field.label(), field.value(&cfg)),
+                        Err(e) => format!("not saved: {e}"),
+                    },
+                    None => format!("{} {}", field.label(), field.value(&cfg)),
+                }
+            }
+        };
+        self.status = Some((msg, Instant::now()));
     }
 
     fn nudge_target(&mut self, delta: f64) {
@@ -130,7 +202,8 @@ impl App {
         match self.tab {
             0 => self.draw_heater(f, body, &snap),
             1 => draw_devices(f, body, &snap),
-            _ => draw_sensors(f, body, &snap),
+            2 => draw_sensors(f, body, &snap),
+            _ => self.draw_settings(f, body),
         }
     }
 
@@ -152,18 +225,80 @@ impl App {
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
-        let line = match &self.status {
-            Some((msg, at)) if at.elapsed() < Duration::from_secs(3) => Line::from(format!(" {msg}")).fg(OK),
-            _ => Line::from(vec![
-                " q".fg(EMBER_2),
-                " quit  ".fg(MUTED),
-                "←/→".fg(EMBER_2),
-                " tabs  ".fg(MUTED),
-                "↑/↓".fg(EMBER_2),
-                " target temperature".fg(MUTED),
-            ]),
+        let key = |k: &'static str| k.fg(EMBER_2);
+        let txt = |t: &'static str| t.fg(MUTED);
+        let line = if let Some(buf) = &self.input {
+            Line::from(vec![
+                " 🌡  Room temperature right now: ".into(),
+                format!("{buf}▏").bold(),
+                " °C   ".into(),
+                key("Enter"),
+                txt(" save  "),
+                key("Esc"),
+                txt(" cancel"),
+            ])
+        } else {
+            match &self.status {
+                Some((msg, at)) if at.elapsed() < Duration::from_secs(3) => Line::from(format!(" {msg}")).fg(OK),
+                _ if self.tab == SETTINGS_TAB => Line::from(vec![
+                    key(" ↑/↓"),
+                    txt(" pick  "),
+                    key("←/→"),
+                    txt(" change  "),
+                    key("Tab"),
+                    txt(" tabs  "),
+                    key("q"),
+                    txt(" quit"),
+                ]),
+                _ => Line::from(vec![
+                    key(" q"),
+                    txt(" quit  "),
+                    key("←/→"),
+                    txt(" tabs  "),
+                    key("↑/↓"),
+                    txt(" target  "),
+                    key("t"),
+                    txt(" it's X °C now"),
+                ]),
+            }
         };
         f.render_widget(line, area);
+    }
+
+    fn draw_settings(&self, f: &mut Frame, area: Rect) {
+        let Ok(cfg) = self.config.read() else { return };
+        let [list, help] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
+        let mut rows = Vec::new();
+        let mut group = "";
+        for (i, field) in settings::FIELDS.iter().enumerate() {
+            if field.group() != group {
+                group = field.group();
+                if !rows.is_empty() {
+                    rows.push(Row::new([""; 2]));
+                }
+                rows.push(Row::new([Cell::from(group).fg(EMBER).bold(), Cell::from("")]));
+            }
+            let selected = i == self.selected;
+            let value = if selected { format!("◀ {} ▶", field.value(&cfg)) } else { field.value(&cfg) };
+            let style = if selected { Style::new().fg(EMBER_2).bold() } else { Style::new() };
+            rows.push(Row::new([Cell::from(format!("  {}", field.label())), Cell::from(value)]).style(style));
+        }
+        let block = |t: &str| {
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(LINE))
+                .title(format!(" {t} "))
+                .padding(Padding::horizontal(1))
+        };
+        f.render_widget(Table::new(rows, [Constraint::Length(24), Constraint::Min(10)]).block(block("Settings")), list);
+
+        let field = settings::FIELDS[self.selected];
+        let mut text = vec![Line::from(field.label()).bold(), Line::from(""), Line::from(field.help()).fg(MUTED)];
+        if let Some(p) = &self.config_path {
+            text.push(Line::from(""));
+            text.push(Line::from(format!("Saved to {}", p.display())).fg(LINE));
+        }
+        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block("About")), help);
     }
 
     fn draw_heater(&mut self, f: &mut Frame, area: Rect, s: &Snapshot) {
@@ -385,6 +520,9 @@ mod tests {
             tab: 0,
             status: None,
             sim: true,
+            observation: RoomObservation::default(),
+            input: None,
+            selected: 0,
         }
     }
 
@@ -408,8 +546,10 @@ mod tests {
                 assert!(out.contains("HashHeater"), "{w}x{h} tab {tab}");
             }
         }
-        let out = render(&mut app(), 120, 34);
-        assert!(out.contains("Exhaust air") && out.contains("Room"));
+        let mut shown = app();
+        shown.tab = std::env::var("SHOW_TUI_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0);
+        let out = render(&mut shown, 120, 34);
+        assert!(shown.tab != 0 || (out.contains("Exhaust air") && out.contains("Room")));
         if std::env::var("SHOW_TUI").is_ok() {
             println!("{out}");
         }

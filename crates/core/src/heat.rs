@@ -16,9 +16,64 @@ pub struct HeatAssumptions {
     pub case_airflow_cfm: f64,
 }
 
+/// What kind of machine this is, for sensible defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormFactor {
+    Desktop,
+    Laptop,
+    AppleSilicon,
+}
+
+impl FormFactor {
+    pub fn detect() -> Self {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return FormFactor::AppleSilicon;
+        }
+        if has_battery() {
+            FormFactor::Laptop
+        } else {
+            FormFactor::Desktop
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_battery() -> bool {
+    std::fs::read_dir("/sys/class/power_supply")
+        .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("BAT")))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn has_battery() -> bool {
+    // Intel Macs: every MacBook has a battery, iMac/Mac mini/Mac Pro don't.
+    std::process::Command::new("pmset")
+        .args(["-g", "batt"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("InternalBattery"))
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn has_battery() -> bool {
+    false // TODO: Windows GetSystemPowerStatus
+}
+
+impl HeatAssumptions {
+    pub fn for_form_factor(f: FormFactor) -> Self {
+        match f {
+            FormFactor::Desktop => Self { rest_of_system_w: 40.0, psu_efficiency: 0.90, case_airflow_cfm: 100.0 },
+            FormFactor::Laptop => Self { rest_of_system_w: 15.0, psu_efficiency: 0.88, case_airflow_cfm: 25.0 },
+            // SoC power already includes memory; the rest is display-less board + SSD.
+            FormFactor::AppleSilicon => Self { rest_of_system_w: 8.0, psu_efficiency: 0.90, case_airflow_cfm: 20.0 },
+        }
+    }
+}
+
 impl Default for HeatAssumptions {
     fn default() -> Self {
-        Self { rest_of_system_w: 40.0, psu_efficiency: 0.90, case_airflow_cfm: 100.0 }
+        static DETECTED: std::sync::OnceLock<FormFactor> = std::sync::OnceLock::new();
+        Self::for_form_factor(*DETECTED.get_or_init(FormFactor::detect))
     }
 }
 
@@ -92,7 +147,7 @@ mod tests {
         gpu.power_w = Some(Reading::measured(250.0));
         let mut cpu = DeviceSample::new("cpu", DeviceKind::Cpu, "5700X");
         cpu.power_w = Some(Reading::estimated(88.0));
-        let s = summarize(&[gpu, cpu], &HeatAssumptions::default());
+        let s = summarize(&[gpu, cpu], &HeatAssumptions::for_form_factor(FormFactor::Desktop));
         assert_eq!(s.components_w.quality, Quality::Estimated);
         assert!((s.heat_w.value - 420.0).abs() < 1.0, "{}", s.heat_w.value);
     }

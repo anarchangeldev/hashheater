@@ -1,0 +1,95 @@
+// Calls to the HashHeater core. State-changing calls need the API token:
+// the desktop app injects it; in a browser, paste it once in Settings
+// (`hashheater token` prints it).
+
+import type { Construction, Insulation, Settings } from './settings.svelte'
+
+declare global {
+  interface Window {
+    __HASHHEATER_TOKEN__?: string
+  }
+}
+
+const TOKEN_KEY = 'hashheater.token'
+
+export function getToken(): string | null {
+  if (window.__HASHHEATER_TOKEN__) return window.__HASHHEATER_TOKEN__
+  try {
+    return localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** True when the token came from the desktop app (nothing to paste). */
+export const tokenFromApp = () => Boolean(window.__HASHHEATER_TOKEN__)
+
+export function setToken(token: string) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token.trim())
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // storage unavailable
+  }
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message)
+  }
+}
+
+async function call(method: string, path: string, body?: unknown): Promise<Response> {
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  const token = getToken()
+  if (token && method !== 'GET') headers.authorization = `Bearer ${token}`
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText)
+  return res
+}
+
+// Mirrors crates/core/src/config.rs.
+export interface CoreConfig {
+  room: {
+    geometry: { width_m: number; length_m: number; height_m: number }
+    insulation: Insulation
+    construction: Construction
+    base_c: number
+    target_c: number
+  }
+  heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
+  electricity: { price_per_kwh: number; currency: string }
+}
+
+export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
+export const putConfig = async (c: CoreConfig): Promise<CoreConfig> => (await call('PUT', '/api/config', c)).json()
+export const observeRoom = async (temp_c: number): Promise<void> => {
+  await call('POST', '/api/room/observe', { temp_c })
+}
+
+export function fromCore(c: CoreConfig): Settings {
+  return {
+    room: { ...c.room.geometry },
+    insulation: c.room.insulation,
+    construction: c.room.construction,
+    base_c: c.room.base_c,
+    target_c: c.room.target_c,
+    price_per_kwh: c.electricity.price_per_kwh,
+    currency: c.electricity.currency,
+  }
+}
+
+export function toCore(s: Settings, base: CoreConfig): CoreConfig {
+  return {
+    ...base,
+    room: {
+      geometry: { ...s.room },
+      insulation: s.insulation,
+      construction: s.construction,
+      base_c: s.base_c,
+      target_c: s.target_c,
+    },
+    electricity: { price_per_kwh: s.price_per_kwh, currency: s.currency.toUpperCase() },
+  }
+}

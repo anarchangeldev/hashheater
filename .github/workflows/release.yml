@@ -53,7 +53,8 @@ jobs:
       - name: Command-line tool
         shell: bash
         run: |
-          cargo build --release -p hashheater --target ${{ matrix.target }}
+          # ui/dist was built by the desktop app step above.
+          cargo build --release -p hashheater --features embed-ui --target ${{ matrix.target }}
           mkdir -p dist-cli
           cp target/${{ matrix.target }}/release/hashheater${{ matrix.exe }} dist-cli/hashheater-${{ matrix.target }}${{ matrix.exe }}
 

@@ -22,7 +22,8 @@
   const onHash = () => (tab = fromHash())
 
   let snap = $state<Snapshot | null>(null)
-  const stop = connect({ getSettings: () => settings, onSnapshot: (s) => (snap = s) })
+  let live = $state(false)
+  const stop = connect({ getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l) })
   onDestroy(stop)
 </script>
 
@@ -40,13 +41,14 @@
         {/if}
       {/each}
     </nav>
-    {#if snap?.demo}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>{/if}
+    {#if !live}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>
+    {:else if snap?.demo}<span class="pill" title="The core is running on simulated hardware (--sim)">simulated</span>{/if}
   </header>
 
   {#if tab === 'heater'}
-    <HeaterView {snap} baseC={settings.base_c} />
+    <HeaterView {snap} baseC={settings.base_c} {live} />
   {:else if tab === 'settings'}
-    <SettingsView />
+    <SettingsView {live} />
   {/if}
 </main>
 

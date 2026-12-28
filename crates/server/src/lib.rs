@@ -63,9 +63,9 @@ use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use engine::{LatestSnapshot, SharedConfig};
+use engine::{LatestSnapshot, RoomObservation, SharedConfig};
 use hashheater_core::config::Config;
 use hashheater_core::storage::Store;
 use security::Guard;
@@ -82,6 +82,7 @@ pub struct AppState {
     /// Read connection to the history database (the engine has its own writer).
     pub store: Option<Arc<Mutex<Store>>>,
     pub guard: Arc<Guard>,
+    pub observation: RoomObservation,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -89,6 +90,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/snapshot", get(snapshot))
         .route("/api/ws", get(ws))
         .route("/api/config", get(get_config).put(put_config))
+        .route("/api/room/observe", post(observe_room))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -171,6 +173,22 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(new): J
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     Json(new).into_response()
+}
+
+#[derive(Deserialize)]
+struct Observation {
+    temp_c: f64,
+}
+
+async fn observe_room(State(st): State<AppState>, headers: HeaderMap, Json(o): Json<Observation>) -> Response {
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    if !(o.temp_c.is_finite() && (-30.0..=50.0).contains(&o.temp_c)) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, "temperature must be between -30 and 50 °C").into_response();
+    }
+    st.observation.set(o.temp_c);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 #[derive(Deserialize)]
@@ -273,7 +291,26 @@ mod tests {
             config_path: None,
             store: None,
             guard: Arc::new(Guard::new(vec![], "x".repeat(48))),
+            observation: RoomObservation::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn room_observation_needs_token_and_sane_value() {
+        let state = state_with_snapshot();
+        let app = router(state.clone(), UiSource::None);
+        let req = |auth: bool, t: f64| {
+            let mut b = HttpRequest::post("/api/room/observe")
+                .header("host", "localhost")
+                .header("content-type", "application/json");
+            if auth {
+                b = b.header("authorization", format!("Bearer {}", "x".repeat(48)));
+            }
+            b.body(Body::from(format!("{{\"temp_c\":{t}}}"))).unwrap()
+        };
+        assert_eq!(call(app.clone(), req(false, 21.0)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(app.clone(), req(true, 99.0)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(call(app, req(true, 21.3)).await.0, StatusCode::NO_CONTENT);
     }
 
     async fn call(app: Router, req: HttpRequest<Body>) -> (StatusCode, String) {

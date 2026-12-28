@@ -1,19 +1,82 @@
 <script lang="ts">
-  import { resetSettings, saveSettings, settings } from './settings.svelte'
+  import { onMount } from 'svelte'
+  import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
+  import { resetSettings, saveSettings, settings, DEFAULTS } from './settings.svelte'
+
+  let { live }: { live: boolean } = $props()
 
   const volume = $derived(settings.room.width_m * settings.room.length_m * settings.room.height_m)
-  let saved = $state(false)
+  type State = 'idle' | 'saving' | 'saved' | 'local' | 'needs-token' | 'error'
+  let saveState = $state<State>('idle')
+  let error = $state('')
+  let tokenInput = $state('')
+  let hasToken = $state(Boolean(getToken()))
+  let core: CoreConfig | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
+  let flash: ReturnType<typeof setTimeout> | undefined
 
-  function save() {
+  async function loadFromCore() {
+    try {
+      core = await getConfig()
+      Object.assign(settings, fromCore(core))
+      saveSettings()
+    } catch {
+      core = null
+    }
+  }
+
+  onMount(() => {
+    if (live) loadFromCore()
+  })
+  $effect(() => {
+    if (live && !core) loadFromCore()
+  })
+
+  async function push() {
+    if (!live || !core) {
+      saveState = 'local'
+      return
+    }
+    if (!getToken()) {
+      saveState = 'needs-token'
+      return
+    }
+    saveState = 'saving'
+    try {
+      core = await putConfig(toCore(settings, core))
+      saveState = 'saved'
+      clearTimeout(flash)
+      flash = setTimeout(() => (saveState = 'idle'), 1500)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        saveState = 'needs-token'
+      } else {
+        saveState = 'error'
+        error = e instanceof Error ? e.message : String(e)
+      }
+    }
+  }
+
+  function changed() {
     saveSettings()
-    saved = true
     clearTimeout(timer)
-    timer = setTimeout(() => (saved = false), 1500)
+    timer = setTimeout(push, 400)
+  }
+
+  function saveToken() {
+    setToken(tokenInput)
+    hasToken = Boolean(getToken())
+    tokenInput = ''
+    push()
+  }
+
+  function reset() {
+    resetSettings()
+    changed()
   }
 </script>
 
-<div class="settings" oninput={save} onchange={save}>
+<div class="settings" oninput={changed} onchange={changed}>
   <section class="card">
     <h3>🏠 Room</h3>
     <div class="row">
@@ -39,7 +102,7 @@
         </select>
       </label>
     </div>
-    <p class="muted small">These are only a first guess. Once calibration lands, HashHeater learns your room from measurements.</p>
+    <p class="muted small">Only a first guess. With calibration HashHeater learns your room from measurements.</p>
   </section>
 
   <section class="card">
@@ -48,6 +111,7 @@
       <label>Room without the PC <span><input type="number" min="-20" max="35" step="0.5" bind:value={settings.base_c} /> °C</span></label>
       <label>Target <span><input type="number" min="5" max="35" step="0.5" bind:value={settings.target_c} /> °C</span></label>
     </div>
+    <p class="muted small">"Without the PC" is a starting guess, not a fixed truth. Use <b>📍 Correct</b> on the Room card to tell HashHeater the real temperature right now.</p>
   </section>
 
   <section class="card">
@@ -59,15 +123,33 @@
     <p class="muted small">Spot prices (ENTSO-E, OTE, aWATTar, Nord Pool…) and time-of-use tariffs are coming.</p>
   </section>
 
+  {#if live && !tokenFromApp()}
+    <section class="card">
+      <h3>🔑 API token</h3>
+      <p class="muted small">Needed to save settings from a browser. Run <code>hashheater token</code> and paste it here. It stays in this browser only.</p>
+      <div class="row">
+        <input class="token" type="password" placeholder={hasToken ? 'saved — paste a new one to replace' : 'paste token'} bind:value={tokenInput} oninput={(e) => e.stopPropagation()} />
+        <button onclick={saveToken} disabled={!tokenInput}>Save token</button>
+      </div>
+    </section>
+  {/if}
+
   <footer>
-    <span class={['saved', { visible: saved }]}>Saved ✓</span>
-    <button onclick={resetSettings}>Reset to defaults</button>
+    <span class={['status', saveState]}>
+      {#if saveState === 'saving'}Saving…
+      {:else if saveState === 'saved'}Saved ✓
+      {:else if saveState === 'local'}Saved in this browser (no HashHeater core running)
+      {:else if saveState === 'needs-token'}Not saved to HashHeater — add the API token below
+      {:else if saveState === 'error'}Not saved: {error}
+      {/if}
+    </span>
+    <button onclick={reset} disabled={JSON.stringify(settings) === JSON.stringify(DEFAULTS)}>Reset to defaults</button>
   </footer>
 </div>
 
 <style>
   .settings { display: grid; gap: 16px; max-width: 760px; padding-top: 16px; }
-  .row { display: flex; flex-wrap: wrap; gap: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
   label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); min-width: 150px; }
   label span { display: flex; align-items: center; gap: 6px; color: var(--muted); }
   input, select {
@@ -81,12 +163,17 @@
   }
   select { width: 260px; }
   input.short { width: 80px; text-transform: uppercase; }
+  input.token { width: 340px; }
   input:focus, select:focus { outline: 2px solid var(--ember); outline-offset: 1px; }
   p { margin: 10px 0 0; }
   .small { font-size: 0.8rem; }
-  footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; }
+  code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
+  footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 32px; }
   button { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-  button:hover { color: var(--text); }
-  .saved { color: var(--ok); opacity: 0; transition: opacity 0.3s; }
-  .saved.visible { opacity: 1; }
+  button:hover:not(:disabled) { color: var(--text); }
+  button:disabled { opacity: 0.4; cursor: default; }
+  .status { font-size: 0.9rem; }
+  .status.saved { color: var(--ok); }
+  .status.saving, .status.local { color: var(--muted); }
+  .status.needs-token, .status.error { color: var(--warn); }
 </style>

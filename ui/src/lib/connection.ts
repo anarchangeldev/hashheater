@@ -12,6 +12,8 @@ export interface ConnectionOptions {
   url?: string
   getSettings: () => Settings
   onSnapshot: (s: Snapshot) => void
+  /** true while snapshots come from a real core, false while on demo data. */
+  onLive?: (live: boolean) => void
 }
 
 function defaultUrl(): string {
@@ -19,7 +21,7 @@ function defaultUrl(): string {
   return `${proto}//${location.host}/api/ws`
 }
 
-export function connect({ url = defaultUrl(), getSettings, onSnapshot }: ConnectionOptions): () => void {
+export function connect({ url = defaultUrl(), getSettings, onSnapshot, onLive }: ConnectionOptions): () => void {
   let ws: WebSocket | null = null
   let stopDemo: (() => void) | null = null
   let retry: ReturnType<typeof setTimeout> | null = null
@@ -27,7 +29,10 @@ export function connect({ url = defaultUrl(), getSettings, onSnapshot }: Connect
   let closed = false
 
   const startDemo = () => {
-    if (!stopDemo) stopDemo = createDemo(getSettings, onSnapshot)
+    if (!stopDemo) {
+      stopDemo = createDemo(getSettings, onSnapshot)
+      onLive?.(false)
+    }
   }
   const endDemo = () => {
     stopDemo?.()
@@ -45,6 +50,7 @@ export function connect({ url = defaultUrl(), getSettings, onSnapshot }: Connect
     ws.onmessage = (ev) => {
       try {
         const snap = JSON.parse(ev.data) as Snapshot
+        if (stopDemo) onLive?.(true)
         endDemo()
         backoff = 1000
         onSnapshot(snap)
