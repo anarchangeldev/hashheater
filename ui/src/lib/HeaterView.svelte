@@ -3,7 +3,7 @@
   import { comparisons, fmtDuration } from './fun'
   import type { Reading, Snapshot } from './types'
 
-  import { ApiError, getToken, observeRoom } from './api'
+  import { ApiError, getToken, observeRoom, setActivity } from './api'
 
   let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
 
@@ -16,6 +16,22 @@
     observed = snap ? Math.round(snap.room.current_c * 10) / 10 : 21
     correctMsg = ''
     correcting = true
+  }
+
+  let activityBusy = $state(false)
+  async function toggleActivity(key: 'airing' | 'space_heater') {
+    if (!snap?.room.activity || !getToken()) {
+      correctMsg = 'Add the API token in Settings first.'
+      return
+    }
+    activityBusy = true
+    try {
+      await setActivity({ [key]: !snap.room.activity[key] })
+    } catch (e) {
+      correctMsg = `Failed: ${e}`
+    } finally {
+      activityBusy = false
+    }
   }
 
   async function sendCorrect() {
@@ -103,6 +119,12 @@
             <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
           {/if}
           {#if correctMsg}<div class="small note">{correctMsg}</div>{/if}
+          {#if snap.room.activity}
+            <div class="acts">
+              <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>
+              <button class={['act', { on: snap.room.activity.space_heater }]} disabled={activityBusy} onclick={() => toggleActivity('space_heater')} title="Your portable heater is running — its power is added to the room's heat">🔥 Space heater{snap.room.activity.space_heater && snap.room.other_heat_w ? ` +${Math.round(snap.room.other_heat_w)} W` : ''}</button>
+            </div>
+          {/if}
         {/if}
       </article>
 
@@ -169,6 +191,10 @@
   .correct button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
   .correct button.ghost { background: none; color: var(--muted); }
   .note { color: var(--ok); margin-top: 6px; }
+  .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .act { font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  .act:hover { color: var(--text); }
+  .act.on { color: #1a0e08; background: var(--ember-2); border-color: var(--ember-2); font-weight: 600; }
 
   .bar { height: 8px; border-radius: 99px; background: var(--panel-2); overflow: hidden; margin: 10px 0 4px; }
   .bar.thin { height: 5px; }

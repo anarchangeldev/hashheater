@@ -52,6 +52,11 @@ export interface Room {
   height_m: number
   current_c: number
   target_c: number
+  /** Missing from older cores. */
+  base_c?: number
+  detailed?: boolean
+  activity?: { airing: boolean; space_heater: boolean }
+  other_heat_w?: number
 }
 
 /** One message from the core, sent every second. */

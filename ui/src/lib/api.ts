@@ -2,7 +2,7 @@
 // the desktop app injects it; in a browser, paste it once in Settings
 // (`hashheater token` prints it).
 
-import type { Construction, Insulation, Settings } from './settings.svelte'
+import type { Boundary, Construction, Insulation, Settings, Surroundings } from './settings.svelte'
 
 declare global {
   interface Window {
@@ -57,6 +57,9 @@ export interface CoreConfig {
     construction: Construction
     base_c: number
     target_c: number
+    boundaries?: Boundary[]
+    surroundings?: Surroundings
+    space_heater_w?: number
   }
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
@@ -77,6 +80,9 @@ export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }
 
+export const setActivity = async (change: { airing?: boolean; space_heater?: boolean }) =>
+  (await call('POST', '/api/room/activity', change)).json() as Promise<{ airing: boolean; space_heater: boolean }>
+
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })
 }
@@ -90,6 +96,9 @@ export function fromCore(c: CoreConfig): Settings {
     target_c: c.room.target_c,
     price_per_kwh: c.electricity.price_per_kwh,
     currency: c.electricity.currency,
+    boundaries: (c.room.boundaries ?? []).map((b) => ({ ...b })),
+    surroundings: { outdoor_c: 5, unheated_c: 10, heated_c: 20, air_changes_per_h: 0.5, ...c.room.surroundings },
+    space_heater_w: c.room.space_heater_w ?? 2000,
     pc: { ...c.heat },
   }
 }
@@ -103,6 +112,9 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
       construction: s.construction,
       base_c: s.base_c,
       target_c: s.target_c,
+      boundaries: s.boundaries.map((b) => ({ ...b })),
+      surroundings: { ...s.surroundings },
+      space_heater_w: s.space_heater_w,
     },
     heat: s.pc ? { ...s.pc } : base.heat,
     electricity: { price_per_kwh: s.price_per_kwh, currency: s.currency.toUpperCase() },

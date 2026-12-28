@@ -9,7 +9,7 @@ use fire::Fire;
 use hashheater_core::config::Config;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
 use hashheater_core::snapshot::Snapshot;
-use hashheater_server::engine::{Engine, LatestSnapshot, RoomObservation};
+use hashheater_server::engine::{ActivityHandle, Engine, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -42,6 +42,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         .and_then(|p| hashheater_core::storage::Store::open(&p).ok());
     let (engine, latest) = Engine::new(hub, sim, config.clone(), db);
     let observation = engine.observation();
+    let activity = engine.activity();
     engine.spawn();
     let mut app = App {
         latest,
@@ -54,6 +55,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         status: None,
         sim,
         observation,
+        activity,
         input: None,
         selected: None,
     };
@@ -74,6 +76,7 @@ struct App {
     status: Option<(String, Instant)>,
     sim: bool,
     observation: RoomObservation,
+    activity: ActivityHandle,
     /// Typing "it's X °C now" when `Some`.
     input: Option<String>,
     /// Selected row on the Settings tab.
@@ -120,6 +123,16 @@ impl App {
                         KeyCode::BackTab => self.set_tab((self.tab + n - 1) % n),
                         KeyCode::Char(c @ '1'..='4') => self.set_tab(c as usize - '1' as usize),
                         KeyCode::Char('t') => self.input = Some(String::new()),
+                        KeyCode::Char('a') => {
+                            let a = self.activity.update(|a| a.airing = !a.airing);
+                            let msg = if a.airing { "Airing — window open" } else { "Airing stopped" };
+                            self.status = Some((msg.into(), Instant::now()));
+                        }
+                        KeyCode::Char('h') => {
+                            let a = self.activity.update(|a| a.space_heater = !a.space_heater);
+                            let msg = if a.space_heater { "Space heater on" } else { "Space heater off" };
+                            self.status = Some((msg.into(), Instant::now()));
+                        }
                         KeyCode::Up if editing => self.selected = self.selected.and_then(|i| i.checked_sub(1)),
                         KeyCode::Down if on_settings => {
                             self.selected = Some(self.selected.map_or(0, |i| (i + 1).min(settings::FIELDS.len() - 1)))
@@ -280,7 +293,11 @@ impl App {
                     key("↑/↓"),
                     txt(" target  "),
                     key("t"),
-                    txt(" it's X °C now"),
+                    txt(" it's X °C now  "),
+                    key("a"),
+                    txt(" airing  "),
+                    key("h"),
+                    txt(" heater"),
                 ]),
             }
         };
@@ -422,14 +439,18 @@ impl App {
             ]),
         };
         f.render_widget(eta_line, eta);
-        f.render_widget(
-            Line::from(format!(
-                "{} × {} × {} m · τ {:.1} h",
-                s.room.width_m, s.room.length_m, s.room.height_m, s.forecast.time_constant_h
-            ))
-            .fg(MUTED),
-            dims,
-        );
+        let mut dims_line = vec![format!(
+            "{} × {} × {} m · τ {:.1} h",
+            s.room.width_m, s.room.length_m, s.room.height_m, s.forecast.time_constant_h
+        )
+        .fg(MUTED)];
+        if s.room.activity.airing {
+            dims_line.push("  🪟 airing".fg(COLD));
+        }
+        if s.room.activity.space_heater {
+            dims_line.push(format!("  🔥 heater +{:.0} W", s.room.other_heat_w).fg(EMBER_2));
+        }
+        f.render_widget(Line::from(dims_line), dims);
 
         // Chart
         let data: Vec<u64> = self.history.iter().copied().collect();
@@ -555,6 +576,7 @@ mod tests {
             status: None,
             sim: true,
             observation: RoomObservation::default(),
+            activity: ActivityHandle::default(),
             input: None,
             selected: None,
         }
