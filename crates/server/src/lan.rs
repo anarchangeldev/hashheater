@@ -461,6 +461,20 @@ struct Inner {
     running_addrs: Vec<Ipv4Addr>,
     pending: Vec<String>,
     error: Option<String>,
+    /// Discovery self-healing: since when nobody else answers, and how long
+    /// to wait before restarting mDNS (grows, so a lone machine isn't
+    /// restarting it all the time).
+    lonely_since: Option<std::time::Instant>,
+    restart_after: Duration,
+}
+
+/// First wait before restarting a discovery that found nobody.
+const REDISCOVER_FIRST: Duration = Duration::from_secs(45);
+const REDISCOVER_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// Next wait after a restart: doubled, capped.
+fn next_backoff(d: Duration) -> Duration {
+    (d * 2).min(REDISCOVER_MAX)
 }
 
 pub struct FleetControl {
@@ -490,7 +504,8 @@ impl FleetControl {
             i.wanted = wanted;
             // Old "(no router)" approvals no longer count (they matched any
             // network with the same subnet).
-            i.approved = approved.into_iter().filter(|n| !is_unidentified(n)).collect();
+            // Subnet-only keys from before 0.2.1 never match anything either.
+            i.approved = approved.into_iter().filter(|n| n.contains(" via ")).collect();
         }
         self.reconcile();
         // Follow network changes for as long as the process runs.
@@ -622,7 +637,27 @@ impl FleetControl {
             })
             .collect();
         addrs.sort();
-        if addrs != i.running_addrs {
+        // A discovery that has seen nobody for a while gets restarted: once
+        // seen on macOS, a daemon started right after a restart heard nothing.
+        let mut restart = false;
+        match i.running.as_ref().map(|r| r.fleet.has_online_peer()) {
+            Some(true) => {
+                i.lonely_since = None;
+                i.restart_after = REDISCOVER_FIRST;
+            }
+            Some(false) => {
+                let since = *i.lonely_since.get_or_insert_with(std::time::Instant::now);
+                let wait = i.restart_after.max(REDISCOVER_FIRST);
+                if since.elapsed() >= wait {
+                    restart = true;
+                    i.lonely_since = Some(std::time::Instant::now());
+                    i.restart_after = next_backoff(wait);
+                    tracing::info!("fleet: nobody found, restarting discovery (next try in {:?})", i.restart_after);
+                }
+            }
+            None => i.lonely_since = None,
+        }
+        if addrs != i.running_addrs || restart {
             i.running = None; // drop = withdraw the old record
             i.running_addrs = addrs.clone();
             if !addrs.is_empty() {
@@ -760,5 +795,18 @@ Hardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:00:00:00:0
         assert_eq!(m.get("en0").map(String::as_str), Some("3c:84:6a:00:00:01"));
         assert!(!m.contains_key("en1"), "MAC resolved for another IP than the router");
         assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn rediscovery_backs_off() {
+        let mut d = REDISCOVER_FIRST;
+        let mut waits = vec![];
+        for _ in 0..8 {
+            waits.push(d.as_secs());
+            d = next_backoff(d);
+        }
+        assert_eq!(&waits[..5], &[45, 90, 180, 360, 720]);
+        assert!(waits.iter().all(|&w| w <= REDISCOVER_MAX.as_secs()));
+        assert_eq!(*waits.last().unwrap(), REDISCOVER_MAX.as_secs());
     }
 }

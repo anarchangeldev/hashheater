@@ -73,6 +73,11 @@ impl Fleet {
         out
     }
 
+    /// Is any other machine answering right now?
+    pub fn has_online_peer(&self) -> bool {
+        self.members().iter().any(|m| m.online)
+    }
+
     /// Drop a member from the list now (it comes back if it announces itself again).
     pub fn forget(&self, name: &str) -> bool {
         self.peers.write().map(|mut m| m.remove(name).is_some()).unwrap_or(false)
@@ -243,6 +248,11 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
             let Some(p) = map.get_mut(&name) else { continue };
             match result {
                 Some(snap) => {
+                    // The live snapshot knows the version better than an
+                    // announcement that may be from before an update.
+                    if let Some(v) = snap.get("version").and_then(|v| v.as_str()) {
+                        p.version = Some(v.to_owned());
+                    }
                     p.snapshot = Some(snap);
                     p.last_good = Some(Instant::now());
                     p.last_seen_unix = Some(unix_now());
