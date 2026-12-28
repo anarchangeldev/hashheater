@@ -183,11 +183,13 @@ fn parse_scutil_keys(text: &str) -> Vec<String> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_scutil_services(text: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for dict in text.split("<dictionary> {").skip(1) {
+    // Only an unindented "}" ends a service: routes inside it are dictionaries too.
+    for dict in text.split("\n}") {
         let get = |name: &str| {
             dict.lines().find_map(|l| {
-                let (k, v) = l.trim().split_once(" : ")?;
-                (k.trim() == name).then(|| v.trim().to_string())
+                // Two spaces = a direct member, not one of a nested dictionary.
+                let (k, v) = l.strip_prefix("  ")?.split_once(" : ")?;
+                (k == name).then(|| v.trim().to_string())
             })
         };
         let (Some(iface), Some(router), Some(ip), Some(mac)) =
@@ -753,7 +755,7 @@ Hardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:00:00:00:0
     fn parses_scutil() {
         let list = "subKey [0] = State:/Network/Service/AAA/IPv4\n  subKey [1] = State:/Network/Service/BBB/IPv4\n  subKey [2] = State:/Network/Global/IPv4\n";
         assert_eq!(parse_scutil_keys(list).len(), 2);
-        let dump = "<dictionary> {\n  ARPResolvedHardwareAddress : 3c:84:6a:0:0:1\n  ARPResolvedIPAddress : 192.168.1.1\n  Addresses : <array> {\n    0 : 192.168.1.20\n  }\n  InterfaceName : en0\n  Router : 192.168.1.1\n}\n<dictionary> {\n  ARPResolvedHardwareAddress : aa:bb:cc:dd:ee:ff\n  ARPResolvedIPAddress : 10.0.0.9\n  InterfaceName : en1\n  Router : 10.0.0.1\n}\n<dictionary> {\n  InterfaceName : utun4\n}\n";
+        let dump = "<dictionary> {\n  ARPResolvedHardwareAddress : 3c:84:6a:0:0:1\n  ARPResolvedIPAddress : 192.168.1.1\n  AdditionalRoutes : <array> {\n    0 : <dictionary> {\n      DestinationAddress : 169.254.0.0\n      SubnetMask : 255.255.0.0\n    }\n  }\n  Addresses : <array> {\n    0 : 192.168.1.20\n  }\n  InterfaceName : en0\n  Router : 192.168.1.1\n}\n<dictionary> {\n  ARPResolvedHardwareAddress : aa:bb:cc:dd:ee:ff\n  ARPResolvedIPAddress : 10.0.0.9\n  InterfaceName : en1\n  Router : 10.0.0.1\n}\n<dictionary> {\n  InterfaceName : utun4\n}\n";
         let m = parse_scutil_services(dump);
         assert_eq!(m.get("en0").map(String::as_str), Some("3c:84:6a:00:00:01"));
         assert!(!m.contains_key("en1"), "MAC resolved for another IP than the router");
