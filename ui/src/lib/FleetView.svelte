@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import Flame from './Flame.svelte'
+  import { ApiError, forgetMember, getToken, setFleet } from './api'
   import type { Snapshot } from './types'
 
   let { live }: { live: boolean } = $props()
@@ -17,6 +18,11 @@
   }
   interface FleetView {
     enabled: boolean
+    listening?: string[]
+    name?: string
+    error?: string | null
+    /** Only requests from this machine may turn the fleet on/off. */
+    can_change?: boolean
     members: Member[]
     total_heat_w: number
     online: number
@@ -24,6 +30,9 @@
 
   let view = $state<FleetView | null>(null)
   let failed = $state(false)
+  let busy = $state(false)
+  let confirming = $state(false)
+  let message = $state('')
 
   async function load() {
     try {
@@ -39,8 +48,35 @@
   $effect(() => {
     if (live) load()
   })
-  const timer = setInterval(() => live && load(), 2000)
+  const timer = setInterval(() => live && !busy && load(), 2000)
   onDestroy(() => clearInterval(timer))
+
+  async function toggle(on: boolean) {
+    message = ''
+    if (!getToken()) {
+      message = 'Add the API token in Settings first.'
+      return
+    }
+    busy = true
+    try {
+      await setFleet(on)
+      confirming = false
+    } catch (e) {
+      message = e instanceof ApiError ? e.message : String(e)
+    } finally {
+      busy = false
+      load()
+    }
+  }
+
+  async function forget(name: string) {
+    try {
+      await forgetMember(name)
+    } catch (e) {
+      message = e instanceof ApiError ? e.message : String(e)
+    }
+    load()
+  }
 
   const heat = (m: Member) => m.snapshot?.heat?.heat_w?.value ?? 0
   const ago = (ts: number | null) => {
@@ -55,7 +91,7 @@
   {#if !live}
     <section class="card empty">
       <h3>🌐 Fleet</h3>
-      <p class="muted">No HashHeater core is running here. Start <code>hashheater serve --lan</code> to join your home fleet.</p>
+      <p class="muted">No HashHeater is running here yet. Open the HashHeater app (or run <code>hashheater serve</code>) to join your home fleet.</p>
     </section>
   {:else if failed && !view}
     <section class="card empty">
@@ -65,9 +101,25 @@
   {:else if view && !view.enabled}
     <section class="card empty">
       <h3>🌐 Fleet is off</h3>
-      <p class="muted">See every HashHeater in your home together. On each machine run:</p>
-      <pre>hashheater serve --lan</pre>
-      <p class="muted small">Machines find each other automatically (mDNS). Others can only <b>read</b> heat and temperatures; changing settings still needs that machine's API token. Your OS may ask once to allow network access.</p>
+      <p class="muted">See every HashHeater in your home together — the PC in the office, the laptop in the living room… They find each other on their own.</p>
+      {#if view.can_change ?? true}
+        {#if confirming}
+          <div class="warnbox">
+            <b>Before you turn it on:</b> everyone on this network will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything.
+            <div class="actions">
+              <button class="primary" disabled={busy} onclick={() => toggle(true)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
+              <button class="ghost" disabled={busy} onclick={() => (confirming = false)}>Cancel</button>
+            </div>
+          </div>
+        {:else}
+          <button class="primary" onclick={() => (confirming = true)}>Turn on Fleet</button>
+        {/if}
+        <p class="muted small">Turn it on on each computer. Your system may ask once whether HashHeater may use the network — allow it for private networks. On a terminal: <code>hashheater serve --lan</code>.</p>
+      {:else}
+        <p class="muted small">Fleet can only be turned on at that computer itself.</p>
+      {/if}
+      {#if view.error}<p class="err small">Last attempt failed: {view.error}</p>{/if}
+      {#if message}<p class="err small">{message}</p>{/if}
     </section>
   {:else if view}
     <section class="hero">
@@ -77,15 +129,26 @@
         <div class="big num">{fmtKw(view.total_heat_w)}</div>
         <div class="muted">{view.online} of {view.members.length} machine{view.members.length === 1 ? '' : 's'} online</div>
       </div>
+      <div class="state">
+        <span class="on"><span class="dot on"></span> Fleet is on</span>
+        {#if view.listening?.length}<span class="muted small">visible as {view.listening.join(', ')}</span>{/if}
+        {#if view.can_change}
+          <button class="ghost" disabled={busy} onclick={() => toggle(false)}>{busy ? 'Turning off…' : 'Turn off'}</button>
+        {/if}
+      </div>
     </section>
+    {#if message}<p class="err small">{message}</p>{/if}
 
     <section class="grid">
-      {#each view.members as m (m.name)}
+      {#each view.members as m, i (m.name)}
         <article class={['card', 'member', { offline: !m.online }]}>
           <div class="head">
             <span class={['dot', { on: m.online }]}></span>
             <b>{m.name}</b>
             <span class="muted small">{m.address}{m.port ? `:${m.port}` : ''}</span>
+            {#if i > 0 && !m.online && view.can_change}
+              <button class="forget" title="Remove this machine from the list (it comes back if it turns up again)" onclick={() => forget(m.name)}>Forget</button>
+            {/if}
           </div>
           {#if m.snapshot}
             <div class="row num">
@@ -101,7 +164,8 @@
             {#if m.snapshot.demo}<div class="small warn">simulated</div>{/if}
           {/if}
           <div class="muted small foot">
-            {m.online ? 'live' : m.error ?? 'offline'} · seen {ago(m.last_seen)}{m.version ? ` · v${m.version}` : ''}
+            {m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{m.version ? ` · ${m.version}` : ''}
+            {#if !m.online && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
           </div>
         </article>
       {/each}
@@ -112,14 +176,26 @@
 <style>
   .fleet { padding-top: 16px; }
   .empty { max-width: 640px; }
-  pre { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
   .small { font-size: 0.8rem; }
-  .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 24px; }
+  .err { color: var(--warn); }
+  p { margin: 10px 0 0; }
+  button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
+  button:hover:not(:disabled) { color: var(--text); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.primary { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; margin-top: 14px; }
+  .warnbox { margin-top: 14px; padding: 12px 14px; border: 1px solid #5a4a1f; border-radius: 12px; background: rgba(255, 204, 77, 0.06); font-size: 0.9rem; line-height: 1.5; }
+  .actions { display: flex; gap: 10px; }
+  .actions .primary { margin-top: 12px; }
+  .actions .ghost { margin-top: 12px; }
+  .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 24px; flex-wrap: wrap; }
+  .state { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  .state .on { color: var(--ok); display: flex; align-items: center; gap: 6px; }
   .big { font-size: 4rem; font-weight: 800; line-height: 1.05; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
-  .member.offline { opacity: 0.55; }
+  .member.offline { opacity: 0.6; }
   .head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+  .forget { margin-left: auto; padding: 2px 10px; font-size: 0.8rem; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
   .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
   .row { display: flex; gap: 22px; }

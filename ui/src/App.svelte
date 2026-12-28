@@ -52,8 +52,10 @@
   {:else if tab === 'fleet'}
     <FleetView {live} />
   {:else if tab === 'settings'}
-    <SettingsView {live} />
+    <SettingsView {live} version={snap?.version ?? null} />
   {/if}
+
+  <footer class="ver">HashHeater {live ? (snap?.version ?? '') : 'demo'}</footer>
 </main>
 
 <style>
@@ -66,5 +68,6 @@
   .tab.active { color: var(--text); border-color: var(--line); background: var(--panel); }
   .tab.soon { opacity: 0.45; cursor: default; }
   .tab.soon:hover { color: var(--muted); }
+  .ver { margin-top: 32px; text-align: center; font-size: 0.75rem; color: var(--line); }
   .pill { margin-left: auto; font-size: 0.75rem; color: var(--warn); border: 1px solid #5a4a1f; padding: 3px 10px; border-radius: 999px; cursor: help; }
 </style>

@@ -20,6 +20,8 @@ pub struct Snapshot {
     pub ts: f64,
     /// True when running on simulated hardware.
     pub demo: bool,
+    /// HashHeater version incl. commit, e.g. `0.1.0 (d5fde46)`.
+    pub version: &'static str,
     pub devices: Vec<DeviceSample>,
     pub providers: Vec<ProviderStatus>,
     pub heat: HeatSummary,
@@ -44,6 +46,7 @@ impl Snapshot {
         Self {
             ts,
             demo,
+            version: crate::VERSION,
             devices,
             providers,
             heat,

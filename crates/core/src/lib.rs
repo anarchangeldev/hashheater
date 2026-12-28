@@ -3,6 +3,9 @@
 //! UIs (GUI, web, TUI) never compute anything themselves — they only show
 //! what the core produces.
 
+/// Version with the git commit it was built from, e.g. `0.1.0 (d5fde46)`.
+pub const VERSION: &str = env!("HASHHEATER_VERSION");
+
 pub mod config;
 pub mod heat;
 pub mod physics;

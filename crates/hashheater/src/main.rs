@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "hashheater", version = env!("HASHHEATER_VERSION"), about = "Your PC is a space heater. Make it a useful one.")]
+#[command(name = "hashheater", version = hashheater_core::VERSION, about = "Your PC is a space heater. Make it a useful one.")]
 struct Cli {
     /// Use simulated hardware instead of real sensors
     #[arg(long, global = true)]
@@ -42,7 +42,7 @@ enum Command {
     Serve {
         #[arg(long, default_value_t = 7878)]
         port: u16,
-        /// Listen on all interfaces (LAN). Off by default: localhost only.
+        /// Turn the fleet on (LAN + mDNS) for this run, whatever the saved setting is
         #[arg(long)]
         lan: bool,
         /// Extra host names to accept with --lan, e.g. my-pc.local
@@ -166,36 +166,58 @@ fn serve(
     }
     let ui = UiSource::detect(ui_dir, &ui_candidates());
     let ui_desc = ui.describe();
-    let built = app::build(app::Options { sim, allow_hosts, ui, history: !no_history, lan_port: lan.then_some(port) })?;
-    let (router, db_path, token_path) = (built.router, built.db_path, built.token_path);
-
-    let ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
     let rt = tokio::runtime::Runtime::new()?;
+    // Always localhost; the fleet adds LAN listeners itself when turned on.
+    let listener = match rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port))) {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => anyhow::bail!(
+            "port {port} is already in use. HashHeater may already be running \
+             (open http://localhost:{port}), or pick another port with --port"
+        ),
+        Err(e) => return Err(e.into()),
+    };
+    let built = app::build(app::Options {
+        sim,
+        allow_hosts,
+        ui,
+        history: !no_history,
+        port,
+        lan,
+        handle: rt.handle().clone(),
+    })?;
+    let fleet = built.fleet.status();
+
+    println!(
+        "🔥 HashHeater {}{} running at http://localhost:{port}",
+        hashheater_core::VERSION,
+        if sim { " (simulated)" } else { "" }
+    );
+    println!("   dashboard: {ui_desc}");
+    if let Some(p) = &built.db_path {
+        println!("   history:   {}", p.display());
+    }
+    println!("   API token: {}", built.token_path.display());
+    match (fleet.enabled, &fleet.error) {
+        (true, _) => println!(
+            "   🌐 fleet on as \"{}\" ({}). Others on your network can read this machine's heat and room.",
+            fleet.name,
+            fleet.listening.join(", ")
+        ),
+        (false, Some(e)) => println!("   ⚠ fleet could not start: {e}"),
+        (false, None) => println!("   fleet off (turn it on in the dashboard's Fleet tab, or run with --lan)"),
+    }
+
+    let router = built.router;
     rt.block_on(async move {
-        let listener = match tokio::net::TcpListener::bind((ip, port)).await {
-            Ok(l) => l,
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => anyhow::bail!(
-                "port {port} is already in use. HashHeater may already be running \
-                 (open http://localhost:{port}), or pick another port with --port"
-            ),
-            Err(e) => return Err(e.into()),
-        };
-        println!("🔥 HashHeater{} running at http://localhost:{port}", if sim { " (simulated)" } else { "" });
-        println!("   dashboard: {ui_desc}");
-        if let Some(p) = &db_path {
-            println!("   history:   {}", p.display());
-        }
-        println!("   API token: {}", token_path.display());
-        if lan {
-            println!("   🌐 on the LAN: other HashHeaters started with --lan find this one (read-only; changes need the API token)");
-        }
-        axum::serve(listener, router)
+        axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;
             })
             .await?;
         anyhow::Ok(())
-    })
+    })?;
+    built.fleet.set_enabled(false)?; // withdraw the mDNS record on exit
+    Ok(())
 }
 
 fn load_config() -> anyhow::Result<(Arc<RwLock<hashheater_core::config::Config>>, Option<PathBuf>)> {

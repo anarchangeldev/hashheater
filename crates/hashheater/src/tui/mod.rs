@@ -220,7 +220,7 @@ impl App {
 
     fn draw_header(&self, f: &mut Frame, area: Rect) {
         let [brand, tabs, badge] =
-            Layout::horizontal([Constraint::Length(16), Constraint::Min(0), Constraint::Length(12)]).areas(area);
+            Layout::horizontal([Constraint::Length(16), Constraint::Min(0), Constraint::Length(34)]).areas(area);
         f.render_widget(Line::from(vec![" 🔥 ".into(), "HashHeater".bold()]), brand);
         f.render_widget(
             Tabs::new(TABS)
@@ -230,9 +230,14 @@ impl App {
                 .divider(" "),
             tabs,
         );
+        let mut right = Vec::new();
         if self.sim {
-            f.render_widget(Line::from(" simulated ").fg(WARN).right_aligned(), badge);
+            right.push("simulated".fg(WARN));
+            right.push(" · ".fg(LINE));
         }
+        right.push(hashheater_core::VERSION.fg(LINE));
+        right.push(" ".into());
+        f.render_widget(Line::from(right).right_aligned(), badge);
     }
 
     fn draw_footer(&self, f: &mut Frame, area: Rect) {

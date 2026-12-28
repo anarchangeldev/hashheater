@@ -1,12 +1,14 @@
 //! HashHeater desktop app: a native window around the same dashboard the
 //! browser shows. The app runs the engine and local server itself, unless a
 //! HashHeater server is already running, in which case it just connects.
+//! The fleet is turned on and off from the dashboard (Fleet tab).
 
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use hashheater_server::{app, UiSource};
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use std::sync::Arc;
+use tauri::{RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 const PORT: u16 = 7878;
 
@@ -14,41 +16,53 @@ struct Backend {
     url: String,
     /// API token, handed to the dashboard so settings can be saved.
     token: String,
+    /// `None` when we attached to an already running server.
+    fleet: Option<Arc<hashheater_server::lan::FleetControl>>,
+    _runtime: Option<tokio::runtime::Runtime>,
 }
 
 /// Start the backend (or find a running one).
 fn start_backend() -> anyhow::Result<Backend> {
     if app::already_running(PORT) {
         // Same user, same token file as the running server.
-        return Ok(Backend { url: format!("http://localhost:{PORT}/"), token: app::token()? });
+        return Ok(Backend {
+            url: format!("http://localhost:{PORT}/"),
+            token: app::token()?,
+            fleet: None,
+            _runtime: None,
+        });
     }
     let sim = std::env::args().any(|a| a == "--sim");
+    let runtime = tokio::runtime::Runtime::new()?;
+
+    // Localhost only. If 7878 is taken by something else, use any free port.
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", PORT)))
+        .or_else(|_| runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))))?;
+    let port = listener.local_addr()?.port();
+
     let built = app::build(app::Options {
         sim,
         allow_hosts: vec![],
         ui: UiSource::detect(None, &[]),
         history: true,
-        lan_port: None,
+        port,
+        lan: false,
+        handle: runtime.handle().clone(),
     })?;
-
-    // Bind now so we know the port before the window opens. If 7878 is taken
-    // by something else, fall back to any free port.
-    let listener =
-        std::net::TcpListener::bind(("127.0.0.1", PORT)).or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
-
     let router = built.router;
-    std::thread::Builder::new().name("hashheater-server".into()).spawn(move || {
-        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        rt.block_on(async move {
-            let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
-            if let Err(e) = axum::serve(listener, router).await {
-                eprintln!("server stopped: {e}");
-            }
-        });
-    })?;
-    Ok(Backend { url: format!("http://localhost:{port}/"), token: built.token })
+    runtime.spawn(async move {
+        let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        if let Err(e) = axum::serve(listener, app).await {
+            eprintln!("server stopped: {e}");
+        }
+    });
+    Ok(Backend {
+        url: format!("http://localhost:{port}/"),
+        token: built.token,
+        fleet: Some(built.fleet),
+        _runtime: Some(runtime),
+    })
 }
 
 fn main() {
@@ -61,10 +75,12 @@ fn main() {
     };
     // The token is hex, so it is safe to put inside a JS string literal.
     let init = format!("window.__HASHHEATER_TOKEN__ = '{}';", backend.token);
+    let url = backend.url.clone();
+    let fleet = backend.fleet.clone();
 
     tauri::Builder::default()
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(backend.url.parse()?))
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("HashHeater")
                 .inner_size(1180.0, 820.0)
                 .min_inner_size(420.0, 520.0)
@@ -72,6 +88,15 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running HashHeater");
+        .build(tauri::generate_context!())
+        .expect("error while starting HashHeater")
+        .run(move |_, event| {
+            if let RunEvent::Exit = event {
+                // Withdraw from the fleet cleanly (mDNS goodbye) before quitting.
+                if let Some(f) = &fleet {
+                    let _ = f.set_enabled(false);
+                }
+            }
+        });
+    drop(backend);
 }

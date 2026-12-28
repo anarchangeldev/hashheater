@@ -64,6 +64,18 @@ export interface CoreConfig {
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
 export const putConfig = async (c: CoreConfig): Promise<CoreConfig> => (await call('PUT', '/api/config', c)).json()
+export interface FleetStatus {
+  enabled: boolean
+  listening: string[]
+  name: string
+  error: string | null
+}
+export const setFleet = async (enabled: boolean): Promise<FleetStatus> =>
+  (await call('PUT', '/api/fleet', { enabled })).json()
+export const forgetMember = async (name: string): Promise<void> => {
+  await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
+}
+
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })
 }

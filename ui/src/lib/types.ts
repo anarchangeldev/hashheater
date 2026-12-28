@@ -58,6 +58,8 @@ export interface Room {
 export interface Snapshot {
   ts: number
   demo: boolean
+  /** e.g. "0.1.0 (d5fde46)"; missing from older cores. */
+  version?: string
   devices: DeviceSample[]
   providers: ProviderStatus[]
   heat: HeatSummary

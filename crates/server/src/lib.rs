@@ -19,6 +19,7 @@ pub mod app;
 mod embedded;
 pub mod engine;
 pub mod fleet;
+pub mod lan;
 pub mod security;
 
 /// Where the dashboard files come from.
@@ -85,7 +86,8 @@ pub struct AppState {
     pub guard: Arc<Guard>,
     pub observation: RoomObservation,
     /// Other HashHeaters on the LAN (`--lan` only).
-    pub fleet: Option<fleet::Fleet>,
+    /// Fleet on/off and the other members.
+    pub fleet: Arc<lan::FleetControl>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -94,7 +96,8 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/ws", get(ws))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/room/observe", post(observe_room))
-        .route("/api/fleet", get(fleet_view))
+        .route("/api/fleet", get(fleet_view).put(set_fleet))
+        .route("/api/fleet/members/{name}", axum::routing::delete(forget_member))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -205,38 +208,105 @@ async fn observe_room(State(st): State<AppState>, headers: HeaderMap, Json(o): J
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Requests from this machine itself (loopback). Fleet on/off can only be
+/// changed locally, so another device on the LAN can't flip it.
+type Peer = Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
+fn is_local(peer: &Peer) -> bool {
+    peer.as_ref().is_some_and(|axum::Extension(axum::extract::ConnectInfo(a))| a.ip().is_loopback())
+}
+
 #[derive(serde::Serialize)]
 struct FleetView {
     enabled: bool,
+    #[serde(flatten)]
+    status: lan::Status,
+    /// Whether this request may turn the fleet on/off (it comes from this machine).
+    can_change: bool,
     members: Vec<fleet::Member>,
     /// Sum over online members, this machine included.
     total_heat_w: f64,
     online: usize,
 }
 
-async fn fleet_view(State(st): State<AppState>) -> Response {
+async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
+    let status = st.fleet.status();
     let me = st.latest.borrow().clone();
-    let Some(f) = &st.fleet else {
-        return Json(FleetView { enabled: false, members: Vec::new(), total_heat_w: 0.0, online: 0 }).into_response();
-    };
     let mut members = vec![fleet::Member {
-        name: f.self_name.clone(),
+        name: status.name.clone(),
         address: "this machine".into(),
         port: 0,
-        version: Some(env!("CARGO_PKG_VERSION").into()),
+        version: Some(hashheater_core::VERSION.into()),
         online: me.is_some(),
         last_seen: me.as_ref().map(|s| s.ts),
         error: None,
         snapshot: me.as_ref().and_then(|s| serde_json::to_value(s.as_ref()).ok()),
     }];
-    members.extend(f.members());
+    if let Some(f) = st.fleet.fleet() {
+        members.extend(f.members());
+    }
     let heat = |m: &fleet::Member| {
         m.snapshot.as_ref().and_then(|s| s.pointer("/heat/heat_w/value")).and_then(|v| v.as_f64()).unwrap_or(0.0)
     };
     let online: Vec<&fleet::Member> = members.iter().filter(|m| m.online).collect();
     let total_heat_w = online.iter().map(|m| heat(m)).sum();
     let online = online.len();
-    Json(FleetView { enabled: true, members, total_heat_w, online }).into_response()
+    let enabled = status.enabled;
+    Json(FleetView { enabled, status, can_change: is_local(&peer), members, total_heat_w, online }).into_response()
+}
+
+#[derive(Deserialize)]
+struct FleetSwitch {
+    enabled: bool,
+}
+
+async fn set_fleet(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(sw): Json<FleetSwitch>,
+) -> Response {
+    if !is_local(&peer) {
+        return (StatusCode::FORBIDDEN, "the fleet can only be turned on or off on this machine").into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let control = st.fleet.clone();
+    let result = tokio::task::spawn_blocking(move || control.set_enabled(sw.enabled)).await;
+    match result {
+        Ok(Ok(status)) => {
+            // Remember the choice for the next start.
+            if let Ok(mut cfg) = st.config.write() {
+                cfg.fleet.enabled = sw.enabled;
+                if let Some(p) = &st.config_path {
+                    if let Err(e) = cfg.save(p) {
+                        tracing::warn!("saving fleet setting failed: {e}");
+                    }
+                }
+            }
+            Json(status).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn forget_member(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    match st.fleet.fleet() {
+        Some(f) if f.forget(&name) => StatusCode::NO_CONTENT.into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -333,15 +403,44 @@ mod tests {
             hashheater_core::snapshot::Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0);
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
+        let guard = Arc::new(Guard::new(vec![], "x".repeat(48)));
         AppState {
             latest: rx,
             config,
             config_path: None,
             store: None,
-            guard: Arc::new(Guard::new(vec![], "x".repeat(48))),
+            guard: guard.clone(),
             observation: RoomObservation::default(),
-            fleet: None,
+            fleet: Arc::new(lan::FleetControl::new(
+                7878,
+                "test".into(),
+                "00000000".into(),
+                guard.clone(),
+                tokio::runtime::Handle::current(),
+            )),
         }
+    }
+
+    #[tokio::test]
+    async fn fleet_switch_only_from_this_machine() {
+        use axum::extract::ConnectInfo;
+        let app = router(state_with_snapshot(), UiSource::None);
+        let req = |from: &str| {
+            let mut r = HttpRequest::put("/api/fleet")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {}", "x".repeat(48)))
+                .body(Body::from(r#"{"enabled":false}"#))
+                .unwrap();
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
+            r
+        };
+        assert_eq!(call(app.clone(), req("192.168.1.30:50000")).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(app.clone(), req("127.0.0.1:50000")).await.0, StatusCode::OK);
+        let (st, body) =
+            call(app, HttpRequest::get("/api/fleet").header("host", "localhost").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.contains("\"enabled\":false") && body.contains("\"can_change\":false"));
     }
 
     #[tokio::test]

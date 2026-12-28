@@ -12,14 +12,14 @@ use axum::http::{header, HeaderMap, StatusCode};
 use rand::RngCore;
 use std::path::Path;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Guard {
     /// Lowercase host names (without port) we answer to.
     allowed_hosts: Vec<String>,
     token: String,
     /// LAN mode: also accept raw IP addresses as Host. DNS rebinding needs a
     /// host *name* the attacker controls, so IP literals are safe to allow.
-    allow_ip_hosts: bool,
+    allow_ip_hosts: std::sync::atomic::AtomicBool,
 }
 
 impl Guard {
@@ -28,15 +28,19 @@ impl Guard {
             allowed_hosts.push(h.into());
         }
         let allowed_hosts = allowed_hosts.into_iter().map(|h| h.to_ascii_lowercase()).collect();
-        Self { allowed_hosts, token, allow_ip_hosts: false }
+        Self { allowed_hosts, token, allow_ip_hosts: false.into() }
     }
 
-    /// For `--lan`: accept IP literals and `<this host>.local`.
-    pub fn for_lan(mut self, host_name: &str) -> Self {
-        self.allow_ip_hosts = true;
+    /// Also answer to `<this host>.local` (only reachable once the fleet is on).
+    pub fn with_host_name(mut self, host_name: &str) -> Self {
         let local = format!("{}.local", host_name.replace(' ', "-")).to_ascii_lowercase();
         self.allowed_hosts.push(local);
         self
+    }
+
+    /// Fleet on: also accept IP-literal hosts (LAN clients use the IP).
+    pub fn set_lan(&self, on: bool) {
+        self.allow_ip_hosts.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn token(&self) -> &str {
@@ -51,7 +55,8 @@ impl Guard {
         } else {
             host.split(':').next().unwrap_or(&host).to_string()
         };
-        if self.allow_ip_hosts && name.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok()
+        if self.allow_ip_hosts.load(std::sync::atomic::Ordering::Relaxed)
+            && name.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok()
         {
             return true;
         }
@@ -150,7 +155,8 @@ mod tests {
     fn lan_accepts_ip_literals_but_not_foreign_names() {
         let local = Guard::new(vec![], "t".repeat(32));
         assert!(local.check_origin(&headers(&[(header::HOST, "192.168.1.20:7878")])).is_err());
-        let lan = Guard::new(vec![], "t".repeat(32)).for_lan("Office PC");
+        let lan = Guard::new(vec![], "t".repeat(32)).with_host_name("Office PC");
+        lan.set_lan(true);
         assert!(lan.check_origin(&headers(&[(header::HOST, "192.168.1.20:7878")])).is_ok());
         assert!(lan.check_origin(&headers(&[(header::HOST, "[fe80::1]:7878")])).is_ok());
         assert!(lan.check_origin(&headers(&[(header::HOST, "office-pc.local:7878")])).is_ok());

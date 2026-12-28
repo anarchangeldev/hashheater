@@ -1591,6 +1591,7 @@ dependencies = [
  "gethostname",
  "hashheater-core",
  "http-body-util",
+ "if-addrs",
  "mdns-sd",
  "rand",
  "rust-embed",

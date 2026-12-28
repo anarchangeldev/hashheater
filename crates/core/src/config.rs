@@ -50,10 +50,18 @@ impl Default for ElectricityConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct FleetConfig {
+    /// Join the home fleet on start (turned on from the dashboard).
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub room: RoomConfig,
     pub heat: HeatAssumptions,
     pub electricity: ElectricityConfig,
+    pub fleet: FleetConfig,
 }
 
 impl Config {

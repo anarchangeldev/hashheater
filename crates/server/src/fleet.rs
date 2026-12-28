@@ -1,5 +1,6 @@
 //! Fleet: find other HashHeaters on the local network (mDNS) and show
-//! them together. Only active with `--lan`.
+//! them together. Off by default; turned on with `--lan` or from the
+//! dashboard (see [`crate::lan`]).
 //!
 //! Each member advertises `_hashheater._tcp.local.` and browses for the
 //! others. A poller reads every member's public `/api/snapshot` (read-only,
@@ -9,6 +10,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -70,6 +72,37 @@ impl Fleet {
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
     }
+
+    /// Drop a member from the list now (it comes back if it announces itself again).
+    pub fn forget(&self, name: &str) -> bool {
+        self.peers.write().map(|mut m| m.remove(name).is_some()).unwrap_or(false)
+    }
+}
+
+/// A running fleet membership. Dropping or calling [`Running::stop`]
+/// withdraws the mDNS record and ends the background threads.
+pub struct Running {
+    pub fleet: Fleet,
+    daemon: ServiceDaemon,
+    fullname: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl Running {
+    pub fn stop(self) {
+        // Drop does the work.
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(rx) = self.daemon.unregister(&self.fullname) {
+            // Wait briefly so the "goodbye" packet goes out before shutdown.
+            let _ = rx.recv_timeout(Duration::from_millis(500));
+        }
+        let _ = self.daemon.shutdown();
+    }
 }
 
 /// Friendly machine name, e.g. "Office-PC" (macOS may report "Office-PC.local").
@@ -103,25 +136,26 @@ fn unix_now() -> f64 {
 }
 
 /// Advertise this machine and start discovering and polling the others.
-/// Returns the shared view; the daemon lives as long as the process.
 ///
 /// `service_id` is a stable random id for this install. The mDNS *host* name
 /// is `hashheater-<id>.local.` — never the computer's own `<name>.local.`,
 /// which belongs to the OS (claiming it made macOS rename the computer).
-pub fn start(port: u16, name: String, service_id: &str) -> anyhow::Result<Fleet> {
+pub fn start(port: u16, name: String, service_id: &str) -> anyhow::Result<Running> {
     let fleet = Fleet { peers: Arc::default(), self_name: name.clone() };
 
     let daemon = ServiceDaemon::new()?;
     let host = format!("hashheater-{service_id}.local.");
-    let props = [("version", env!("CARGO_PKG_VERSION"))];
+    let props = [("version", hashheater_core::VERSION)];
     let info = ServiceInfo::new(SERVICE, &name, &host, "", port, &props[..])?.enable_addr_auto();
+    let fullname = info.get_fullname().to_string();
     daemon.register(info)?;
+    let stop = Arc::new(AtomicBool::new(false));
 
     let events = daemon.browse(SERVICE)?;
     let peers = fleet.peers.clone();
     let me = name.clone();
+    // Ends when the daemon shuts down (the channel closes).
     std::thread::Builder::new().name("hashheater-fleet-mdns".into()).spawn(move || {
-        let _daemon = daemon; // keep it alive
         while let Ok(ev) = events.recv() {
             if let ServiceEvent::ServiceResolved(info) = ev {
                 let instance = info.get_fullname().trim_end_matches(SERVICE).trim_end_matches('.').to_string();
@@ -141,15 +175,19 @@ pub fn start(port: u16, name: String, service_id: &str) -> anyhow::Result<Fleet>
     })?;
 
     let peers = fleet.peers.clone();
-    std::thread::Builder::new().name("hashheater-fleet-poll".into()).spawn(move || poll_loop(peers))?;
-    Ok(fleet)
+    let stop_poll = stop.clone();
+    std::thread::Builder::new().name("hashheater-fleet-poll".into()).spawn(move || poll_loop(peers, stop_poll))?;
+    Ok(Running { fleet, daemon, fullname, stop })
 }
 
-fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>) {
+fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
     let agent: ureq::Agent =
         ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(1500))).build().into();
     loop {
         std::thread::sleep(POLL_EVERY);
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
         let targets: Vec<(String, Vec<IpAddr>, u16)> = match peers.read() {
             Ok(map) => map.iter().map(|(n, p)| (n.clone(), p.addrs.clone(), p.port)).collect(),
             Err(_) => continue,

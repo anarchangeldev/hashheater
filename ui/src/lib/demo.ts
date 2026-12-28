@@ -44,6 +44,7 @@ export function createDemo(getSettings: () => Settings, onSnapshot: (s: Snapshot
     onSnapshot({
       ts: Date.now() / 1000,
       demo: true,
+      version: 'demo',
       devices: [
         {
           id: 'sim:gpu', kind: 'gpu', name: 'Demo GPU',

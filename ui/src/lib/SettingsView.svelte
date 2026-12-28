@@ -3,7 +3,7 @@
   import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS } from './settings.svelte'
 
-  let { live }: { live: boolean } = $props()
+  let { live, version }: { live: boolean; version: string | null } = $props()
 
   const volume = $derived(settings.room.width_m * settings.room.length_m * settings.room.height_m)
   type State = 'idle' | 'saving' | 'saved' | 'local' | 'needs-token' | 'error'
@@ -146,6 +146,17 @@
     </section>
   {/if}
 
+  <section class="card">
+    <h3>🌐 Fleet</h3>
+    <p class="muted small">See all HashHeaters in your home together. Turn it on or off in the <a href="#fleet">Fleet</a> tab.</p>
+  </section>
+
+  <section class="card">
+    <h3>ℹ️ About</h3>
+    <p class="muted">HashHeater <b class="num">{version ?? 'demo'}</b></p>
+    <p class="muted small">Open source (MIT) · <a href="https://github.com/anarchangeldev/hashheater" target="_blank" rel="noreferrer">github.com/anarchangeldev/hashheater</a></p>
+  </section>
+
   <footer>
     <span class={['status', saveState]}>
       {#if saveState === 'saving'}Saving…
@@ -180,6 +191,7 @@
   p { margin: 10px 0 0; }
   p.spaced { margin: 10px 0 16px; }
   .small { font-size: 0.8rem; }
+  a { color: var(--ember-2); }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
   footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 32px; }
   button { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }

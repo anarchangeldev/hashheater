@@ -16,8 +16,12 @@ pub struct Options {
     pub allow_hosts: Vec<String>,
     pub ui: UiSource,
     pub history: bool,
-    /// `Some(port)` with `--lan`: join the fleet (mDNS) and accept LAN hosts.
-    pub lan_port: Option<u16>,
+    /// Port the local server listens on (LAN listeners use the same one).
+    pub port: u16,
+    /// `--lan`: turn the fleet on now, whatever the saved setting says.
+    pub lan: bool,
+    /// Runtime that serves the LAN listeners when the fleet is turned on.
+    pub handle: tokio::runtime::Handle,
 }
 
 pub struct Built {
@@ -25,6 +29,7 @@ pub struct Built {
     pub db_path: Option<PathBuf>,
     pub token_path: PathBuf,
     pub token: String,
+    pub fleet: Arc<crate::lan::FleetControl>,
 }
 
 /// Load config, open history, start the engine thread and build the router.
@@ -34,6 +39,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         Some(p) => Config::load(p)?,
         None => Config::default(),
     };
+    let fleet_saved_on = cfg.fleet.enabled;
     let shared = Arc::new(RwLock::new(cfg));
 
     // Simulated runs get their own database so fake data never mixes with real history.
@@ -47,31 +53,27 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     let token_path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
     let token = security::load_or_create_token(&token_path)?;
-    let mut guard = security::Guard::new(opts.allow_hosts, token.clone());
-    let fleet = match opts.lan_port {
-        Some(port) => {
-            guard = guard.for_lan(&crate::fleet::host_name());
-            // Simulated instances get their own name so they can run next to a real one.
-            let name = crate::fleet::host_name() + if opts.sim { "-sim" } else { "" };
-            match fleet_id().and_then(|id| crate::fleet::start(port, name, &id)) {
-                Ok(f) => Some(f),
-                Err(e) => {
-                    eprintln!("   ⚠ fleet discovery unavailable: {e}");
-                    None
-                }
-            }
-        }
-        None => None,
-    };
-    let guard = Arc::new(guard);
+    let host = crate::fleet::host_name();
+    let guard = Arc::new(security::Guard::new(opts.allow_hosts, token.clone()).with_host_name(&host));
+    // Simulated instances get their own name so they can run next to a real one.
+    let fleet_name = host + if opts.sim { "-sim" } else { "" };
+    let fleet = Arc::new(crate::lan::FleetControl::new(opts.port, fleet_name, fleet_id()?, guard.clone(), opts.handle));
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
     let observation = engine.observation();
     engine.spawn();
 
-    let state = AppState { latest, config: shared, config_path, store: reader, guard, observation, fleet };
-    Ok(Built { router: crate::router(state, opts.ui), db_path, token_path, token })
+    let state =
+        AppState { latest, config: shared, config_path, store: reader, guard, observation, fleet: fleet.clone() };
+    let router = crate::router(state, opts.ui);
+    fleet.set_router(router.clone());
+    if opts.lan || fleet_saved_on {
+        if let Err(e) = fleet.set_enabled(true) {
+            eprintln!("   ⚠ fleet could not start: {e}");
+        }
+    }
+    Ok(Built { router, db_path, token_path, token, fleet })
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).
