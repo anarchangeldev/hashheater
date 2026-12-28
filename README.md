@@ -96,11 +96,14 @@ Turn it on in the **Fleet** tab (or run `hashheater serve --lan`). It's off by d
 > - **Per-network consent:** turning it on approves the network(s) you're on
 >   right now. On any other network (office, café…) the fleet pauses and the
 >   dashboard asks again.
-> - **No VPNs:** only private home-network addresses on ordinary adapters are
->   used. VPN, tunnel and virtual-machine adapters are skipped by name, and
->   mDNS runs only on the addresses HashHeater listens on. Known limit: a VPN
->   adapter with a generic name (some Windows clients) can't be recognised
->   by name — per-network consent still applies to it.
+> - **You pick the adapters:** the consent dialog lists the Wi-Fi/Ethernet
+>   adapters and networks it would use; untick any of them.
+> - **No VPNs:** only private addresses on **physical** adapters, as the OS
+>   reports them (macOS hardware ports, Linux `/sys/class/net/*/device`,
+>   Windows `Get-NetAdapter -Physical`). VPNs — including ones that look like
+>   Ethernet, such as macOS `feth` — tunnels and virtual adapters are never
+>   used, and mDNS runs only on the addresses HashHeater listens on. If the
+>   physical adapters can't be determined, nothing is shared.
 
 ## Build from source
 

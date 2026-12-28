@@ -262,9 +262,9 @@ async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
 #[derive(Deserialize)]
 struct FleetSwitch {
     enabled: bool,
-    /// Also approve the network(s) this machine is on now. Defaults to true
-    /// when turning on (the user just confirmed), false otherwise.
-    approve_here: Option<bool>,
+    /// Networks the user left ticked in the consent dialog. Missing when
+    /// turning on = every home network here (the dialog showed them all).
+    approve: Option<Vec<String>>,
 }
 
 async fn set_fleet(
@@ -280,7 +280,11 @@ async fn set_fleet(
         return e.into_response();
     }
     let control = st.fleet.clone();
-    let approve = sw.approve_here.unwrap_or(sw.enabled);
+    let approve = match sw.approve {
+        Some(list) => lan::Approve::Only(list),
+        None if sw.enabled => lan::Approve::AllHere,
+        None => lan::Approve::Nothing,
+    };
     let result = tokio::task::spawn_blocking(move || control.set_enabled(sw.enabled, approve)).await;
     match result {
         Ok(status) => {

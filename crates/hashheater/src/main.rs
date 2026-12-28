@@ -226,7 +226,7 @@ fn serve(
             .await?;
         anyhow::Ok(())
     })?;
-    built.fleet.set_enabled(false, false); // withdraw the mDNS record on exit (not saved)
+    built.fleet.set_enabled(false, hashheater_server::lan::Approve::Nothing); // withdraw the mDNS record on exit (not saved)
     Ok(())
 }
 

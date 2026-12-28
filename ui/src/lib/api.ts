@@ -70,8 +70,9 @@ export interface FleetStatus {
   name: string
   error: string | null
 }
-export const setFleet = async (enabled: boolean): Promise<FleetStatus> =>
-  (await call('PUT', '/api/fleet', { enabled })).json()
+/** `approve`: networks the user left ticked (omit = all found here). */
+export const setFleet = async (enabled: boolean, approve?: string[]): Promise<FleetStatus> =>
+  (await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })).json()
 export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }

@@ -94,7 +94,7 @@ fn main() {
             if let RunEvent::Exit = event {
                 // Withdraw from the fleet cleanly (mDNS goodbye) before quitting.
                 if let Some(f) = &fleet {
-                    f.set_enabled(false, false);
+                    f.set_enabled(false, hashheater_server::lan::Approve::Nothing);
                 }
             }
         });

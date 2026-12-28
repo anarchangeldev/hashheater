@@ -22,6 +22,8 @@
     active?: boolean
     pending_networks?: string[]
     approved_networks?: string[]
+    /** Home-network adapters found now (physical only; VPNs never appear). */
+    candidates?: { interface: string; ip: string; network: string; approved: boolean }[]
     listening?: string[]
     name?: string
     error?: string | null
@@ -37,6 +39,16 @@
   let busy = $state(false)
   let confirming = $state(false)
   let message = $state('')
+  /** Networks ticked in the consent dialog. */
+  let ticked = $state<string[]>([])
+
+  function openConsent() {
+    ticked = (view?.candidates ?? []).map((c) => c.network)
+    confirming = true
+  }
+  const tick = (net: string, on: boolean) => {
+    ticked = on ? [...new Set([...ticked, net])] : ticked.filter((n) => n !== net)
+  }
 
   async function load() {
     try {
@@ -55,15 +67,19 @@
   const timer = setInterval(() => live && !busy && load(), 2000)
   onDestroy(() => clearInterval(timer))
 
-  async function toggle(on: boolean) {
+  async function toggle(on: boolean, approve?: string[]) {
     message = ''
     if (!getToken()) {
       message = 'Add the API token in Settings first.'
       return
     }
+    if (on && approve && approve.length === 0) {
+      message = 'Tick at least one network, or cancel.'
+      return
+    }
     busy = true
     try {
-      await setFleet(on)
+      await setFleet(on, approve)
       confirming = false
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
@@ -91,6 +107,23 @@
   const fmtKw = (w: number) => (w >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`)
 </script>
 
+{#snippet networkList()}
+  {#if view?.candidates?.length}
+    <ul class="nets">
+      {#each view.candidates as c (c.ip)}
+        <li>
+          <label>
+            <input type="checkbox" checked={ticked.includes(c.network)} onchange={(e) => tick(c.network, e.currentTarget.checked)} />
+            <b>{c.interface}</b> <span class="muted">{c.ip} · network {c.network}</span>
+          </label>
+        </li>
+      {/each}
+    </ul>
+  {:else}
+    <p class="err small">No home network found. HashHeater only uses Wi-Fi or Ethernet adapters — never VPNs or virtual adapters.</p>
+  {/if}
+{/snippet}
+
 <div class="fleet">
   {#if !live}
     <section class="card empty">
@@ -109,14 +142,15 @@
       {#if view.can_change ?? true}
         {#if confirming}
           <div class="warnbox">
-            <b>Before you turn it on:</b> everyone on <b>this network</b> will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything. On other networks (office, café…) HashHeater pauses and asks again, and VPN connections are never used.
+            <b>Before you turn it on:</b> everyone on the networks you tick below will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything. On other networks (office, café…) HashHeater pauses and asks again. VPN connections are never used.
+            {@render networkList()}
             <div class="actions">
-              <button class="primary" disabled={busy} onclick={() => toggle(true)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
+              <button class="primary" disabled={busy || !view.candidates?.length} onclick={() => toggle(true, ticked)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
               <button class="ghost" disabled={busy} onclick={() => (confirming = false)}>Cancel</button>
             </div>
           </div>
         {:else}
-          <button class="primary" onclick={() => (confirming = true)}>Turn on Fleet</button>
+          <button class="primary" onclick={openConsent}>Turn on Fleet</button>
         {/if}
         <p class="muted small">Turn it on on each computer. Your system may ask once whether HashHeater may use the network — allow it for private networks. On a terminal: <code>hashheater serve --lan</code>.</p>
       {:else}
@@ -131,8 +165,11 @@
       {#if view.pending_networks?.length}
         <p class="muted">You're on a network you haven't approved yet ({view.pending_networks.join(', ')}). HashHeater isn't visible here until you say so.</p>
         {#if view.can_change ?? true}
+          {#if confirming}
+            {@render networkList()}
+          {/if}
           <div class="actions">
-            <button class="primary" disabled={busy} onclick={() => toggle(true)}>{busy ? 'Sharing…' : 'Share on this network too'}</button>
+            <button class="primary" disabled={busy} onclick={() => (confirming ? toggle(true, ticked) : openConsent())}>{busy ? 'Sharing…' : confirming ? 'Share on the ticked networks' : 'Share on this network too…'}</button>
             <button class="ghost" disabled={busy} onclick={() => toggle(false)}>Turn Fleet off</button>
           </div>
           <p class="muted small">Everyone on this network would see this computer's heat, devices, room size and temperature.</p>
@@ -211,6 +248,9 @@
   button.primary { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; margin-top: 14px; }
   .warnbox { margin-top: 14px; padding: 12px 14px; border: 1px solid #5a4a1f; border-radius: 12px; background: rgba(255, 204, 77, 0.06); font-size: 0.9rem; line-height: 1.5; }
   .actions { display: flex; gap: 10px; }
+  .nets { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+  .nets label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .nets input { accent-color: var(--ember); }
   .actions .primary { margin-top: 12px; }
   .actions .ghost { margin-top: 12px; }
   .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 24px; flex-wrap: wrap; }

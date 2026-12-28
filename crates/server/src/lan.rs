@@ -5,9 +5,13 @@
 //! advertises itself over mDNS on exactly those interfaces.
 //!
 //! Privacy rules:
-//! - Only private (RFC 1918) IPv4 addresses on ordinary interfaces. VPN,
-//!   tunnel, point-to-point and virtual-machine adapters are never used, so a
-//!   work laptop on a company VPN doesn't share its room data there.
+//! - Only private (RFC 1918) IPv4 addresses on **physical** adapters, as the
+//!   OS reports them (macOS hardware ports, Linux `/sys/class/net/*/device`,
+//!   Windows `Get-NetAdapter -Physical`). VPNs (even ones that look like
+//!   Ethernet, e.g. macOS `feth`), tunnels and VM adapters are never used.
+//!   If the physical adapters can't be determined, nothing is shared.
+//! - The user sees the adapters and networks before agreeing and can untick
+//!   any of them.
 //! - Consent is per network: the user approves the network(s) they are on
 //!   when turning the fleet on. On any other network the fleet stays paused
 //!   and the dashboard asks again.
@@ -39,7 +43,8 @@ pub struct HomeAddr {
 fn is_virtual_or_tunnel(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     const PREFIXES: &[&str] = &[
-        "utun", "tun", "tap", "ppp", "wg", "ipsec", "gif", "stf", "awdl", "llw", "veth", "virbr", "docker", "br-", "zt",
+        "utun", "tun", "tap", "ppp", "wg", "ipsec", "gif", "stf", "awdl", "llw", "veth", "virbr", "docker", "br-",
+        "zt", "feth", "bridge", "anpi", "ap1",
     ];
     const CONTAINS: &[&str] = &[
         "vpn",
@@ -80,12 +85,96 @@ fn network_of(ip: Ipv4Addr, mask: Ipv4Addr) -> String {
     format!("{net}/{prefix}")
 }
 
-/// This machine's home-network addresses right now.
+/// Names of the physical network adapters, from the OS. `None` if unknown —
+/// then nothing is shared (fail closed). Cached briefly; asking the OS can
+/// mean running a small system tool.
+pub fn physical_interfaces() -> Option<Vec<String>> {
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, Option<Vec<String>>)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().ok()?;
+    if let Some((at, v)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return v.clone();
+        }
+    }
+    let v = detect_physical();
+    *cache = Some((Instant::now(), v.clone()));
+    v
+}
+
+#[cfg(target_os = "macos")]
+fn detect_physical() -> Option<Vec<String>> {
+    let out = std::process::Command::new("/usr/sbin/networksetup").arg("-listallhardwareports").output().ok()?;
+    out.status.success().then(|| parse_hardware_ports(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Devices of Wi-Fi / Ethernet hardware ports from `networksetup
+/// -listallhardwareports` ("Hardware Port: Wi-Fi\nDevice: en0\n…"). Only real
+/// hardware is listed there; VPN interfaces like `feth`/`utun` are not.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_hardware_ports(text: &str) -> Vec<String> {
+    let mut devices = Vec::new();
+    let mut port = String::new();
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix("Hardware Port: ") {
+            port = p.trim().to_ascii_lowercase();
+        } else if let Some(d) = line.strip_prefix("Device: ") {
+            let wanted = (port.contains("wi-fi")
+                || port.contains("airport")
+                || port.contains("ethernet")
+                || port.contains("lan"))
+                && !port.contains("bridge");
+            if wanted {
+                devices.push(d.trim().to_string());
+            }
+        }
+    }
+    devices
+}
+
+#[cfg(target_os = "linux")]
+fn detect_physical() -> Option<Vec<String>> {
+    // Physical NICs have a `device` link to their hardware; tun, wg, veth,
+    // bridges and docker interfaces don't.
+    let dir = std::fs::read_dir("/sys/class/net").ok()?;
+    Some(
+        dir.flatten()
+            .filter(|e| e.path().join("device").exists())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+    )
+}
+
+#[cfg(windows)]
+fn detect_physical() -> Option<Vec<String>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+                  Get-NetAdapter -Physical | Select-Object -ExpandProperty Name";
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn detect_physical() -> Option<Vec<String>> {
+    None
+}
+
+/// This machine's home-network addresses right now: private IPv4 on
+/// physical adapters only.
 pub fn home_addrs() -> Vec<HomeAddr> {
+    let Some(physical) = physical_interfaces() else { return Vec::new() };
     let Ok(ifs) = if_addrs::get_if_addrs() else { return Vec::new() };
     let mut out: Vec<HomeAddr> = ifs
         .into_iter()
-        .filter(|i| !i.is_loopback() && !is_virtual_or_tunnel(&i.name))
+        .filter(|i| !i.is_loopback() && !is_virtual_or_tunnel(&i.name) && physical.contains(&i.name))
         .filter_map(|i| match i.addr {
             if_addrs::IfAddr::V4(v4) if is_private(&v4.ip) => {
                 Some(HomeAddr { ip: v4.ip, network: network_of(v4.ip, v4.netmask), interface: i.name })
@@ -110,8 +199,29 @@ pub struct Status {
     pub pending_networks: Vec<String>,
     /// Networks the user has approved.
     pub approved_networks: Vec<String>,
+    /// Home-network adapters found right now (shown before the user agrees).
+    pub candidates: Vec<Candidate>,
     pub name: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub interface: String,
+    pub ip: String,
+    pub network: String,
+    pub approved: bool,
+}
+
+/// Which networks to approve when turning the fleet on.
+#[derive(Debug, Clone)]
+pub enum Approve {
+    /// Don't change the approved list.
+    Nothing,
+    /// Every home network this machine is on (e.g. `--lan`).
+    AllHere,
+    /// Exactly these (the ones the user left ticked).
+    Only(Vec<String>),
 }
 
 #[derive(Default)]
@@ -176,34 +286,54 @@ impl FleetControl {
                 listening: vec![],
                 pending_networks: vec![],
                 approved_networks: vec![],
+                candidates: vec![],
                 name: self.name.clone(),
                 error: Some("internal error".into()),
             };
         };
         let mut listening: Vec<String> = i.listeners.keys().map(|a| a.to_string()).collect();
         listening.sort();
+        let candidates = home_addrs()
+            .into_iter()
+            .map(|a| Candidate {
+                approved: i.approved.contains(&a.network),
+                interface: a.interface,
+                ip: a.ip.to_string(),
+                network: a.network,
+            })
+            .collect();
         Status {
             enabled: i.wanted,
             active: !i.listeners.is_empty(),
             listening,
             pending_networks: i.pending.clone(),
             approved_networks: i.approved.clone(),
+            candidates,
             name: self.name.clone(),
             error: i.error.clone(),
         }
     }
 
-    /// Turn the fleet on/off. With `approve_here`, the home networks this
-    /// machine is on right now are added to the approved list (the user just
-    /// agreed to share on them). Returns the new status; the caller saves
+    /// Turn the fleet on/off and optionally approve networks (only ones that
+    /// are actually available here). Returns the new status; the caller saves
     /// `enabled` and `approved_networks`.
-    pub fn set_enabled(&self, on: bool, approve_here: bool) -> Status {
+    pub fn set_enabled(&self, on: bool, approve: Approve) -> Status {
+        let here: Vec<String> = home_addrs().into_iter().map(|a| a.network).collect();
         if let Ok(mut i) = self.inner.lock() {
             i.wanted = on;
-            if on && approve_here {
-                for a in home_addrs() {
-                    if !i.approved.contains(&a.network) {
-                        i.approved.push(a.network);
+            if on {
+                let add: Vec<String> = match &approve {
+                    Approve::Nothing => vec![],
+                    Approve::AllHere => here.clone(),
+                    Approve::Only(list) => list.iter().filter(|n| here.contains(n)).cloned().collect(),
+                };
+                if let Approve::Only(_) = approve {
+                    // Networks here that the user unticked lose their approval.
+                    i.approved.retain(|n| !here.contains(n));
+                }
+                for n in add {
+                    if !i.approved.contains(&n) {
+                        i.approved.push(n);
                     }
                 }
             }
@@ -295,6 +425,8 @@ mod tests {
     fn vpn_and_virtual_adapters_are_never_used() {
         for n in [
             "utun3",
+            "feth20",
+            "bridge0",
             "tun0",
             "tap0",
             "ppp0",
@@ -326,6 +458,16 @@ mod tests {
             println!("{:<50} {:<18} excluded={}", i.name, i.ip().to_string(), is_virtual_or_tunnel(&i.name));
         }
         println!("home: {:?}", home_addrs());
+    }
+
+    #[test]
+    fn macos_hardware_ports() {
+        let text = "\nHardware Port: Ethernet Adapter (en4)\nDevice: en4\nEthernet Address: 00:00:00:00:00:01\n\n\
+Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: 00:00:00:00:00:02\n\n\
+Hardware Port: Thunderbolt Bridge\nDevice: bridge0\nEthernet Address: N/A\n\n\
+Hardware Port: Thunderbolt 1\nDevice: en1\nEthernet Address: 00:00:00:00:00:03\n\n\
+Hardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:00:00:00:00:04\n\nVLAN Configurations\n===================\n";
+        assert_eq!(parse_hardware_ports(text), vec!["en4", "en0", "en7"]);
     }
 
     #[test]

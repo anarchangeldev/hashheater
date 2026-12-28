@@ -71,7 +71,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     fleet.restore(saved_fleet.enabled, saved_fleet.networks);
     if opts.lan {
         // `--lan` is explicit consent for the networks we're on now (this run only).
-        fleet.set_enabled(true, true);
+        fleet.set_enabled(true, crate::lan::Approve::AllHere);
     }
     Ok(Built { router, db_path, token_path, token, fleet })
 }
