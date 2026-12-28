@@ -77,6 +77,7 @@ export function fromCore(c: CoreConfig): Settings {
     target_c: c.room.target_c,
     price_per_kwh: c.electricity.price_per_kwh,
     currency: c.electricity.currency,
+    pc: { ...c.heat },
   }
 }
 
@@ -90,6 +91,7 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
       base_c: s.base_c,
       target_c: s.target_c,
     },
+    heat: s.pc ? { ...s.pc } : base.heat,
     electricity: { price_per_kwh: s.price_per_kwh, currency: s.currency.toUpperCase() },
   }
 }

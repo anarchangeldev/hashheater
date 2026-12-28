@@ -102,6 +102,8 @@ pub struct HeatSummary {
     pub heat_w: Reading,
     /// Exhaust air temperature above room temperature, K.
     pub exhaust_delta_k: Option<f64>,
+    /// Airflow the exhaust estimate assumes, CFM.
+    pub airflow_cfm: f64,
 }
 
 fn worst(a: Quality, b: Quality) -> Quality {
@@ -131,6 +133,7 @@ pub fn summarize(samples: &[DeviceSample], a: &HeatAssumptions) -> HeatSummary {
         psu_loss_w: Reading::estimated(wall - dc),
         heat_w: Reading { value: wall, quality: heat_q },
         exhaust_delta_k: physics::exhaust_delta_t(wall, a.case_airflow_cfm * CFM_TO_M3S),
+        airflow_cfm: a.case_airflow_cfm,
     }
 }
 

@@ -154,10 +154,20 @@ async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot) {
 }
 
 async fn get_config(State(st): State<AppState>) -> Response {
-    match st.config.read() {
-        Ok(c) => Json(c.clone()).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    let Ok(c) = st.config.read().map(|c| c.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    Json(full_config_json(&c)).into_response()
+}
+
+/// The config file leaves out heat values that equal the detected defaults;
+/// the API always returns every value, so UIs can show them.
+fn full_config_json(c: &Config) -> serde_json::Value {
+    let mut v = serde_json::to_value(c).unwrap_or_default();
+    v["heat"] = serde_json::json!({
+        "rest_of_system_w": c.heat.rest_of_system_w,
+        "psu_efficiency": c.heat.psu_efficiency,
+        "case_airflow_cfm": c.heat.case_airflow_cfm,
+    });
+    v
 }
 
 async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(new): Json<Config>) -> Response {
@@ -176,7 +186,7 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(new): J
         Ok(mut c) => *c = new.clone(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-    Json(new).into_response()
+    Json(full_config_json(&new)).into_response()
 }
 
 #[derive(Deserialize)]

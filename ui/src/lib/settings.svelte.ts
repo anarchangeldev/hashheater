@@ -14,6 +14,8 @@ export interface Settings {
   /** Price per kWh in `currency`. */
   price_per_kwh: number
   currency: string
+  /** This PC's assumptions; `null` until loaded from the core (it knows the hardware). */
+  pc: { psu_efficiency: number; rest_of_system_w: number; case_airflow_cfm: number } | null
 }
 
 export const DEFAULTS: Settings = {
@@ -24,6 +26,7 @@ export const DEFAULTS: Settings = {
   target_c: 23,
   price_per_kwh: 5.5,
   currency: 'CZK',
+  pc: null,
 }
 
 const KEY = 'hashheater.settings.v1'

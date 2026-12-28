@@ -179,7 +179,7 @@ fn serve(
         }
         println!("   API token: {}", token_path.display());
         if lan {
-            println!("   ⚠ listening on the LAN — add your host names with --allow-host");
+            println!("   🌐 on the LAN: other HashHeaters started with --lan find this one (read-only; changes need the API token)");
         }
         axum::serve(listener, router)
             .with_graceful_shutdown(async {

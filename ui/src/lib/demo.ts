@@ -69,6 +69,7 @@ export function createDemo(getSettings: () => Settings, onSnapshot: (s: Snapshot
         psu_loss_w: { value: heat - dc, quality: 'estimated' },
         heat_w: { value: heat, quality: 'estimated' },
         exhaust_delta_k: heat / (AIR_RHO * AIR_CP * 100 * CFM),
+        airflow_cfm: 100,
       },
       room: { ...cfg.room, current_c: roomC, target_c: target },
       forecast: { equilibrium_c: eq, time_constant_h: tau / 3600, time_to_target_s: ttt },

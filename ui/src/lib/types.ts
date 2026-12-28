@@ -36,6 +36,8 @@ export interface HeatSummary {
   psu_loss_w: Reading
   heat_w: Reading
   exhaust_delta_k: number | null
+  /** Missing from older cores. */
+  airflow_cfm?: number
 }
 
 export interface RoomForecast {

@@ -67,7 +67,7 @@
         <h3>💨 Exhaust air</h3>
         {#if exhaustC != null}
           <div class="value num">{exhaustC.toFixed(1)} °C</div>
-          <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room · ~100 CFM</div>
+          <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room{#if snap.heat.airflow_cfm} · ~{Math.round(snap.heat.airflow_cfm)} CFM{/if}</div>
         {:else}
           <div class="muted">airflow unknown</div>
         {/if}
@@ -163,8 +163,9 @@
   .room { position: relative; }
   .link { position: absolute; top: 14px; right: 16px; font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
   .link:hover { color: var(--text); }
-  .correct { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-  .correct input { width: 80px; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+  .correct { display: flex; align-items: center; gap: 6px; margin-top: 10px; flex-wrap: nowrap; }
+  .correct button { white-space: nowrap; }
+  .correct input { width: 64px; min-width: 0; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
   .correct button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
   .correct button.ghost { background: none; color: var(--muted); }
   .note { color: var(--ok); margin-top: 6px; }

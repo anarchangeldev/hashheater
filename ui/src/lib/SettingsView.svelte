@@ -84,7 +84,7 @@
       <label>Length <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
       <label>Height <span><input type="number" min="1.5" max="10" step="0.1" bind:value={settings.room.height_m} /> m</span></label>
     </div>
-    <p class="muted">{volume.toFixed(1)} m³ of air · {(settings.room.width_m * settings.room.length_m).toFixed(1)} m² floor</p>
+    <p class="muted spaced">{volume.toFixed(1)} m³ of air · {(settings.room.width_m * settings.room.length_m).toFixed(1)} m² floor</p>
 
     <div class="row">
       <label>Insulation
@@ -122,6 +122,18 @@
     </div>
     <p class="muted small">Spot prices (ENTSO-E, OTE, aWATTar, Nord Pool…) and time-of-use tariffs are coming.</p>
   </section>
+
+  {#if settings.pc}
+    <section class="card">
+      <h3>🖥️ This PC</h3>
+      <div class="row">
+        <label>PSU efficiency <span><input type="number" min="50" max="100" step="1" value={Math.round(settings.pc.psu_efficiency * 100)} oninput={(e) => settings.pc && (settings.pc.psu_efficiency = Number(e.currentTarget.value) / 100)} /> %</span></label>
+        <label>Rest of system <span><input type="number" min="0" max="1000" step="5" bind:value={settings.pc.rest_of_system_w} /> W</span></label>
+        <label>Case airflow <span><input type="number" min="1" max="2000" step="5" bind:value={settings.pc.case_airflow_cfm} /> CFM</span></label>
+      </div>
+      <p class="muted small">Detected for this machine. Power supply losses are heat too; "rest" is what no sensor measures (board, RAM, drives, fans). Airflow sets the exhaust air estimate.</p>
+    </section>
+  {/if}
 
   {#if live && !tokenFromApp()}
     <section class="card">
@@ -166,6 +178,7 @@
   input.token { width: 340px; }
   input:focus, select:focus { outline: 2px solid var(--ember); outline-offset: 1px; }
   p { margin: 10px 0 0; }
+  p.spaced { margin: 10px 0 16px; }
   .small { font-size: 0.8rem; }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
   footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 32px; }
