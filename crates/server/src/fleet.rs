@@ -1,0 +1,164 @@
+//! Fleet: find other HashHeaters on the local network (mDNS) and show
+//! them together. Only active with `--lan`.
+//!
+//! Each member advertises `_hashheater._tcp.local.` and browses for the
+//! others. A poller reads every member's public `/api/snapshot` (read-only,
+//! no token) every few seconds.
+
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const SERVICE: &str = "_hashheater._tcp.local.";
+const POLL_EVERY: Duration = Duration::from_secs(2);
+/// Members not seen for this long are dropped.
+const FORGET_AFTER: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Member {
+    /// mDNS instance name — the machine's host name.
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub version: Option<String>,
+    pub online: bool,
+    /// Unix seconds of the last good snapshot.
+    pub last_seen: Option<f64>,
+    pub error: Option<String>,
+    /// The member's last snapshot, as JSON (members may run other versions).
+    pub snapshot: Option<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct Peer {
+    addrs: Vec<IpAddr>,
+    port: u16,
+    version: Option<String>,
+    last_good: Option<Instant>,
+    last_seen_unix: Option<f64>,
+    error: Option<String>,
+    snapshot: Option<serde_json::Value>,
+    discovered: Option<Instant>,
+}
+
+/// Shared view of the other members (this machine is added by the API).
+#[derive(Clone, Default)]
+pub struct Fleet {
+    peers: Arc<RwLock<HashMap<String, Peer>>>,
+    pub self_name: String,
+}
+
+impl Fleet {
+    pub fn members(&self) -> Vec<Member> {
+        let Ok(peers) = self.peers.read() else { return Vec::new() };
+        let mut out: Vec<Member> = peers
+            .iter()
+            .map(|(name, p)| Member {
+                name: name.clone(),
+                address: p.addrs.first().map(|a| a.to_string()).unwrap_or_default(),
+                port: p.port,
+                version: p.version.clone(),
+                online: p.last_good.is_some_and(|t| t.elapsed() < POLL_EVERY * 4),
+                last_seen: p.last_seen_unix,
+                error: p.error.clone(),
+                snapshot: p.snapshot.clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+}
+
+pub fn host_name() -> String {
+    gethostname::gethostname().to_string_lossy().trim().to_string()
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// Advertise this machine and start discovering and polling the others.
+/// Returns the shared view; the daemon lives as long as the process.
+pub fn start(port: u16, name: String) -> anyhow::Result<Fleet> {
+    let fleet = Fleet { peers: Arc::default(), self_name: name.clone() };
+
+    let daemon = ServiceDaemon::new()?;
+    let host = format!("{}.local.", host_name().replace(' ', "-"));
+    let props = [("version", env!("CARGO_PKG_VERSION"))];
+    let info = ServiceInfo::new(SERVICE, &name, &host, "", port, &props[..])?.enable_addr_auto();
+    daemon.register(info)?;
+
+    let events = daemon.browse(SERVICE)?;
+    let peers = fleet.peers.clone();
+    let me = name.clone();
+    std::thread::Builder::new().name("hashheater-fleet-mdns".into()).spawn(move || {
+        let _daemon = daemon; // keep it alive
+        while let Ok(ev) = events.recv() {
+            if let ServiceEvent::ServiceResolved(info) = ev {
+                let instance = info.get_fullname().trim_end_matches(SERVICE).trim_end_matches('.').to_string();
+                if instance == me {
+                    continue;
+                }
+                let mut addrs: Vec<IpAddr> = info.get_addresses().iter().copied().collect();
+                // Prefer IPv4 (simpler Host headers, fewer link-local surprises).
+                addrs.sort_by_key(|a| !a.is_ipv4());
+                if let Ok(mut map) = peers.write() {
+                    let p = map.entry(instance).or_default();
+                    p.addrs = addrs;
+                    p.port = info.get_port();
+                    p.version = info.get_property_val_str("version").map(str::to_owned);
+                    p.discovered = Some(Instant::now());
+                }
+            }
+        }
+    })?;
+
+    let peers = fleet.peers.clone();
+    std::thread::Builder::new().name("hashheater-fleet-poll".into()).spawn(move || poll_loop(peers))?;
+    Ok(fleet)
+}
+
+fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>) {
+    let agent: ureq::Agent =
+        ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(1500))).build().into();
+    loop {
+        std::thread::sleep(POLL_EVERY);
+        let targets: Vec<(String, Vec<IpAddr>, u16)> = match peers.read() {
+            Ok(map) => map.iter().map(|(n, p)| (n.clone(), p.addrs.clone(), p.port)).collect(),
+            Err(_) => continue,
+        };
+        for (name, addrs, port) in targets {
+            let result = addrs.iter().find_map(|ip| fetch(&agent, *ip, port).ok());
+            let Ok(mut map) = peers.write() else { continue };
+            let Some(p) = map.get_mut(&name) else { continue };
+            match result {
+                Some(snap) => {
+                    p.snapshot = Some(snap);
+                    p.last_good = Some(Instant::now());
+                    p.last_seen_unix = Some(unix_now());
+                    p.error = None;
+                }
+                None => p.error = Some("not answering".into()),
+            }
+        }
+        // Forget machines that are long gone.
+        if let Ok(mut map) = peers.write() {
+            map.retain(|_, p| {
+                let seen = p.last_good.or(p.discovered);
+                seen.is_some_and(|t| t.elapsed() < FORGET_AFTER)
+            });
+        }
+    }
+}
+
+fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_json::Value> {
+    let host = match ip {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    };
+    let body = agent.get(format!("http://{host}/api/snapshot")).call()?.body_mut().read_to_string()?;
+    Ok(serde_json::from_str(&body)?)
+}

@@ -23,7 +23,13 @@ fn start_backend() -> anyhow::Result<Backend> {
         return Ok(Backend { url: format!("http://localhost:{PORT}/"), token: app::token()? });
     }
     let sim = std::env::args().any(|a| a == "--sim");
-    let built = app::build(app::Options { sim, allow_hosts: vec![], ui: UiSource::detect(None, &[]), history: true })?;
+    let built = app::build(app::Options {
+        sim,
+        allow_hosts: vec![],
+        ui: UiSource::detect(None, &[]),
+        history: true,
+        lan_port: None,
+    })?;
 
     // Bind now so we know the port before the window opens. If 7878 is taken
     // by something else, fall back to any free port.

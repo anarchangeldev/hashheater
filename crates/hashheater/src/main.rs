@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "hashheater", version, about = "Your PC is a space heater. Make it a useful one.")]
+#[command(name = "hashheater", version = env!("HASHHEATER_VERSION"), about = "Your PC is a space heater. Make it a useful one.")]
 struct Cli {
     /// Use simulated hardware instead of real sensors
     #[arg(long, global = true)]
@@ -158,13 +158,20 @@ fn serve(
 
     let ui = UiSource::detect(ui_dir, &ui_candidates());
     let ui_desc = ui.describe();
-    let built = app::build(app::Options { sim, allow_hosts, ui, history: !no_history })?;
+    let built = app::build(app::Options { sim, allow_hosts, ui, history: !no_history, lan_port: lan.then_some(port) })?;
     let (router, db_path, token_path) = (built.router, built.db_path, built.token_path);
 
     let ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
-        let listener = tokio::net::TcpListener::bind((ip, port)).await?;
+        let listener = match tokio::net::TcpListener::bind((ip, port)).await {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => anyhow::bail!(
+                "port {port} is already in use. HashHeater may already be running \
+                 (open http://localhost:{port}), or pick another port with --port"
+            ),
+            Err(e) => return Err(e.into()),
+        };
         println!("🔥 HashHeater{} running at http://localhost:{port}", if sim { " (simulated)" } else { "" });
         println!("   dashboard: {ui_desc}");
         if let Some(p) = &db_path {

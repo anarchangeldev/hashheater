@@ -18,6 +18,7 @@ pub mod app;
 #[cfg(feature = "embed-ui")]
 mod embedded;
 pub mod engine;
+pub mod fleet;
 pub mod security;
 
 /// Where the dashboard files come from.
@@ -83,6 +84,8 @@ pub struct AppState {
     pub store: Option<Arc<Mutex<Store>>>,
     pub guard: Arc<Guard>,
     pub observation: RoomObservation,
+    /// Other HashHeaters on the LAN (`--lan` only).
+    pub fleet: Option<fleet::Fleet>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -91,6 +94,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/ws", get(ws))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/room/observe", post(observe_room))
+        .route("/api/fleet", get(fleet_view))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -189,6 +193,40 @@ async fn observe_room(State(st): State<AppState>, headers: HeaderMap, Json(o): J
     }
     st.observation.set(o.temp_c);
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(serde::Serialize)]
+struct FleetView {
+    enabled: bool,
+    members: Vec<fleet::Member>,
+    /// Sum over online members, this machine included.
+    total_heat_w: f64,
+    online: usize,
+}
+
+async fn fleet_view(State(st): State<AppState>) -> Response {
+    let me = st.latest.borrow().clone();
+    let Some(f) = &st.fleet else {
+        return Json(FleetView { enabled: false, members: Vec::new(), total_heat_w: 0.0, online: 0 }).into_response();
+    };
+    let mut members = vec![fleet::Member {
+        name: f.self_name.clone(),
+        address: "this machine".into(),
+        port: 0,
+        version: Some(env!("CARGO_PKG_VERSION").into()),
+        online: me.is_some(),
+        last_seen: me.as_ref().map(|s| s.ts),
+        error: None,
+        snapshot: me.as_ref().and_then(|s| serde_json::to_value(s.as_ref()).ok()),
+    }];
+    members.extend(f.members());
+    let heat = |m: &fleet::Member| {
+        m.snapshot.as_ref().and_then(|s| s.pointer("/heat/heat_w/value")).and_then(|v| v.as_f64()).unwrap_or(0.0)
+    };
+    let online: Vec<&fleet::Member> = members.iter().filter(|m| m.online).collect();
+    let total_heat_w = online.iter().map(|m| heat(m)).sum();
+    let online = online.len();
+    Json(FleetView { enabled: true, members, total_heat_w, online }).into_response()
 }
 
 #[derive(Deserialize)]
@@ -292,6 +330,7 @@ mod tests {
             store: None,
             guard: Arc::new(Guard::new(vec![], "x".repeat(48))),
             observation: RoomObservation::default(),
+            fleet: None,
         }
     }
 

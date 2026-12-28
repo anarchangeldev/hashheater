@@ -16,6 +16,8 @@ pub struct Options {
     pub allow_hosts: Vec<String>,
     pub ui: UiSource,
     pub history: bool,
+    /// `Some(port)` with `--lan`: join the fleet (mDNS) and accept LAN hosts.
+    pub lan_port: Option<u16>,
 }
 
 pub struct Built {
@@ -45,14 +47,30 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     let token_path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
     let token = security::load_or_create_token(&token_path)?;
-    let guard = Arc::new(security::Guard::new(opts.allow_hosts, token.clone()));
+    let mut guard = security::Guard::new(opts.allow_hosts, token.clone());
+    let fleet = match opts.lan_port {
+        Some(port) => {
+            guard = guard.for_lan(&crate::fleet::host_name());
+            // Simulated instances get their own name so they can run next to a real one.
+            let name = crate::fleet::host_name() + if opts.sim { "-sim" } else { "" };
+            match crate::fleet::start(port, name) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    eprintln!("   ⚠ fleet discovery unavailable: {e}");
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let guard = Arc::new(guard);
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
     let observation = engine.observation();
     engine.spawn();
 
-    let state = AppState { latest, config: shared, config_path, store: reader, guard, observation };
+    let state = AppState { latest, config: shared, config_path, store: reader, guard, observation, fleet };
     Ok(Built { router: crate::router(state, opts.ui), db_path, token_path, token })
 }
 

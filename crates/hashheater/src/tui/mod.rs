@@ -55,7 +55,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         sim,
         observation,
         input: None,
-        selected: 0,
+        selected: None,
     };
     let mut terminal = ratatui::init();
     let result = app.run(&mut terminal);
@@ -77,7 +77,7 @@ struct App {
     /// Typing "it's X °C now" when `Some`.
     input: Option<String>,
     /// Selected row on the Settings tab.
-    selected: usize,
+    selected: Option<usize>,
 }
 
 impl App {
@@ -109,20 +109,25 @@ impl App {
                         continue;
                     }
                     let on_settings = self.tab == SETTINGS_TAB;
+                    // On Settings, focus starts on the tab bar (same keys as everywhere);
+                    // ↓ moves into the list, ↑ from the first row moves back out.
+                    let editing = on_settings && self.selected.is_some();
+                    let n = TABS.len();
                     match k.code {
+                        KeyCode::Char('q') | KeyCode::Esc if editing => self.selected = None,
                         KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                        KeyCode::Tab => self.tab = (self.tab + 1) % TABS.len(),
-                        KeyCode::BackTab => self.tab = (self.tab + TABS.len() - 1) % TABS.len(),
-                        KeyCode::Char(c @ '1'..='4') => self.tab = c as usize - '1' as usize,
+                        KeyCode::Tab => self.set_tab((self.tab + 1) % n),
+                        KeyCode::BackTab => self.set_tab((self.tab + n - 1) % n),
+                        KeyCode::Char(c @ '1'..='4') => self.set_tab(c as usize - '1' as usize),
                         KeyCode::Char('t') => self.input = Some(String::new()),
-                        KeyCode::Up if on_settings => self.selected = self.selected.saturating_sub(1),
+                        KeyCode::Up if editing => self.selected = self.selected.and_then(|i| i.checked_sub(1)),
                         KeyCode::Down if on_settings => {
-                            self.selected = (self.selected + 1).min(settings::FIELDS.len() - 1)
+                            self.selected = Some(self.selected.map_or(0, |i| (i + 1).min(settings::FIELDS.len() - 1)))
                         }
-                        KeyCode::Left if on_settings => self.change_setting(-1),
-                        KeyCode::Right if on_settings => self.change_setting(1),
-                        KeyCode::Right => self.tab = (self.tab + 1) % TABS.len(),
-                        KeyCode::Left => self.tab = (self.tab + TABS.len() - 1) % TABS.len(),
+                        KeyCode::Left if editing => self.change_setting(-1),
+                        KeyCode::Right if editing => self.change_setting(1),
+                        KeyCode::Right => self.set_tab((self.tab + 1) % n),
+                        KeyCode::Left => self.set_tab((self.tab + n - 1) % n),
                         KeyCode::Up | KeyCode::Char('+') => self.nudge_target(0.5),
                         KeyCode::Down | KeyCode::Char('-') => self.nudge_target(-0.5),
                         _ => {}
@@ -157,7 +162,8 @@ impl App {
     }
 
     fn change_setting(&mut self, dir: i8) {
-        let field = settings::FIELDS[self.selected];
+        let Some(i) = self.selected else { return };
+        let field = settings::FIELDS[i];
         let Ok(mut cfg) = self.config.write() else { return };
         let mut next = cfg.clone();
         field.adjust(&mut next, dir);
@@ -175,6 +181,11 @@ impl App {
             }
         };
         self.status = Some((msg, Instant::now()));
+    }
+
+    fn set_tab(&mut self, tab: usize) {
+        self.tab = tab;
+        self.selected = None;
     }
 
     fn nudge_target(&mut self, delta: f64) {
@@ -240,15 +251,21 @@ impl App {
         } else {
             match &self.status {
                 Some((msg, at)) if at.elapsed() < Duration::from_secs(3) => Line::from(format!(" {msg}")).fg(OK),
-                _ if self.tab == SETTINGS_TAB => Line::from(vec![
+                _ if self.tab == SETTINGS_TAB && self.selected.is_some() => Line::from(vec![
                     key(" ↑/↓"),
                     txt(" pick  "),
                     key("←/→"),
                     txt(" change  "),
-                    key("Tab"),
+                    key("Esc"),
+                    txt(" back to tabs"),
+                ]),
+                _ if self.tab == SETTINGS_TAB => Line::from(vec![
+                    key(" q"),
+                    txt(" quit  "),
+                    key("←/→"),
                     txt(" tabs  "),
-                    key("q"),
-                    txt(" quit"),
+                    key("↓"),
+                    txt(" edit settings"),
                 ]),
                 _ => Line::from(vec![
                     key(" q"),
@@ -278,7 +295,7 @@ impl App {
                 }
                 rows.push(Row::new([Cell::from(group).fg(EMBER).bold(), Cell::from("")]));
             }
-            let selected = i == self.selected;
+            let selected = Some(i) == self.selected;
             let value = if selected { format!("◀ {} ▶", field.value(&cfg)) } else { field.value(&cfg) };
             let style = if selected { Style::new().fg(EMBER_2).bold() } else { Style::new() };
             rows.push(Row::new([Cell::from(format!("  {}", field.label())), Cell::from(value)]).style(style));
@@ -292,7 +309,19 @@ impl App {
         };
         f.render_widget(Table::new(rows, [Constraint::Length(24), Constraint::Min(10)]).block(block("Settings")), list);
 
-        let field = settings::FIELDS[self.selected];
+        let Some(sel) = self.selected else {
+            let text = vec![
+                Line::from("Settings").bold(),
+                Line::from(""),
+                Line::from("Press ↓ to start editing. ↑/↓ pick a setting, ←/→ change it, Esc goes back to the tabs.")
+                    .fg(MUTED),
+                Line::from(""),
+                Line::from("Every change is checked and saved straight away.").fg(MUTED),
+            ];
+            f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block("About")), help);
+            return;
+        };
+        let field = settings::FIELDS[sel];
         let mut text = vec![Line::from(field.label()).bold(), Line::from(""), Line::from(field.help()).fg(MUTED)];
         if let Some(p) = &self.config_path {
             text.push(Line::from(""));
@@ -522,7 +551,7 @@ mod tests {
             sim: true,
             observation: RoomObservation::default(),
             input: None,
-            selected: 0,
+            selected: None,
         }
     }
 

@@ -8,12 +8,27 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct HeatAssumptions {
+    // Values equal to the detected default are not written to the config
+    // file, so better defaults in later versions still reach the user.
     /// Motherboard, RAM, drives, fans, RGB… (DC side), W.
+    #[serde(skip_serializing_if = "is_default_rest")]
     pub rest_of_system_w: f64,
     /// PSU efficiency at typical load (0–1). Losses are heat too.
+    #[serde(skip_serializing_if = "is_default_psu")]
     pub psu_efficiency: f64,
     /// Total case airflow, CFM.
+    #[serde(skip_serializing_if = "is_default_airflow")]
     pub case_airflow_cfm: f64,
+}
+
+fn is_default_rest(v: &f64) -> bool {
+    (*v - HeatAssumptions::default().rest_of_system_w).abs() < 1e-9
+}
+fn is_default_psu(v: &f64) -> bool {
+    (*v - HeatAssumptions::default().psu_efficiency).abs() < 1e-9
+}
+fn is_default_airflow(v: &f64) -> bool {
+    (*v - HeatAssumptions::default().case_airflow_cfm).abs() < 1e-9
 }
 
 /// What kind of machine this is, for sensible defaults.
@@ -140,6 +155,16 @@ pub fn forecast(model: &RoomModel, current_c: f64, base_c: f64, heat_w: f64, tar
 mod tests {
     use super::*;
     use crate::sensors::DeviceKind;
+
+    #[test]
+    fn defaults_are_not_frozen_into_the_config_file() {
+        let json = serde_json::to_value(HeatAssumptions::default()).unwrap();
+        assert_eq!(json, serde_json::json!({}));
+        let mut custom = HeatAssumptions::default();
+        custom.rest_of_system_w += 5.0;
+        let json = serde_json::to_value(custom).unwrap();
+        assert!(json.get("rest_of_system_w").is_some() && json.get("psu_efficiency").is_none());
+    }
 
     #[test]
     fn my_pc_at_full_load() {
