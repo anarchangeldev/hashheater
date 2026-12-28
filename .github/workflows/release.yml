@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag like v0.1.0 to build installers for every platform and attach
-# them to a draft GitHub release. Can also be started by hand.
+# Push a tag like v0.2.0 to build signed installers for every platform and
+# publish a GitHub release with `latest.json`, which the desktop app's
+# updater reads. Starting it by hand builds artifacts only (no release).
 on:
   push:
     tags: ["v*"]
@@ -17,13 +18,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, exe: .exe }
-          - { name: macOS Apple Silicon, os: macos-latest, target: aarch64-apple-darwin, exe: "" }
-          - { name: macOS Intel, os: macos-latest, target: x86_64-apple-darwin, exe: "" }
-          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, exe: "" }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, exe: .exe, platform: windows-x86_64 }
+          - { name: macOS Apple Silicon, os: macos-latest, target: aarch64-apple-darwin, exe: "", platform: darwin-aarch64 }
+          - { name: macOS Intel, os: macos-latest, target: x86_64-apple-darwin, exe: "", platform: darwin-x86_64 }
+          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, exe: "", platform: linux-x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          sed -i.bak -E "s/^version = \".*\"/version = \"$v\"/" Cargo.toml
+          sed -i.bak -E "0,/\"version\": \".*\"/s//\"version\": \"$v\"/" crates/gui/tauri.conf.json
+          grep -m1 '^version' Cargo.toml; grep -m1 '"version"' crates/gui/tauri.conf.json
 
       - name: Linux webview libraries
         if: runner.os == 'Linux'
@@ -46,8 +56,11 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Desktop app installers
+      - name: Desktop app installers (signed for the updater)
         working-directory: crates/gui
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: node ../../ui/node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }}
 
       - name: Command-line tool
@@ -63,25 +76,59 @@ jobs:
         run: |
           mkdir -p out
           b=target/${{ matrix.target }}/release/bundle
-          find "$b" -maxdepth 2 -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} out/ \;
+          find "$b" -maxdepth 2 -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} out/ \;
+          # macOS updater bundle: same name on both CPUs, so add the target.
+          for f in "$b"/macos/*.app.tar.gz "$b"/macos/*.app.tar.gz.sig; do
+            [ -f "$f" ] || continue
+            base=$(basename "$f"); cp "$f" "out/${base/.app.tar.gz/_${{ matrix.target }}.app.tar.gz}"
+          done
           cp dist-cli/* out/
+          echo "${{ matrix.platform }}" > out/.platform-${{ matrix.target }}
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
           name: hashheater-${{ matrix.target }}
           path: out/*
+          include-hidden-files: true
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
+      - name: latest.json for the updater
+        shell: python
+        run: |
+          import glob, json, os, datetime
+          tag = os.environ["GITHUB_REF_NAME"]
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/"
+          def entry(pattern):
+              files = [f for f in glob.glob(f"out/{pattern}") if not f.endswith(".sig")]
+              if not files:
+                  return None
+              f = files[0]
+              sig = open(f + ".sig").read().strip()
+              return {"signature": sig, "url": base + os.path.basename(f)}
+          platforms = {
+              "windows-x86_64": entry("*-setup.exe"),
+              "darwin-aarch64": entry("*_aarch64-apple-darwin.app.tar.gz"),
+              "darwin-x86_64": entry("*_x86_64-apple-darwin.app.tar.gz"),
+              "linux-x86_64": entry("*.AppImage"),
+          }
+          doc = {
+              "version": tag.lstrip("v"),
+              "notes": f"HashHeater {tag}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {k: v for k, v in platforms.items() if v},
+          }
+          json.dump(doc, open("out/latest.json", "w"), indent=2)
+          print(json.dumps(doc, indent=2)[:2000])
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
           files: out/*
+          generate_release_notes: true

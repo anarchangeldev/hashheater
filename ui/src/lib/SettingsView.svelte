@@ -2,6 +2,32 @@
   import { onMount } from 'svelte'
   import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS } from './settings.svelte'
+  import { checkUpdate, installUpdate, isDesktop } from './desktop'
+
+  let updateMsg = $state('')
+  let updateVersion = $state<string | null>(null)
+  let checking = $state(false)
+  async function check() {
+    checking = true
+    updateMsg = ''
+    try {
+      const u = await checkUpdate()
+      updateVersion = u.available ? u.version : null
+      updateMsg = u.available ? `HashHeater ${u.version} is available.` : `You're up to date (${u.current}).`
+    } catch (e) {
+      updateMsg = `Couldn't check for updates: ${e}`
+    } finally {
+      checking = false
+    }
+  }
+  async function install() {
+    updateMsg = 'Downloading and verifying…'
+    try {
+      await installUpdate()
+    } catch (e) {
+      updateMsg = `Update failed: ${e}`
+    }
+  }
 
   let { live, version }: { live: boolean; version: string | null } = $props()
 
@@ -155,6 +181,14 @@
     <h3>ℹ️ About</h3>
     <p class="muted">HashHeater <b class="num">{version ?? 'demo'}</b></p>
     <p class="muted small">Open source (MIT) · <a href="https://github.com/anarchangeldev/hashheater" target="_blank" rel="noreferrer">github.com/anarchangeldev/hashheater</a></p>
+    {#if isDesktop()}
+      <div class="row upd">
+        <button onclick={check} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
+        {#if updateVersion}<button class="go" onclick={install}>Install {updateVersion} and restart</button>{/if}
+      </div>
+      {#if updateMsg}<p class="muted small">{updateMsg}</p>{/if}
+      <p class="muted small">Updates are signed; the app only installs packages signed with the HashHeater key.</p>
+    {/if}
   </section>
 
   <footer>
@@ -192,6 +226,8 @@
   p.spaced { margin: 10px 0 16px; }
   .small { font-size: 0.8rem; }
   a { color: var(--ember-2); }
+  .upd { margin-top: 12px; }
+  button.go { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
   footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 32px; }
   button { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }

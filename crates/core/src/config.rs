@@ -117,12 +117,26 @@ fn dirs() -> Option<directories::ProjectDirs> {
     directories::ProjectDirs::from("", "", "HashHeater")
 }
 
+/// `HASHHEATER_HOME=<dir>` keeps config, token and history in that folder
+/// instead of the user's real data — for development, tests and demos.
+pub fn home_override() -> Option<PathBuf> {
+    std::env::var_os("HASHHEATER_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+pub fn config_dir() -> Option<PathBuf> {
+    home_override().map(|h| h.join("config")).or_else(|| dirs().map(|d| d.config_dir().to_path_buf()))
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    home_override().map(|h| h.join("data")).or_else(|| dirs().map(|d| d.data_dir().to_path_buf()))
+}
+
 pub fn default_config_path() -> Option<PathBuf> {
-    dirs().map(|d| d.config_dir().join("config.json"))
+    config_dir().map(|d| d.join("config.json"))
 }
 
 pub fn default_token_path() -> Option<PathBuf> {
-    dirs().map(|d| d.config_dir().join("api-token"))
+    config_dir().map(|d| d.join("api-token"))
 }
 
 #[cfg(test)]

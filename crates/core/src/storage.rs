@@ -80,9 +80,10 @@ pub struct Point {
     pub value: f64,
 }
 
-/// Default database location, e.g. `%APPDATA%\HashHeater\data\hashheater.db`.
+/// Default database location, e.g. `%APPDATA%\HashHeater\data\hashheater.db`
+/// (or under `HASHHEATER_HOME`).
 pub fn default_db_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "HashHeater").map(|d| d.data_dir().join("hashheater.db"))
+    crate::config::data_dir().map(|d| d.join("hashheater.db"))
 }
 
 pub struct Store {

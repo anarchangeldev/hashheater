@@ -19,4 +19,7 @@ hashheater-server = { path = "../server", features = ["embed-ui"] }
 anyhow = "1"
 axum = "0.8"
 tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net"] }

@@ -1,85 +1,151 @@
 //! HashHeater desktop app: a native window around the same dashboard the
-//! browser shows. The app runs the engine and local server itself, unless a
-//! HashHeater server is already running, in which case it just connects.
-//! The fleet is turned on and off from the dashboard (Fleet tab).
+//! browser shows.
+//!
+//! - Runs the engine and local server itself, or attaches to an already
+//!   running `hashheater serve`. If that server goes away, the app starts its
+//!   own within a few seconds — it never sits on demo data.
+//! - Updates: checks GitHub Releases on start; the dashboard shows an
+//!   "update available" banner and Settings → About has "Check for updates".
+//!   Packages are verified against the public key in tauri.conf.json before
+//!   they are installed.
 
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use hashheater_server::lan::{Approve, FleetControl};
 use hashheater_server::{app, UiSource};
-use std::sync::Arc;
-use tauri::{RunEvent, WebviewUrl, WebviewWindowBuilder};
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
 
-const PORT: u16 = 7878;
-
-struct Backend {
-    url: String,
-    /// API token, handed to the dashboard so settings can be saved.
-    token: String,
-    /// `None` when we attached to an already running server.
-    fleet: Option<Arc<hashheater_server::lan::FleetControl>>,
-    _runtime: Option<tokio::runtime::Runtime>,
+/// 7878, or `HASHHEATER_PORT` (development: run a second app next to the real one).
+fn port() -> u16 {
+    std::env::var("HASHHEATER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7878)
 }
 
-/// Start the backend (or find a running one).
-fn start_backend() -> anyhow::Result<Backend> {
-    if app::already_running(PORT) {
-        // Same user, same token file as the running server.
-        return Ok(Backend {
-            url: format!("http://localhost:{PORT}/"),
-            token: app::token()?,
-            fleet: None,
-            _runtime: None,
-        });
-    }
-    let sim = std::env::args().any(|a| a == "--sim");
-    let runtime = tokio::runtime::Runtime::new()?;
+/// A backend this app started itself.
+struct Owned {
+    fleet: Arc<FleetControl>,
+    _runtime: tokio::runtime::Runtime,
+}
 
-    // Localhost only. If 7878 is taken by something else, use any free port.
-    let listener = runtime
-        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", PORT)))
-        .or_else(|_| runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))))?;
-    let port = listener.local_addr()?.port();
+#[derive(Default)]
+struct Core {
+    owned: Mutex<Option<Owned>>,
+}
 
-    let built = app::build(app::Options {
-        sim,
-        allow_hosts: vec![],
-        ui: UiSource::detect(None, &[]),
-        history: true,
-        port,
-        lan: false,
-        handle: runtime.handle().clone(),
-    })?;
-    let router = built.router;
-    runtime.spawn(async move {
-        let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
-        if let Err(e) = axum::serve(listener, app).await {
-            eprintln!("server stopped: {e}");
+impl Core {
+    /// Make sure a HashHeater answers on our port: ours, or someone else's.
+    fn ensure(&self) -> anyhow::Result<()> {
+        let mut owned = self.owned.lock().map_err(|_| anyhow::anyhow!("lock"))?;
+        if owned.is_some() || app::already_running(port()) {
+            return Ok(());
         }
-    });
-    Ok(Backend {
-        url: format!("http://localhost:{port}/"),
-        token: built.token,
-        fleet: Some(built.fleet),
-        _runtime: Some(runtime),
+        let sim = std::env::args().any(|a| a == "--sim");
+        let runtime = tokio::runtime::Runtime::new()?;
+        let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port())))?;
+        let built = app::build(app::Options {
+            sim,
+            allow_hosts: vec![],
+            ui: UiSource::detect(None, &[]),
+            history: true,
+            port: port(),
+            lan: false,
+            handle: runtime.handle().clone(),
+        })?;
+        let router = built.router;
+        runtime.spawn(async move {
+            let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+            if let Err(e) = axum::serve(listener, app).await {
+                eprintln!("server stopped: {e}");
+            }
+        });
+        *owned = Some(Owned { fleet: built.fleet, _runtime: runtime });
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        if let Ok(mut o) = self.owned.lock() {
+            if let Some(o) = o.take() {
+                o.fleet.set_enabled(false, Approve::Nothing); // mDNS goodbye
+            }
+        }
+    }
+}
+
+// ---- commands the dashboard can call (only inside this app's window) ----
+
+#[tauri::command]
+fn start_core(core: tauri::State<'_, Arc<Core>>) -> Result<(), String> {
+    core.ensure().map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    available: bool,
+    current: String,
+    version: Option<String>,
+    notes: Option<String>,
+}
+
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    Ok(match update {
+        Some(u) => UpdateInfo { available: true, current, version: Some(u.version.clone()), notes: u.body.clone() },
+        None => UpdateInfo { available: false, current, version: None, notes: None },
     })
 }
 
-fn main() {
-    let backend = match start_backend() {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("HashHeater could not start: {e}");
-            std::process::exit(1);
-        }
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? else {
+        return Err("no update available".into());
     };
-    // The token is hex, so it is safe to put inside a JS string literal.
-    let init = format!("window.__HASHHEATER_TOKEN__ = '{}';", backend.token);
-    let url = backend.url.clone();
-    let fleet = backend.fleet.clone();
+    // download_and_install verifies the signature against the configured
+    // public key and refuses anything that doesn't match.
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    if let Some(core) = app.try_state::<Arc<Core>>() {
+        core.shutdown();
+    }
+    app.restart();
+}
 
+fn main() {
+    let core = Arc::new(Core::default());
+    if let Err(e) = core.ensure() {
+        eprintln!("HashHeater could not start: {e}");
+        std::process::exit(1);
+    }
+    // Same user, same token file whether we own the server or not.
+    let token = app::token().unwrap_or_default();
+    // The token is hex, so it is safe to put inside a JS string literal.
+    let init = format!("window.__HASHHEATER_TOKEN__ = '{token}'; window.__HASHHEATER_DESKTOP__ = true;");
+
+    // Watchdog: if the server we attached to goes away, start our own.
+    {
+        let core = core.clone();
+        std::thread::Builder::new()
+            .name("hashheater-core-watch".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(3));
+                if let Err(e) = core.ensure() {
+                    eprintln!("could not start the HashHeater core: {e}");
+                }
+            })
+            .expect("spawn watchdog");
+    }
+
+    let core_for_exit = core.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(core)
+        .invoke_handler(tauri::generate_handler![start_core, check_update, install_update])
         .setup(move |app| {
+            let url = format!("http://localhost:{}/", port());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("HashHeater")
                 .inner_size(1180.0, 820.0)
@@ -92,11 +158,7 @@ fn main() {
         .expect("error while starting HashHeater")
         .run(move |_, event| {
             if let RunEvent::Exit = event {
-                // Withdraw from the fleet cleanly (mDNS goodbye) before quitting.
-                if let Some(f) = &fleet {
-                    f.set_enabled(false, hashheater_server::lan::Approve::Nothing);
-                }
+                core_for_exit.shutdown();
             }
         });
-    drop(backend);
 }
