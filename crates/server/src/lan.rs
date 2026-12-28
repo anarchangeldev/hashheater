@@ -469,7 +469,7 @@ struct Inner {
 }
 
 /// First wait before restarting a discovery that found nobody.
-const REDISCOVER_FIRST: Duration = Duration::from_secs(45);
+const REDISCOVER_FIRST: Duration = Duration::from_secs(15);
 const REDISCOVER_MAX: Duration = Duration::from_secs(15 * 60);
 
 /// Next wait after a restart: doubled, capped.
@@ -805,7 +805,7 @@ Hardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:00:00:00:0
             waits.push(d.as_secs());
             d = next_backoff(d);
         }
-        assert_eq!(&waits[..5], &[45, 90, 180, 360, 720]);
+        assert_eq!(&waits[..5], &[15, 30, 60, 120, 240]);
         assert!(waits.iter().all(|&w| w <= REDISCOVER_MAX.as_secs()));
         assert_eq!(*waits.last().unwrap(), REDISCOVER_MAX.as_secs());
     }
