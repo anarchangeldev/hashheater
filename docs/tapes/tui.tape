@@ -12,7 +12,7 @@ Set Theme { "name": "HashHeater", "background": "#120d0b", "foreground": "#f4e9e
 Set TypingSpeed 60ms
 
 Hide
-Type "export HOME=$(mktemp -d) && clear"
+Type "export HOME=$(mktemp -d /tmp/hashheater-demo.XXXX) && clear"
 Enter
 Show
 
