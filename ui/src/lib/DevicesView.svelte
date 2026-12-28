@@ -13,6 +13,16 @@
     for (const s of d.sensors ?? []) (g[s.kind] ??= []).push(s)
     return Object.entries(g)
   }
+  // Which groups are open, remembered across snapshots and restarts.
+  const STORE = 'hashheater.devices.open'
+  let open: Record<string, boolean> = $state(JSON.parse(localStorage.getItem(STORE) ?? '{}'))
+  const isOpen = (d: DeviceSample, kind: string) => open[`${d.id}/${kind}`] ?? (kind === 'temperature' && d.kind === 'board')
+  function toggled(d: DeviceSample, kind: string, e: Event) {
+    const now = (e.currentTarget as HTMLDetailsElement).open
+    if (now === isOpen(d, kind)) return
+    open[`${d.id}/${kind}`] = now
+    localStorage.setItem(STORE, JSON.stringify(open))
+  }
   const fmt = (v: number, unit: string) => `${unit === 'RPM' || unit === '%' ? Math.round(v) : v.toFixed(1)} ${unit}`
   const LABEL: Record<string, string> = { temperature: 'Temperatures', fan: 'Fans', control: 'Fan control', power: 'Power', voltage: 'Voltages', load: 'Load', clock: 'Clocks', factor: 'Other', data: 'Data', throughput: 'Throughput' }
 </script>
@@ -35,7 +45,7 @@
           {#if d.fan_pct != null}<div><small>fan</small><b>{Math.round(d.fan_pct)} %</b></div>{/if}
         </div>
         {#each groups(d) as [kind, list] (kind)}
-          <details open={kind === 'temperature' && d.kind === 'board'}>
+          <details open={isOpen(d, kind)} ontoggle={(e) => toggled(d, kind, e)}>
             <summary>{LABEL[kind] ?? kind} <span class="muted small">({list.length})</span></summary>
             <ul>
               {#each list as s (s.id)}
