@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A newer push makes older runs on the same branch pointless (and frees the
+# scarce macOS runners for releases).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 

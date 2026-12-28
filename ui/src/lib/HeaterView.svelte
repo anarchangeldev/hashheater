@@ -139,7 +139,7 @@
     </section>
 
     <section class="devices">
-      {#each snap.devices as d (d.id)}
+      {#each snap.devices.filter((d) => d.kind === 'cpu' || d.kind === 'gpu') as d (d.id)}
         <article class="card device">
           <div class="dev-head">
             <span class="kind">{d.kind.toUpperCase()}</span>

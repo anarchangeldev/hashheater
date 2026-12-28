@@ -7,7 +7,15 @@ export interface Reading {
   quality: Quality
 }
 
-export type DeviceKind = 'cpu' | 'gpu'
+export type DeviceKind = 'cpu' | 'gpu' | 'board' | 'storage'
+
+export interface SensorValue {
+  id: string
+  label: string
+  kind: string
+  value: number
+  unit: string
+}
 
 export interface DeviceSample {
   id: string
@@ -18,6 +26,7 @@ export interface DeviceSample {
   load_pct: number | null
   fan_pct: number | null
   power_limit_w: number | null
+  sensors?: SensorValue[]
 }
 
 export type Availability =

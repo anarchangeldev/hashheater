@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 pub mod amdgpu_linux;
 pub mod cpu;
+#[cfg(windows)]
+pub mod lhm;
 #[cfg(feature = "nvidia")]
 pub mod nvidia;
 pub mod sim;
@@ -43,6 +45,21 @@ impl Reading {
 pub enum DeviceKind {
     Cpu,
     Gpu,
+    /// Motherboard sensors (Super I/O): board temperatures, fans.
+    Board,
+    /// SSDs and hard drives.
+    Storage,
+}
+
+/// Any other sensor value of a device, for detail views.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SensorValue {
+    pub id: String,
+    pub label: String,
+    /// "temperature", "fan", "power", "control", "load"…
+    pub kind: String,
+    pub value: f64,
+    pub unit: String,
 }
 
 /// One snapshot of one device.
@@ -57,6 +74,9 @@ pub struct DeviceSample {
     pub load_pct: Option<f64>,
     pub fan_pct: Option<f64>,
     pub power_limit_w: Option<f64>,
+    /// Further sensors (board temperatures, fan speeds…).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sensors: Vec<SensorValue>,
 }
 
 impl DeviceSample {
@@ -70,6 +90,29 @@ impl DeviceSample {
             load_pct: None,
             fan_pct: None,
             power_limit_w: None,
+            sensors: Vec::new(),
+        }
+    }
+
+    /// Fill gaps in `self` from `other` (same device from another source).
+    /// Measured values win over estimates.
+    pub fn merge(&mut self, other: DeviceSample) {
+        fn pick(a: &mut Option<Reading>, b: Option<Reading>) {
+            match (a.as_ref(), b) {
+                (None, Some(b)) => *a = Some(b),
+                (Some(x), Some(b)) if x.quality == Quality::Estimated && b.quality == Quality::Measured => *a = Some(b),
+                _ => {}
+            }
+        }
+        pick(&mut self.power_w, other.power_w);
+        pick(&mut self.temp_c, other.temp_c);
+        self.load_pct = self.load_pct.or(other.load_pct);
+        self.fan_pct = self.fan_pct.or(other.fan_pct);
+        self.power_limit_w = self.power_limit_w.or(other.power_limit_w);
+        for sv in other.sensors {
+            if !self.sensors.iter().any(|x| x.id == sv.id) {
+                self.sensors.push(sv);
+            }
         }
     }
 }
@@ -149,6 +192,9 @@ impl SensorHub {
         #[cfg(target_os = "linux")]
         providers.push(Box::new(amdgpu_linux::AmdGpuSysfsProvider::default()));
         providers.push(Box::new(cpu::CpuProvider::default()));
+        // After the CPU provider, so its measured power replaces the estimate.
+        #[cfg(windows)]
+        providers.push(Box::new(lhm::LhmProvider::default()));
         Self::new(providers)
     }
 
@@ -171,7 +217,7 @@ impl SensorHub {
     /// Re-probe what is due, then sample everything available.
     pub fn poll(&mut self) -> Vec<DeviceSample> {
         let now = Instant::now();
-        let mut out = Vec::new();
+        let mut out: Vec<DeviceSample> = Vec::new();
         for slot in &mut self.slots {
             let due = slot.last_probe.is_none_or(|t| now - t >= self.reprobe_every);
             if !slot.availability.is_available() && due {
@@ -180,7 +226,16 @@ impl SensorHub {
             }
             if slot.availability.is_available() {
                 match slot.provider.sample() {
-                    Ok(mut samples) => out.append(&mut samples),
+                    Ok(samples) => {
+                        // The same device can come from several sources
+                        // (e.g. CPU load from sysinfo, CPU power from LHM).
+                        for s in samples {
+                            match out.iter_mut().find(|o| o.id == s.id) {
+                                Some(existing) => existing.merge(s),
+                                None => out.push(s),
+                            }
+                        }
+                    }
                     Err(e) => {
                         slot.availability = Availability::unavailable(format!("stopped responding: {e}"), None);
                     }

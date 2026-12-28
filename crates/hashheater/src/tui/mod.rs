@@ -498,6 +498,8 @@ fn draw_devices(f: &mut Frame, area: Rect, s: &Snapshot) {
         let kind = match d.kind {
             DeviceKind::Gpu => "GPU",
             DeviceKind::Cpu => "CPU",
+            DeviceKind::Board => "BOARD",
+            DeviceKind::Storage => "DISK",
         };
         let temp = d.temp_c.map(|t| t.value);
         Row::new(vec![
@@ -513,7 +515,7 @@ fn draw_devices(f: &mut Frame, area: Rect, s: &Snapshot) {
     let table = Table::new(
         rows,
         [
-            Constraint::Length(5),
+            Constraint::Length(6),
             Constraint::Min(20),
             Constraint::Length(16),
             Constraint::Length(8),

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import DevicesView from './lib/DevicesView.svelte'
   import FleetView from './lib/FleetView.svelte'
   import HeaterView from './lib/HeaterView.svelte'
   import SettingsView from './lib/SettingsView.svelte'
@@ -14,7 +15,7 @@
     { id: 'heater', label: 'Heater', ready: true },
     { id: 'fleet', label: 'Fleet', ready: true },
     { id: 'workload', label: 'Workload', ready: false },
-    { id: 'devices', label: 'Devices', ready: false },
+    { id: 'devices', label: 'Devices', ready: true },
     { id: 'settings', label: 'Settings', ready: true },
   ]
 
@@ -66,6 +67,8 @@
 
   {#if tab === 'heater'}
     <HeaterView {snap} baseC={settings.base_c} {live} />
+  {:else if tab === 'devices'}
+    <DevicesView {snap} />
   {:else if tab === 'fleet'}
     <FleetView {live} />
   {:else if tab === 'settings'}

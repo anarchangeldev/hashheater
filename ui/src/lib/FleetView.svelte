@@ -219,7 +219,7 @@
               <div><small>target</small><b>{m.snapshot.room.target_c.toFixed(1)} °C</b></div>
             </div>
             <ul class="devices">
-              {#each m.snapshot.devices as d (d.id)}
+              {#each m.snapshot.devices.filter((d) => d.kind === 'cpu' || d.kind === 'gpu') as d (d.id)}
                 <li><span class="kind">{d.kind.toUpperCase()}</span>{d.name}<span class="muted num">{d.power_w ? Math.round(d.power_w.value) : '—'} W</span></li>
               {/each}
             </ul>
