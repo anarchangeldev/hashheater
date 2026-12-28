@@ -30,6 +30,8 @@ export interface Settings {
   boundaries: Boundary[]
   surroundings: Surroundings
   space_heater_w: number
+  /** Built-in sensor used to estimate the room temperature (null = off). */
+  room_sensor_id: string | null
   /** This PC's assumptions; `null` until loaded from the core (it knows the hardware). */
   pc: { psu_efficiency: number; rest_of_system_w: number; case_airflow_cfm: number } | null
 }
@@ -45,6 +47,7 @@ export const DEFAULTS: Settings = {
   boundaries: [],
   surroundings: { outdoor_c: 5, unheated_c: 10, heated_c: 20, air_changes_per_h: 0.5 },
   space_heater_w: 2000,
+  room_sensor_id: null,
   pc: null,
 }
 

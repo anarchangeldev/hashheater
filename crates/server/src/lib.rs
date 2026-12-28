@@ -182,6 +182,13 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new
     // as a side effect of saving other settings.
     if let Ok(current) = st.config.read() {
         new.fleet = current.fleet.clone();
+        // Choosing a room sensor is a setting; its learned offset is not.
+        if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
+            new.room_sensor = current.room_sensor.clone();
+        } else {
+            new.room_sensor.offset_c = 0.0;
+            new.room_sensor.calibrations = 0;
+        }
     }
     if let Err(msg) = new.validate() {
         return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();

@@ -92,7 +92,20 @@
     }
   }
 
-  let { live, version }: { live: boolean; version: string | null } = $props()
+  import type { Snapshot } from './types'
+  let { live, version, snap }: { live: boolean; version: string | null; snap: Snapshot | null } = $props()
+
+  /** Temperature sensors that could stand in for the room (not CPU/GPU dies). */
+  const sensorChoices = $derived(
+    (snap?.devices ?? [])
+      .filter((d) => d.kind === 'board' || d.kind === 'storage')
+      .flatMap((d) =>
+        (d.sensors ?? [])
+          .filter((s) => s.kind === 'temperature')
+          .map((s) => ({ id: s.id, label: `${s.label} · ${d.name}`, value: s.value })),
+      )
+      .sort((a, b) => a.value - b.value),
+  )
 
   const volume = $derived(settings.room.width_m * settings.room.length_m * settings.room.height_m)
   type State = 'idle' | 'saving' | 'saved' | 'local' | 'needs-token' | 'error'
@@ -259,6 +272,25 @@
   </section>
 
   <section class="card">
+    <h3>🌡️ Room temperature from a sensor</h3>
+    <p class="muted small">No thermometer? Pick a built-in sensor that follows the room (often the coolest board sensor, near the case intake). Every 📍 Correct teaches HashHeater how far it reads from the real room. Always shown as an estimate.</p>
+    <div class="row">
+      <label>Sensor
+        <select class="wide" bind:value={settings.room_sensor_id}>
+          <option value={null}>Off</option>
+          {#each sensorChoices as c (c.id)}
+            <option value={c.id}>{c.label} — {c.value.toFixed(1)} °C now</option>
+          {/each}
+        </select>
+      </label>
+    </div>
+    {#if !sensorChoices.length}<p class="muted small">No board or drive sensors found. On Windows, run LibreHardwareMonitor with its web server on.</p>{/if}
+    {#if snap?.room.sensor_estimate}
+      <p class="muted small">{snap.room.sensor_estimate.calibrations ? `Calibrated ${snap.room.sensor_estimate.calibrations}× — reads ${(snap.room.sensor_estimate.sensor_c - (snap.room.sensor_estimate.room_c ?? 0)).toFixed(1)} °C above the room.` : 'Not calibrated yet — use 📍 Correct on the Room card once you know the real temperature.'}</p>
+    {/if}
+  </section>
+
+  <section class="card">
     <h3>⚡ Electricity</h3>
     <div class="row">
       <label>Price per kWh <span><input type="number" min="0" step="0.01" bind:value={settings.price_per_kwh} /></span></label>
@@ -372,6 +404,7 @@
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); }
   .add { margin: 12px 0; }
   .add select { width: 420px; }
+  select.wide { width: 460px; }
   button.ver { all: unset; cursor: default; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
   .devtag { margin-left: 8px; font-size: 0.7rem; color: var(--warn); border: 1px solid #5a4a1f; border-radius: 999px; padding: 1px 8px; }
   button.go { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; }

@@ -72,7 +72,7 @@
   {:else if tab === 'fleet'}
     <FleetView {live} />
   {:else if tab === 'settings'}
-    <SettingsView {live} version={snap?.version ?? null} />
+    <SettingsView {live} version={snap?.version ?? null} {snap} />
   {/if}
 
   <footer class="ver">HashHeater {live ? (snap?.version ?? '') : 'demo'}</footer>

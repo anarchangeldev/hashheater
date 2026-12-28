@@ -41,6 +41,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         .map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
         .and_then(|p| hashheater_core::storage::Store::open(&p).ok());
     let (engine, latest) = Engine::new(hub, sim, config.clone(), db);
+    let engine = engine.with_config_path(config_path.clone());
     let observation = engine.observation();
     let activity = engine.activity();
     engine.spawn();

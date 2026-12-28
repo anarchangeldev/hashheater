@@ -63,6 +63,7 @@ export interface CoreConfig {
   }
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
+  room_sensor?: { sensor_id: string | null; offset_c?: number; calibrations?: number }
 }
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
@@ -99,6 +100,7 @@ export function fromCore(c: CoreConfig): Settings {
     boundaries: (c.room.boundaries ?? []).map((b) => ({ ...b })),
     surroundings: { outdoor_c: 5, unheated_c: 10, heated_c: 20, air_changes_per_h: 0.5, ...c.room.surroundings },
     space_heater_w: c.room.space_heater_w ?? 2000,
+    room_sensor_id: c.room_sensor?.sensor_id ?? null,
     pc: { ...c.heat },
   }
 }
@@ -118,5 +120,6 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
     },
     heat: s.pc ? { ...s.pc } : base.heat,
     electricity: { price_per_kwh: s.price_per_kwh, currency: s.currency.toUpperCase() },
+    room_sensor: { ...(base.room_sensor ?? {}), sensor_id: s.room_sensor_id },
   }
 }

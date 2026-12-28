@@ -106,6 +106,15 @@
           {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
           {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h
         </div>
+        {#if snap.room.sensor_estimate}
+          <div class="muted small est-line">
+            {#if snap.room.sensor_estimate.room_c != null}
+              ≈ {snap.room.sensor_estimate.room_c.toFixed(1)} °C from {snap.room.sensor_estimate.label} (estimate, calibrated {snap.room.sensor_estimate.calibrations}×)
+            {:else}
+              Sensor {snap.room.sensor_estimate.label} reads {snap.room.sensor_estimate.sensor_c.toFixed(1)} °C — calibrate it with 📍 Correct
+            {/if}
+          </div>
+        {/if}
         {#if live}
           {#if correcting}
             <form class="correct" onsubmit={(e) => { e.preventDefault(); sendCorrect() }}>
@@ -191,6 +200,7 @@
   .correct button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
   .correct button.ghost { background: none; color: var(--muted); }
   .note { color: var(--ok); margin-top: 6px; }
+  .est-line { margin-top: 6px; }
   .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .act { font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
   .act:hover { color: var(--text); }

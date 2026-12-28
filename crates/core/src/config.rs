@@ -99,6 +99,32 @@ impl Default for ElectricityConfig {
     }
 }
 
+/// A built-in sensor used to estimate the room temperature, calibrated by
+/// the user's corrections. Always shown as an estimate; never overrides a
+/// manual correction.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RoomSensorConfig {
+    /// e.g. "/lpc/nct6798d/0/temperature/6"; `None` = off.
+    pub sensor_id: Option<String>,
+    /// Sensor reads this much above the room, °C (learned).
+    pub offset_c: f64,
+    /// How many corrections the offset is based on.
+    pub calibrations: u32,
+}
+
+impl RoomSensorConfig {
+    /// Learn from "it's actually `room_c` while the sensor reads `sensor_c`".
+    pub fn calibrate(&mut self, sensor_c: f64, room_c: f64) {
+        let offset = sensor_c - room_c;
+        self.offset_c = if self.calibrations == 0 { offset } else { 0.7 * self.offset_c + 0.3 * offset };
+        self.calibrations = self.calibrations.saturating_add(1);
+    }
+    pub fn estimate(&self, sensor_c: f64) -> Option<f64> {
+        (self.calibrations > 0).then_some(sensor_c - self.offset_c)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FleetConfig {
@@ -116,6 +142,7 @@ pub struct Config {
     pub heat: HeatAssumptions,
     pub electricity: ElectricityConfig,
     pub fleet: FleetConfig,
+    pub room_sensor: RoomSensorConfig,
 }
 
 impl Config {
@@ -227,6 +254,19 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"room":{"target_c":21.5}}"#).unwrap();
         assert_eq!(c.room.target_c, 21.5);
         assert_eq!(c.room.base_c, 20.0);
+    }
+
+    #[test]
+    fn room_sensor_calibration() {
+        let mut r = RoomSensorConfig { sensor_id: Some("x".into()), ..Default::default() };
+        assert_eq!(r.estimate(25.0), None, "not calibrated yet");
+        r.calibrate(25.0, 20.5);
+        assert!((r.estimate(25.0).unwrap() - 20.5).abs() < 1e-9);
+        r.calibrate(25.5, 21.0); // same offset → unchanged
+        assert!((r.offset_c - 4.5).abs() < 1e-9);
+        r.calibrate(25.0, 21.5); // offset 3.5 → moves 30 % towards it
+        assert!((r.offset_c - 4.2).abs() < 1e-9);
+        assert_eq!(r.calibrations, 3);
     }
 
     #[test]

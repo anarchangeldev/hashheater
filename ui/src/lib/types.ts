@@ -66,6 +66,7 @@ export interface Room {
   detailed?: boolean
   activity?: { airing: boolean; space_heater: boolean }
   other_heat_w?: number
+  sensor_estimate?: { sensor_id: string; label: string; sensor_c: number; room_c: number | null; calibrations: number }
 }
 
 /** One message from the core, sent every second. */

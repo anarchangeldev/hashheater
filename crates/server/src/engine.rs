@@ -65,6 +65,7 @@ pub struct Engine {
     tx: watch::Sender<Option<Arc<Snapshot>>>,
     observation: RoomObservation,
     activity: ActivityHandle,
+    config_path: Option<std::path::PathBuf>,
 }
 
 impl Engine {
@@ -79,9 +80,16 @@ impl Engine {
                 tx,
                 observation: RoomObservation::default(),
                 activity: ActivityHandle::default(),
+                config_path: None,
             },
             rx,
         )
+    }
+
+    /// Where to save learned values (room sensor calibration).
+    pub fn with_config_path(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.config_path = path;
+        self
     }
 
     /// Handle for airing / space heater on and off.
@@ -132,6 +140,7 @@ impl Engine {
                 Some(observed) => {
                     // Keep the error: calibration will learn from these later.
                     self.log_observation(ts as i64, current, observed);
+                    self.calibrate_room_sensor(&devices, observed);
                     observed
                 }
                 None => thermal.model.temperature_after(current, base, heat_w, dt),
@@ -174,6 +183,19 @@ impl Engine {
         let config = self.config.read().ok()?.clone();
         let th = config.room.thermal(RoomActivity::default());
         Some(th.model.temperature_after(last.value, th.base_c, 0.0, gap))
+    }
+
+    /// A correction also teaches the room sensor (if one is chosen) its offset.
+    fn calibrate_room_sensor(&mut self, devices: &[hashheater_core::sensors::DeviceSample], observed: f64) {
+        let Ok(mut cfg) = self.config.write() else { return };
+        let Some(id) = cfg.room_sensor.sensor_id.clone() else { return };
+        let Some((_, sensor_c)) = hashheater_core::snapshot::find_temperature(devices, &id) else { return };
+        cfg.room_sensor.calibrate(sensor_c, observed);
+        if let Some(p) = &self.config_path {
+            if let Err(e) = cfg.save(p) {
+                tracing::warn!("saving room sensor calibration failed: {e}");
+            }
+        }
     }
 
     /// Airing / space heater changes go to the event log, so calibration can

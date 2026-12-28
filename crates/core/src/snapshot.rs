@@ -20,6 +20,36 @@ pub struct RoomState {
     pub activity: RoomActivity,
     /// Heat from other sources right now (space heater), W.
     pub other_heat_w: f64,
+    /// Room temperature estimated from a built-in sensor, if one is set up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensor_estimate: Option<SensorEstimate>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SensorEstimate {
+    pub sensor_id: String,
+    pub label: String,
+    /// Raw sensor reading, °C.
+    pub sensor_c: f64,
+    /// Estimated room temperature; `None` until calibrated once.
+    pub room_c: Option<f64>,
+    pub calibrations: u32,
+}
+
+/// Find a temperature sensor by id among the devices (extra sensors first,
+/// then a device's main temperature for ids like "storage:1").
+pub fn find_temperature(devices: &[DeviceSample], id: &str) -> Option<(String, f64)> {
+    for d in devices {
+        if let Some(s) = d.sensors.iter().find(|s| s.id == id && s.kind == "temperature") {
+            return Some((format!("{} · {}", s.label, d.name), s.value));
+        }
+        if d.id == id {
+            if let Some(t) = d.temp_c {
+                return Some((d.name.clone(), t.value));
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +82,16 @@ impl Snapshot {
         let heat = heat::summarize(&devices, &config.heat);
         let r = &config.room;
         let th = r.thermal(activity);
+        let rs = &config.room_sensor;
+        let sensor_estimate = rs.sensor_id.as_ref().and_then(|id| {
+            find_temperature(&devices, id).map(|(label, sensor_c)| SensorEstimate {
+                sensor_id: id.clone(),
+                label,
+                sensor_c,
+                room_c: rs.estimate(sensor_c),
+                calibrations: rs.calibrations,
+            })
+        });
         let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
         Self {
             ts,
@@ -70,6 +110,7 @@ impl Snapshot {
                 detailed: !r.boundaries.is_empty(),
                 activity,
                 other_heat_w: th.extra_heat_w,
+                sensor_estimate,
             },
             forecast,
         }
