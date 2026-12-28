@@ -50,6 +50,17 @@ pub enum WorkloadKind {
     SimHeat,
 }
 
+/// What happens to the mode when HashHeater starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnStart {
+    /// Always start with heating off (default).
+    #[default]
+    Off,
+    /// Go back to the mode of the last run (still after a guard check).
+    Resume,
+}
+
 /// Saved workload settings (part of the config file).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,11 +70,20 @@ pub struct WorkloadConfig {
     /// CPU heat load threads; `None` = one per logical core.
     pub cpu_threads: Option<usize>,
     pub guard: GuardLimits,
+    pub on_start: OnStart,
+    /// Mode at the end of the last run (used by `OnStart::Resume`).
+    pub last_mode: Mode,
 }
 
 impl Default for WorkloadConfig {
     fn default() -> Self {
-        Self { intensity_pct: 30.0, cpu_threads: None, guard: GuardLimits::default() }
+        Self {
+            intensity_pct: 30.0,
+            cpu_threads: None,
+            guard: GuardLimits::default(),
+            on_start: OnStart::Off,
+            last_mode: Mode::Off,
+        }
     }
 }
 
@@ -276,7 +296,7 @@ pub struct WorkloadManager {
 
 impl WorkloadManager {
     pub fn new(heat: Box<dyn Workload>, cfg: &WorkloadConfig) -> Self {
-        Self {
+        let mut m = Self {
             heat,
             mode: Mode::Off,
             intensity: (cfg.intensity_pct / 100.0).clamp(0.0, 1.0),
@@ -291,7 +311,19 @@ impl WorkloadManager {
             added_w: None,
             hint_max_w: None,
             events: Vec::new(),
+        };
+        if cfg.on_start == OnStart::Resume && cfg.last_mode != Mode::Off {
+            let mode = cfg.last_mode;
+            if m.mode_availability(mode).is_available() {
+                m.mode = mode;
+                m.event(
+                    Level::Info,
+                    "workload.resume",
+                    format!("Resuming {} mode from the last run (after a guard check)", mode.label()),
+                );
+            }
         }
+        m
     }
 
     /// The right heat load for this hub: simulated for `--sim`, else the CPU.
@@ -642,6 +674,20 @@ mod tests {
         tick(&mut m, 50.0, t0 + Duration::from_secs(2), 160.0);
         assert!((m.status().added_w.unwrap().value - 60.0).abs() < 1e-9);
         assert!(m.status().hint_max_w.is_none(), "fake gives no hint");
+    }
+
+    #[test]
+    fn off_after_restart_unless_resume_is_chosen() {
+        let p = Probe::default();
+        let cfg = WorkloadConfig { last_mode: Mode::Heat, ..Default::default() };
+        assert_eq!(WorkloadManager::new(Box::new(Fake(p.clone(), 0.0)), &cfg).mode(), Mode::Off);
+        let cfg = WorkloadConfig { on_start: OnStart::Resume, ..cfg };
+        let mut m = WorkloadManager::new(Box::new(Fake(p.clone(), 0.0)), &cfg);
+        assert_eq!(m.mode(), Mode::Heat);
+        assert_eq!(p.starts.load(Ordering::SeqCst), 0, "starts only after a guard check");
+        tick(&mut m, 95.0, Instant::now(), 100.0);
+        assert_eq!(p.starts.load(Ordering::SeqCst), 0, "too hot: stays off");
+        assert_eq!(m.status().state, RunState::Paused);
     }
 
     #[test]

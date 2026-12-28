@@ -65,7 +65,14 @@ export interface CoreConfig {
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
   room_sensor?: { sensor_id: string | null; offset_c?: number; calibrations?: number }
-  workload?: { intensity_pct: number; cpu_threads: number | null; guard: GuardLimits }
+  workload?: {
+    intensity_pct: number
+    cpu_threads: number | null
+    guard: GuardLimits
+    /** 'off' = heating is always off after a start; 'resume' = back to the last mode. */
+    on_start?: 'off' | 'resume'
+    last_mode?: WorkloadMode
+  }
 }
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()

@@ -228,7 +228,14 @@ impl App {
     /// `w`: built-in heat load on/off.
     fn toggle_heat(&mut self) {
         let on = self.workload.lock().map(|w| w.mode() == Mode::Heat).unwrap_or(false);
-        let msg = self.workload_set(Some(if on { Mode::Off } else { Mode::Heat }), None);
+        let mode = if on { Mode::Off } else { Mode::Heat };
+        let msg = self.workload_set(Some(mode), None);
+        if let Ok(mut cfg) = self.config.write() {
+            cfg.workload.last_mode = self.workload.lock().map(|w| w.mode()).unwrap_or(Mode::Off);
+            if let Some(path) = &self.config_path {
+                let _ = cfg.save(path);
+            }
+        }
         self.status = msg.map(|m| (m, Instant::now()));
     }
 

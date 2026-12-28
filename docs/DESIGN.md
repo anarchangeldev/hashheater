@@ -147,8 +147,9 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 - ✅ Built-in heat load: CPU (duty-cycled idle-priority threads, ramped
   intensity). **TODO: GPU heat load** (wgpu compute shader) — not built yet
 - ✅ Mode off / heat with intensity in the GUI (Workload tab) and TUI (`w`, `[ ]`);
-  `GET/POST /api/workload`; every change in the event log. Mode is never
-  restored after a restart (always starts off); intensity is remembered
+  `GET/POST /api/workload`; every change in the event log. After a restart
+  heating is off unless "resume the last mode" is chosen; intensity is
+  remembered. Later: an `auto` start (thermostat, phase 5)
 - 🔴 Mining: XMRig (CPU), GPU miners on Kryptex pool, stats
 - 🔴 Folding@home, BOINC, stats
 - 🔴 Mode switch: earn / science / pause / **auto** (rule-based, user-configurable)

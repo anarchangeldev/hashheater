@@ -85,6 +85,16 @@
   $effect(() => {
     if (live) loadLimits()
   })
+  async function setOnStart(v: 'off' | 'resume') {
+    if (!core?.workload) return
+    message = ''
+    try {
+      core = await putConfig({ ...core, workload: { ...core.workload, on_start: v } })
+    } catch (e) {
+      message = e instanceof ApiError ? e.message : String(e)
+    }
+  }
+
   async function saveLimits() {
     if (!core || !limits) return
     saved = ''
@@ -177,6 +187,15 @@
         Changes ramp smoothly over a few seconds; turning off is immediate.
         {#if w.threads}Uses {w.threads} CPU threads at the lowest priority.{/if}
       </p>
+      {#if core?.workload}
+        <label class="onstart">
+          <span>When HashHeater starts</span>
+          <select value={core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget.value as 'off' | 'resume')}>
+            <option value="off">heating stays off</option>
+            <option value="resume">resume the last mode</option>
+          </select>
+        </label>
+      {/if}
       {#if message}<p class="warn">{message}</p>{/if}
     </section>
 
@@ -231,7 +250,7 @@
         <li><b>It burns electricity on purpose.</b> Your CPU does pointless maths; every watt it draws ends up as heat in the room — exactly like a space heater, watt for watt. It does no useful work (that's what Science and Mining modes will add later).</li>
         <li><b>It costs money.</b> Heat from electricity costs the same per kWh whether it comes from a PC or a heater. A heat pump or gas is usually cheaper.</li>
         <li><b>Your fans will spin up</b> and the PC gets warm — that's the point. It runs at the lowest priority, so your own programs still get the CPU first.</li>
-        <li><b>It stops on its own</b> when HashHeater closes or crashes, when a part reaches its limit (and resumes only {w.limits.rearm_drop_c.toFixed(0)} °C below it), and when sensors go silent for {w.limits.stale_after_s.toFixed(0)} s. After a restart it is always off.</li>
+        <li><b>It stops on its own</b> when HashHeater closes or crashes, when a part reaches its limit (and resumes only {w.limits.rearm_drop_c.toFixed(0)} °C below it), and when sensors go silent for {w.limits.stale_after_s.toFixed(0)} s. After a restart it stays off unless you chose “resume the last mode” — and even then only after a fresh temperature check.</li>
         <li><b>It never touches your hardware settings:</b> no overclocking, no raised power limits, firmware throttling stays on.</li>
       </ul>
     </section>
@@ -291,6 +310,8 @@
   .limits { display: grid; gap: 6px; margin: 10px 0; }
   .limits label { display: grid; grid-template-columns: 1fr 80px 24px; gap: 8px; align-items: center; font-size: 0.9rem; }
   .limits input { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+  .onstart { display: flex; gap: 10px; align-items: center; font-size: 0.9rem; color: var(--muted); margin-top: 10px; }
+  .onstart select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
   .note { border-color: #5a4a1f; background: linear-gradient(180deg, rgba(255, 204, 77, 0.05), var(--panel)); }
   .note ul { margin: 0; padding-left: 18px; display: grid; gap: 8px; line-height: 1.5; }
 </style>

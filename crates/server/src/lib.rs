@@ -10,7 +10,7 @@
 //! | `GET /api/history?series=heat_w&from=&to=` | – | stored points |
 //! | `GET /api/events?limit=` | – | event log |
 //! | `GET /api/workload` | – | workload + guard status |
-//! | `POST /api/workload` | token | `{mode?, intensity_pct?}` |
+//! | `POST /api/workload` | token | `{mode?, intensity_pct?}` (remembered in config) |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
@@ -189,6 +189,7 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new
         new.fleet = current.fleet.clone();
         // The heat load intensity is set through /api/workload.
         new.workload.intensity_pct = current.workload.intensity_pct;
+        new.workload.last_mode = current.workload.last_mode;
         // Choosing a room sensor is a setting; its learned offset is not.
         if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
             new.room_sensor = current.room_sensor.clone();
@@ -389,14 +390,15 @@ async fn set_workload(State(st): State<AppState>, headers: HeaderMap, Json(c): J
         },
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    if let Some(p) = c.intensity_pct {
-        if let Ok(mut cfg) = st.config.write() {
-            if cfg.workload.intensity_pct != p {
-                cfg.workload.intensity_pct = p;
-                if let Some(path) = &st.config_path {
-                    if let Err(e) = cfg.save(path) {
-                        tracing::warn!("saving workload intensity failed: {e}");
-                    }
+    // Remember intensity and mode (the mode is only used with "resume on start").
+    if let Ok(mut cfg) = st.config.write() {
+        let before = (cfg.workload.intensity_pct, cfg.workload.last_mode);
+        cfg.workload.intensity_pct = status.intensity_pct;
+        cfg.workload.last_mode = status.mode;
+        if before != (cfg.workload.intensity_pct, cfg.workload.last_mode) {
+            if let Some(path) = &st.config_path {
+                if let Err(e) = cfg.save(path) {
+                    tracing::warn!("saving workload setting failed: {e}");
                 }
             }
         }

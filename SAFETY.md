@@ -5,8 +5,9 @@ That is what computers are built to survive, but please read this.
 
 ## What HashHeater does to keep you safe
 
-- **Off after every start** — heating never resumes by itself after
-  HashHeater (or the PC) restarts; you turn it on.
+- **Off after every start** — by default heating never resumes by itself
+  after HashHeater (or the PC) restarts. You can opt in to "resume the last
+  mode"; even then it starts only after a fresh guard check.
 - **Watchdog** — every workload (miner, Folding@home, heat load) is owned by
   HashHeater. If HashHeater exits or crashes, workloads stop. Nothing keeps
   running unsupervised. The built-in heat load also stops on its own within
