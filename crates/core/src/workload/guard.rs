@@ -93,6 +93,7 @@ impl GuardState {
 struct Trip {
     device: String,
     name: String,
+    kind: DeviceKind,
     stop_c: f64,
     peak_c: f64,
 }
@@ -159,6 +160,8 @@ impl ComponentGuard {
             if let Some(t) = current {
                 trip.peak_c = t;
             }
+            // Limits may have been changed meanwhile: use the current ones.
+            trip.stop_c = limits.stop_c(trip.kind).unwrap_or(trip.stop_c);
             let rearm_c = trip.stop_c - limits.rearm_drop_c;
             let others_fine = guarded.iter().all(|(_, t, stop)| t < stop);
             match current {
@@ -178,7 +181,8 @@ impl ComponentGuard {
         if let Some((d, t, stop)) =
             guarded.iter().filter(|(_, t, stop)| t >= stop).max_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)))
         {
-            self.trip = Some(Trip { device: d.id.clone(), name: d.name.clone(), stop_c: *stop, peak_c: *t });
+            self.trip =
+                Some(Trip { device: d.id.clone(), name: d.name.clone(), kind: d.kind, stop_c: *stop, peak_c: *t });
             return GuardState::Tripped {
                 device: d.id.clone(),
                 name: d.name.clone(),
@@ -309,6 +313,15 @@ mod tests {
         assert!(!g.check(&limits, &cpu_only, FRESH, CPU, t0 + Duration::from_secs(10)).is_ok());
         let later = t0 + Duration::from_secs(10) + FORGET_MISSING_AFTER;
         assert!(g.check(&limits, &cpu_only, FRESH, CPU, later).is_ok(), "removed for good");
+    }
+
+    #[test]
+    fn raised_limit_applies_to_an_active_trip() {
+        let mut g = ComponentGuard::new();
+        let low = GuardLimits { gpu_stop_c: 40.0, ..Default::default() };
+        let d = [dev("cpu", DeviceKind::Cpu, Some(50.0)), dev("gpu", DeviceKind::Gpu, Some(41.0))];
+        assert!(!g.check(&low, &d, FRESH, CPU, Instant::now()).is_ok());
+        assert!(g.check(&GuardLimits::default(), &d, FRESH, CPU, Instant::now()).is_ok());
     }
 
     #[test]

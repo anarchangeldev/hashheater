@@ -119,7 +119,7 @@ Everything durable lives in one SQLite database in the OS data directory
 
 Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 
-### Phase 1 — Foundations ← *we are here*
+### Phase 1 — Foundations
 - 🔴 Workspace, sensor modules (NVIDIA, AMD, CPU), heat estimate
 - 🔴 Simulated mode (fake sensors + room) for dev, CI and screenshots
 - 🔴 SQLite storage: metrics with downsampling, event log
@@ -136,10 +136,19 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 - 🔴 Web dashboard = Tauri GUI (same frontend)
 - 🟠 Tray icon (colour by heat output, right-click mode switch), desktop widget
 
-### Phase 4 — Workloads & safety
-- 🔴 **Watchdog**: workloads die with the app; no unsupervised miner ever
-- 🔴 Fail cold on stale data; component guard (stop / re-arm temperatures)
-- 🔴 Built-in heat load
+### Phase 4 — Workloads & safety ← *in progress*
+- ✅ **Watchdog**: workloads die with the app; no unsupervised miner ever
+  (heat load threads live in-process and hold a lease the engine renews
+  every second; external workloads go through `SupervisedChild`: Job Object
+  with kill-on-close on Windows, process group + `PDEATHSIG` on Linux —
+  macOS still lacks crash protection, see `workload/supervise.rs`)
+- ✅ Fail cold on stale data; component guard (stop / re-arm temperatures,
+  configurable; a missing CPU temperature keeps the CPU load off)
+- ✅ Built-in heat load: CPU (duty-cycled idle-priority threads, ramped
+  intensity). **TODO: GPU heat load** (wgpu compute shader) — not built yet
+- ✅ Mode off / heat with intensity in the GUI (Workload tab) and TUI (`w`, `[ ]`);
+  `GET/POST /api/workload`; every change in the event log. Mode is never
+  restored after a restart (always starts off); intensity is remembered
 - 🔴 Mining: XMRig (CPU), GPU miners on Kryptex pool, stats
 - 🔴 Folding@home, BOINC, stats
 - 🔴 Mode switch: earn / science / pause / **auto** (rule-based, user-configurable)

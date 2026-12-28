@@ -550,8 +550,8 @@ fn workload_line(s: &Snapshot) -> Line<'static> {
             }
             if let Some(a) = w.added_w {
                 spans.push(format!(" · +{:.0} W", a.value).fg(EMBER));
-            } else if let Some(h) = w.hint_w {
-                spans.push(format!(" · ≈ +{h:.0} W").fg(MUTED));
+            } else if let Some(h) = w.hint_max_w {
+                spans.push(format!(" · ≈ +{:.0} W", h * w.intensity_pct / 100.0).fg(MUTED));
             }
         }
         RunState::Paused => {

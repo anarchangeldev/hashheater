@@ -69,6 +69,41 @@ export interface Room {
   sensor_estimate?: { sensor_id: string; label: string; sensor_c: number; room_c: number | null; calibrations: number }
 }
 
+export type WorkloadMode = 'off' | 'heat' | 'science' | 'mining'
+
+export type GuardState =
+  | { state: 'ok' }
+  | { state: 'tripped'; device: string; name: string; temp_c: number; stop_c: number; rearm_c: number }
+  | { state: 'stale'; age_s: number }
+  | { state: 'missing_sensor'; what: string }
+
+export interface GuardLimits {
+  gpu_stop_c: number
+  cpu_stop_c: number
+  drive_stop_c: number
+  rearm_drop_c: number
+  stale_after_s: number
+}
+
+/** Mirrors crates/core/src/workload/mod.rs (WorkloadStatus). */
+export interface WorkloadStatus {
+  mode: WorkloadMode
+  state: 'off' | 'running' | 'paused' | 'failed'
+  running: boolean
+  intensity_pct: number
+  effective_pct: number
+  workload: string | null
+  threads: number | null
+  guard: GuardState
+  limits: GuardLimits
+  added_w: Reading | null
+  /** Expected extra power at 100 %, W (scales linearly). */
+  hint_max_w: number | null
+  since: number | null
+  stopped: { ts: number; reason: string } | null
+  modes: { mode: WorkloadMode; availability: Availability }[]
+}
+
 /** One message from the core, sent every second. */
 export interface Snapshot {
   ts: number
@@ -80,4 +115,6 @@ export interface Snapshot {
   heat: HeatSummary
   room: Room
   forecast: RoomForecast
+  /** Missing from older cores and in demo data. */
+  workload?: WorkloadStatus
 }

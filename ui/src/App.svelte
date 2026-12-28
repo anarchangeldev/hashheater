@@ -3,6 +3,7 @@
   import DevicesView from './lib/DevicesView.svelte'
   import FleetView from './lib/FleetView.svelte'
   import HeaterView from './lib/HeaterView.svelte'
+  import WorkloadView from './lib/WorkloadView.svelte'
   import SettingsView from './lib/SettingsView.svelte'
   import UpdateBanner from './lib/UpdateBanner.svelte'
   import { isDesktop, startCore } from './lib/desktop'
@@ -14,7 +15,7 @@
   const TABS: { id: Tab; label: string; ready: boolean }[] = [
     { id: 'heater', label: 'Heater', ready: true },
     { id: 'fleet', label: 'Fleet', ready: true },
-    { id: 'workload', label: 'Workload', ready: false },
+    { id: 'workload', label: 'Workload', ready: true },
     { id: 'devices', label: 'Devices', ready: true },
     { id: 'settings', label: 'Settings', ready: true },
   ]
@@ -67,6 +68,8 @@
 
   {#if tab === 'heater'}
     <HeaterView {snap} baseC={settings.base_c} {live} />
+  {:else if tab === 'workload'}
+    <WorkloadView {snap} {live} />
   {:else if tab === 'devices'}
     <DevicesView {snap} />
   {:else if tab === 'fleet'}

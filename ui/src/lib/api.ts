@@ -3,6 +3,7 @@
 // (`hashheater token` prints it).
 
 import type { Boundary, Construction, Insulation, Settings, Surroundings } from './settings.svelte'
+import type { GuardLimits, WorkloadMode, WorkloadStatus } from './types'
 
 declare global {
   interface Window {
@@ -64,6 +65,7 @@ export interface CoreConfig {
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
   room_sensor?: { sensor_id: string | null; offset_c?: number; calibrations?: number }
+  workload?: { intensity_pct: number; cpu_threads: number | null; guard: GuardLimits }
 }
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
@@ -83,6 +85,10 @@ export const forgetMember = async (name: string): Promise<void> => {
 
 export const setActivity = async (change: { airing?: boolean; space_heater?: boolean }) =>
   (await call('POST', '/api/room/activity', change)).json() as Promise<{ airing: boolean; space_heater: boolean }>
+
+/** Heat mode on/off and intensity (0–100 %). */
+export const setWorkload = async (change: { mode?: WorkloadMode; intensity_pct?: number }): Promise<WorkloadStatus> =>
+  (await call('POST', '/api/workload', change)).json()
 
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })

@@ -213,8 +213,8 @@ pub struct WorkloadStatus {
     pub limits: GuardLimits,
     /// Extra heat since the workload started (heat now − heat before).
     pub added_w: Option<Reading>,
-    /// What the workload should add at the requested intensity, W.
-    pub hint_w: Option<f64>,
+    /// What the workload should add at 100 %, W (scales linearly).
+    pub hint_max_w: Option<f64>,
     /// Unix seconds when it started heating.
     pub since: Option<f64>,
     /// The last time it stopped and why.
@@ -235,7 +235,7 @@ impl Default for WorkloadStatus {
             guard: GuardState::Ok,
             limits: GuardLimits::default(),
             added_w: None,
-            hint_w: None,
+            hint_max_w: None,
             since: None,
             stopped: None,
             modes: Vec::new(),
@@ -270,7 +270,7 @@ pub struct WorkloadManager {
     stopped: Option<StopInfo>,
     baseline_w: Option<f64>,
     added_w: Option<Reading>,
-    hint_w: Option<f64>,
+    hint_max_w: Option<f64>,
     events: Vec<WorkloadEvent>,
 }
 
@@ -289,7 +289,7 @@ impl WorkloadManager {
             stopped: None,
             baseline_w: None,
             added_w: None,
-            hint_w: None,
+            hint_max_w: None,
             events: Vec::new(),
         }
     }
@@ -461,7 +461,7 @@ impl WorkloadManager {
             }
             (None, _) => self.added_w = None,
         }
-        self.hint_w = self.heat.power_hint_w(devices, self.intensity);
+        self.hint_max_w = self.heat.power_hint_w(devices, 1.0);
     }
 
     pub fn take_events(&mut self) -> Vec<WorkloadEvent> {
@@ -485,7 +485,7 @@ impl WorkloadManager {
             guard: self.guard_state.clone(),
             limits: self.limits,
             added_w: self.added_w,
-            hint_w: self.hint_w,
+            hint_max_w: self.hint_max_w,
             since: self.since,
             stopped: self.stopped.clone(),
             modes: [Mode::Off, Mode::Heat, Mode::Science, Mode::Mining]
@@ -641,7 +641,7 @@ mod tests {
         tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
         tick(&mut m, 50.0, t0 + Duration::from_secs(2), 160.0);
         assert!((m.status().added_w.unwrap().value - 60.0).abs() < 1e-9);
-        assert!(m.status().hint_w.is_none(), "fake gives no hint");
+        assert!(m.status().hint_max_w.is_none(), "fake gives no hint");
     }
 
     #[test]
