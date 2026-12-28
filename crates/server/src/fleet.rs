@@ -105,11 +105,48 @@ impl Drop for Running {
     }
 }
 
-/// Friendly machine name, e.g. "Office-PC" (macOS may report "Office-PC.local").
+/// Friendly machine name, e.g. "Office-PC". Never an IP address: on macOS
+/// `gethostname` can return the current IP when no HostName is set, so the
+/// Mac's own names (ComputerName, LocalHostName) are asked first.
 pub fn host_name() -> String {
-    let raw = gethostname::gethostname().to_string_lossy().trim().to_string();
-    let trimmed = raw.trim_end_matches('.');
-    trimmed.strip_suffix(".local").unwrap_or(trimmed).to_string()
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        os_names()
+            .into_iter()
+            .chain([gethostname::gethostname().to_string_lossy().into_owned()])
+            .map(|n| clean_name(&n))
+            .find(|n| !n.is_empty() && !looks_like_address(n))
+            .unwrap_or_else(|| "HashHeater".to_string())
+    })
+    .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn os_names() -> Vec<String> {
+    ["ComputerName", "LocalHostName"]
+        .iter()
+        .filter_map(|key| {
+            let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", key]).output().ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_names() -> Vec<String> {
+    Vec::new()
+}
+
+fn clean_name(raw: &str) -> String {
+    let t = raw.trim().trim_end_matches('.');
+    t.strip_suffix(".local").unwrap_or(t).trim().to_string()
+}
+
+/// "10.0.1.5", "10-0-1-5", "fe80::1", "192.168.1.20.in-addr…" — not a name.
+fn looks_like_address(name: &str) -> bool {
+    name.parse::<IpAddr>().is_ok()
+        || name.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ':'))
+        || name.contains("in-addr")
 }
 
 /// Addresses we can actually reach: no loopback, no unspecified, and no IPv6
@@ -236,6 +273,17 @@ fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_never_addresses() {
+        for bad in ["10.0.3.17", "10-0-3-17", "fe80::1", "192.168.1.20", "1.0.168.192.in-addr.arpa"] {
+            assert!(looks_like_address(bad), "{bad}");
+        }
+        for good in ["Office-PC", "MacBook-Pro", "Gaming-PC", "pc-2"] {
+            assert!(!looks_like_address(good), "{good}");
+        }
+        assert_eq!(clean_name("MacBook-Pro.local."), "MacBook-Pro");
+    }
 
     #[test]
     fn link_local_and_loopback_are_skipped_and_ipv4_comes_first() {
