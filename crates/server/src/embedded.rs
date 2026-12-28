@@ -13,7 +13,8 @@ pub async fn serve(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     // Unknown paths fall back to index.html (client-side routing).
-    let Some((file, name)) = Assets::get(path).map(|f| (f, path)).or_else(|| Assets::get("index.html").map(|f| (f, "index.html")))
+    let Some((file, name)) =
+        Assets::get(path).map(|f| (f, path)).or_else(|| Assets::get("index.html").map(|f| (f, "index.html")))
     else {
         return (StatusCode::NOT_FOUND, "dashboard missing from this build").into_response();
     };

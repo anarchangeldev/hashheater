@@ -20,7 +20,8 @@ fn start_backend() -> anyhow::Result<String> {
 
     // Bind now so we know the port before the window opens. If 7878 is taken
     // by something else, fall back to any free port.
-    let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))?;
+    let listener =
+        std::net::TcpListener::bind(("127.0.0.1", PORT)).or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
 
