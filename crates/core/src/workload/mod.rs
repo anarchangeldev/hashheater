@@ -48,6 +48,21 @@ impl Mode {
 pub enum WorkloadKind {
     CpuHeat,
     SimHeat,
+    FoldingAtHome,
+    Boinc,
+    Miner,
+    /// A mode with nothing behind it yet.
+    NotBuilt,
+}
+
+/// One figure of what the work achieved (hashrate, points per day…).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkStat {
+    /// Stable id, e.g. `hashrate`, `ppd`.
+    pub id: String,
+    pub label: String,
+    pub value: f64,
+    pub unit: String,
 }
 
 /// What happens to the mode when HashHeater starts.
@@ -128,6 +143,57 @@ pub trait Workload: Send {
     fn power_hint_w(&self, devices: &[DeviceSample], intensity: f64) -> Option<f64> {
         let _ = (devices, intensity);
         None
+    }
+    /// Refresh availability and stats. Called every tick, also while off,
+    /// so external clients (Folding@home, miners) show up once installed.
+    /// Must not block for long: a second at most.
+    fn poll(&mut self) {}
+    /// What the work achieved right now, for the UI.
+    fn stats(&self) -> Vec<WorkStat> {
+        Vec::new()
+    }
+    /// Whether intensity does anything (some clients are on/off only).
+    fn adjustable(&self) -> bool {
+        true
+    }
+}
+
+/// Placeholder for a mode whose workload isn't built in (yet).
+pub struct NotBuilt {
+    reason: &'static str,
+    hint: &'static str,
+}
+
+impl NotBuilt {
+    pub fn new(reason: &'static str, hint: &'static str) -> Self {
+        Self { reason, hint }
+    }
+}
+
+impl Workload for NotBuilt {
+    fn kind(&self) -> WorkloadKind {
+        WorkloadKind::NotBuilt
+    }
+    fn label(&self) -> String {
+        "not available".into()
+    }
+    fn availability(&self) -> Availability {
+        Availability::unavailable(self.reason, Some(self.hint))
+    }
+    fn heats(&self) -> &'static [DeviceKind] {
+        &[]
+    }
+    fn start(&mut self, _: f64, _: Instant) -> anyhow::Result<()> {
+        anyhow::bail!("{}", self.reason)
+    }
+    fn set_intensity(&mut self, _: f64) {}
+    fn renew(&mut self, _: Instant) {}
+    fn stop(&mut self) {}
+    fn running(&self) -> bool {
+        false
+    }
+    fn effective(&self) -> f64 {
+        0.0
     }
 }
 
@@ -222,6 +288,10 @@ pub struct Blocked {
 pub struct ModeInfo {
     pub mode: Mode,
     pub availability: Availability,
+    /// The workload behind this mode, e.g. "Folding@home".
+    pub workload: Option<String>,
+    /// A temperature this mode's workload needs is missing.
+    pub blocked: Option<Blocked>,
 }
 
 /// Workload part of the snapshot. Mirrors `ui/src/lib/types.ts`.
@@ -248,8 +318,13 @@ pub struct WorkloadStatus {
     /// The last time it stopped and why.
     pub stopped: Option<StopInfo>,
     /// Set when the heat load can't start here (e.g. no CPU temperature).
+    /// Per mode: see [`ModeInfo::blocked`].
     pub blocked: Option<Blocked>,
     pub modes: Vec<ModeInfo>,
+    /// What the running workload achieves (hashrate, points…).
+    pub stats: Vec<WorkStat>,
+    /// Whether the intensity slider does anything for the current mode.
+    pub adjustable: bool,
 }
 
 impl Default for WorkloadStatus {
@@ -270,6 +345,8 @@ impl Default for WorkloadStatus {
             stopped: None,
             blocked: None,
             modes: Vec::new(),
+            stats: Vec::new(),
+            adjustable: true,
         }
     }
 }
@@ -288,8 +365,11 @@ pub type SharedWorkload = Arc<Mutex<WorkloadManager>>;
 /// Baseline heat follows idle power with this time constant, s.
 const BASELINE_TAU_S: f64 = 30.0;
 
+const MODES: [Mode; 3] = [Mode::Heat, Mode::Science, Mode::Mining];
+
 pub struct WorkloadManager {
-    heat: Box<dyn Workload>,
+    /// One workload per mode, in [`MODES`] order.
+    slots: Vec<(Mode, Box<dyn Workload>)>,
     mode: Mode,
     intensity: f64,
     limits: GuardLimits,
@@ -302,14 +382,23 @@ pub struct WorkloadManager {
     baseline_w: Option<f64>,
     added_w: Option<Reading>,
     hint_max_w: Option<f64>,
-    blocked: Option<Blocked>,
+    blocked: Vec<(Mode, Blocked)>,
+    /// `OnStart::Resume` for a mode whose workload is added later.
+    pending_resume: Option<Mode>,
     events: Vec<WorkloadEvent>,
 }
 
 impl WorkloadManager {
     pub fn new(heat: Box<dyn Workload>, cfg: &WorkloadConfig) -> Self {
         let mut m = Self {
-            heat,
+            slots: vec![
+                (Mode::Heat, heat),
+                (
+                    Mode::Science,
+                    Box::new(NotBuilt::new("not built yet", "Folding@home and BOINC come in a later version")),
+                ),
+                (Mode::Mining, Box::new(NotBuilt::new("not built yet", "Miners come in a later version"))),
+            ],
             mode: Mode::Off,
             intensity: (cfg.intensity_pct / 100.0).clamp(0.0, 1.0),
             limits: cfg.guard,
@@ -322,21 +411,38 @@ impl WorkloadManager {
             baseline_w: None,
             added_w: None,
             hint_max_w: None,
-            blocked: None,
+            blocked: Vec::new(),
+            pending_resume: None,
             events: Vec::new(),
         };
         if cfg.on_start == OnStart::Resume && cfg.last_mode != Mode::Off {
-            let mode = cfg.last_mode;
-            if m.mode_availability(mode).is_available() {
-                m.mode = mode;
-                m.event(
-                    Level::Info,
-                    "workload.resume",
-                    format!("Resuming {} mode from the last run (after a guard check)", mode.label()),
-                );
-            }
+            m.pending_resume = Some(cfg.last_mode);
+            m.try_resume();
         }
         m
+    }
+
+    /// Put `workload` behind `mode` (Science, Mining; Heat replaces the heat load).
+    pub fn with_workload(mut self, mode: Mode, workload: Box<dyn Workload>) -> Self {
+        if let Some(slot) = self.slots.iter_mut().find(|(m, _)| *m == mode) {
+            slot.1.stop();
+            slot.1 = workload;
+        }
+        self.try_resume();
+        self
+    }
+
+    fn try_resume(&mut self) {
+        let Some(mode) = self.pending_resume else { return };
+        if self.mode_availability(mode).is_available() {
+            self.pending_resume = None;
+            self.mode = mode;
+            self.event(
+                Level::Info,
+                "workload.resume",
+                format!("Resuming {} mode from the last run (after a guard check)", mode.label()),
+            );
+        }
     }
 
     /// The right heat load for this hub: simulated for `--sim`, else the CPU.
@@ -352,15 +458,32 @@ impl WorkloadManager {
         Arc::new(Mutex::new(self))
     }
 
+    fn slot(&self, mode: Mode) -> Option<&dyn Workload> {
+        self.slots.iter().find(|(m, _)| *m == mode).map(|(_, w)| w.as_ref())
+    }
+
+    fn slot_mut(&mut self, mode: Mode) -> Option<&mut Box<dyn Workload>> {
+        self.slots.iter_mut().find(|(m, _)| *m == mode).map(|(_, w)| w)
+    }
+
+    /// The workload of the current mode.
+    fn current(&self) -> Option<&dyn Workload> {
+        self.slot(self.mode)
+    }
+
     fn mode_availability(&self, mode: Mode) -> Availability {
         match mode {
             Mode::Off => Availability::Available,
-            Mode::Heat => self.heat.availability(),
-            Mode::Science => {
-                Availability::unavailable("not built yet", Some("Folding@home and BOINC come in a later version"))
-            }
-            Mode::Mining => Availability::unavailable("not built yet", Some("Miners come in a later version")),
+            m => self.slot(m).map_or_else(|| Availability::unavailable("unknown mode", None), |w| w.availability()),
         }
+    }
+
+    fn blocked_for(&self, mode: Mode) -> Option<&Blocked> {
+        self.blocked.iter().find(|(m, _)| *m == mode).map(|(_, b)| b)
+    }
+
+    fn any_started(&self) -> bool {
+        self.slots.iter().any(|(_, w)| w.started())
     }
 
     fn event(&mut self, level: Level, kind: &'static str, message: String) {
@@ -384,7 +507,7 @@ impl WorkloadManager {
             if let Availability::Unavailable { reason, .. } = self.mode_availability(m) {
                 return Err(format!("{} mode is not available: {reason}", m.label()));
             }
-            if let (Mode::Heat, Some(b)) = (m, &self.blocked) {
+            if let Some(b) = self.blocked_for(m) {
                 return Err(b.message.clone());
             }
         }
@@ -392,8 +515,9 @@ impl WorkloadManager {
             let new = p / 100.0;
             if (new - self.intensity).abs() > 1e-9 {
                 self.intensity = new;
-                if self.heat.started() {
-                    self.heat.set_intensity(new);
+                let mode = self.mode;
+                if let Some(w) = self.slot_mut(mode).filter(|w| w.started()) {
+                    w.set_intensity(new);
                 }
                 self.event(Level::Info, "workload.intensity", format!("Intensity set to {p:.0} %"));
             }
@@ -401,11 +525,11 @@ impl WorkloadManager {
         if let Some(m) = mode.filter(|m| *m != self.mode) {
             let before = self.mode;
             self.mode = m;
+            self.pending_resume = None;
             self.event(Level::Info, "workload.mode", format!("Mode {} → {}", before.label(), m.label()));
-            if m == Mode::Off {
-                self.stop_heat(ts, "turned off".into());
-                self.state = RunState::Off;
-            }
+            let reason = if m == Mode::Off { "turned off".to_string() } else { format!("switched to {}", m.label()) };
+            self.stop_all(ts, reason);
+            self.state = if m == Mode::Off { RunState::Off } else { RunState::Paused };
         }
         Ok(())
     }
@@ -414,11 +538,18 @@ impl WorkloadManager {
         self.mode
     }
 
-    fn stop_heat(&mut self, ts: f64, reason: String) {
-        if self.heat.started() {
-            self.heat.stop();
+    /// Stop every started workload.
+    fn stop_all(&mut self, ts: f64, reason: String) {
+        let mut stopped = Vec::new();
+        for (_, w) in self.slots.iter_mut().filter(|(_, w)| w.started()) {
+            w.stop();
+            stopped.push(w.label());
+        }
+        if !stopped.is_empty() {
             self.since = None;
-            self.event(Level::Info, "workload.stop", format!("Heat load stopped: {reason}"));
+            for label in stopped {
+                self.event(Level::Info, "workload.stop", format!("{label} stopped: {reason}"));
+            }
             self.stopped = Some(StopInfo { ts, reason });
         }
     }
@@ -433,17 +564,28 @@ impl WorkloadManager {
         ts: f64,
     ) {
         self.limits = cfg.guard;
-        // Can the heat load run here at all? Known even while off, so UIs can say so.
+        for (_, w) in self.slots.iter_mut() {
+            w.poll();
+        }
+        self.try_resume();
+        // Can each mode run here at all? Known even while off, so UIs can say so.
+        let has_temp =
+            |k: &DeviceKind| devices.iter().any(|d| d.kind == *k && d.temp_c.is_some_and(|t| t.value.is_finite()));
         self.blocked = self
-            .heat
-            .heats()
+            .slots
             .iter()
-            .find(|k| !devices.iter().any(|d| d.kind == **k && d.temp_c.is_some_and(|t| t.value.is_finite())))
-            .map(|k| Blocked { code: guard::missing_code(*k), message: guard::missing_message(*k) });
+            .filter_map(|(m, w)| {
+                let k = w.heats().iter().find(|k| !has_temp(k))?;
+                Some((*m, Blocked { code: guard::missing_code(*k), message: guard::missing_message(*k) }))
+            })
+            .collect();
         let age = self.last_tick.map(|t| now.saturating_duration_since(t)).unwrap_or_default();
         let dt = age.as_secs_f64().max(0.0);
         self.last_tick = Some(now);
-        let required: &[DeviceKind] = if self.mode == Mode::Off { &[] } else { self.heat.heats() };
+        let required: &[DeviceKind] = match self.current() {
+            Some(w) if self.mode != Mode::Off => w.heats(),
+            _ => &[],
+        };
         let verdict = self.guard.check(&self.limits, devices, age, required, now);
         if verdict != self.guard_state {
             let same_kind = std::mem::discriminant(&verdict) == std::mem::discriminant(&self.guard_state);
@@ -466,36 +608,52 @@ impl WorkloadManager {
             }
         }
 
+        // Only the current mode's workload may run.
+        let mode = self.mode;
+        let mut strays = Vec::new();
+        for (m, w) in self.slots.iter_mut() {
+            if *m != mode && w.started() {
+                w.stop();
+                strays.push(w.label());
+            }
+        }
+        for label in strays {
+            self.event(Level::Warning, "workload.stop", format!("{label} stopped: not the current mode"));
+        }
+
         let lease = now + std::time::Duration::from_secs_f64(self.limits.stale_after_s);
-        let want = self.mode == Mode::Heat && self.guard_state.is_ok();
+        let want = mode != Mode::Off && self.guard_state.is_ok();
+        let intensity = self.intensity;
         if want {
-            if self.heat.started() {
-                self.heat.set_intensity(self.intensity);
-                self.heat.renew(lease);
+            let failed = self.state == RunState::Failed;
+            let Some(w) = self.slot_mut(mode) else { return };
+            if w.started() {
+                w.set_intensity(intensity);
+                w.renew(lease);
                 self.state = RunState::Running;
-            } else if self.state != RunState::Failed {
-                match self.heat.start(self.intensity, lease) {
+            } else if !failed {
+                let label = w.label();
+                match w.start(intensity, lease) {
                     Ok(()) => {
                         self.state = RunState::Running;
                         self.since = Some(ts);
-                        let label = self.heat.label();
                         self.event(
                             Level::Info,
                             "workload.start",
-                            format!("{label} started at {:.0} %", self.intensity * 100.0),
+                            format!("{label} started at {:.0} %", intensity * 100.0),
                         );
                     }
                     Err(e) => {
                         self.state = RunState::Failed;
-                        self.event(Level::Critical, "workload.failed", format!("Heat load failed to start: {e}"));
+                        self.event(Level::Critical, "workload.failed", format!("{label} failed to start: {e}"));
                         self.stopped = Some(StopInfo { ts, reason: format!("failed to start: {e}") });
                     }
                 }
             }
         } else {
-            if self.heat.started() {
+            if self.any_started() {
                 let reason = self.guard_state.describe();
-                self.stop_heat(ts, reason);
+                self.stop_all(ts, reason);
             }
             self.state = match self.mode {
                 Mode::Off => RunState::Off,
@@ -505,7 +663,7 @@ impl WorkloadManager {
         }
 
         // Added heat = heat now − heat while idle.
-        match (heat_w, self.heat.started()) {
+        match (heat_w, self.any_started()) {
             (Some(h), false) => {
                 let a = if self.baseline_w.is_none() { 1.0 } else { (dt / BASELINE_TAU_S).clamp(0.0, 1.0) };
                 self.baseline_w = Some(self.baseline_w.map_or(h.value, |b| b + a * (h.value - b)));
@@ -516,7 +674,8 @@ impl WorkloadManager {
             }
             (None, _) => self.added_w = None,
         }
-        self.hint_max_w = self.heat.power_hint_w(devices, 1.0);
+        let shown = if mode == Mode::Off { Mode::Heat } else { mode };
+        self.hint_max_w = self.slot(shown).and_then(|w| w.power_hint_w(devices, 1.0));
     }
 
     pub fn take_events(&mut self) -> Vec<WorkloadEvent> {
@@ -525,36 +684,47 @@ impl WorkloadManager {
 
     /// Stop everything now (app shutting down).
     pub fn shutdown(&mut self, ts: f64) {
-        self.stop_heat(ts, "HashHeater is closing".into());
+        self.stop_all(ts, "HashHeater is closing".into());
     }
 
     pub fn status(&self) -> WorkloadStatus {
+        let cur = self.current().filter(|_| self.mode != Mode::Off);
+        let shown = cur.or_else(|| self.slot(Mode::Heat));
         WorkloadStatus {
             mode: self.mode,
             state: self.state,
-            running: self.heat.running(),
+            running: cur.is_some_and(|w| w.running()),
             intensity_pct: self.intensity * 100.0,
-            effective_pct: self.heat.effective() * 100.0,
-            workload: (self.mode == Mode::Heat).then(|| self.heat.label()),
-            threads: self.heat.threads(),
+            effective_pct: cur.map_or(0.0, |w| w.effective()) * 100.0,
+            workload: cur.map(|w| w.label()),
+            threads: shown.and_then(|w| w.threads()),
             guard: self.guard_state.clone(),
             limits: self.limits,
             added_w: self.added_w,
             hint_max_w: self.hint_max_w,
             since: self.since,
             stopped: self.stopped.clone(),
-            blocked: self.blocked.clone(),
-            modes: [Mode::Off, Mode::Heat, Mode::Science, Mode::Mining]
-                .into_iter()
-                .map(|m| ModeInfo { mode: m, availability: self.mode_availability(m) })
+            blocked: self.blocked_for(Mode::Heat).cloned(),
+            modes: std::iter::once(Mode::Off)
+                .chain(MODES)
+                .map(|m| ModeInfo {
+                    mode: m,
+                    availability: self.mode_availability(m),
+                    workload: self.slot(m).filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
+                    blocked: self.blocked_for(m).cloned(),
+                })
                 .collect(),
+            stats: cur.map(|w| w.stats()).unwrap_or_default(),
+            adjustable: shown.is_none_or(|w| w.adjustable()),
         }
     }
 }
 
 impl Drop for WorkloadManager {
     fn drop(&mut self) {
-        self.heat.stop();
+        for (_, w) in self.slots.iter_mut() {
+            w.stop();
+        }
     }
 }
 
@@ -731,6 +901,110 @@ mod tests {
         m.set(Some(Mode::Heat), None, 0.0).unwrap();
         tick(&mut m, 50.0, t0 + Duration::from_secs(2), 100.0);
         assert_eq!(p.starts.load(Ordering::SeqCst), 1);
+    }
+
+    /// A GPU-only workload (like a miner) around the CPU fake.
+    struct GpuFake(Fake);
+    impl Workload for GpuFake {
+        fn kind(&self) -> WorkloadKind {
+            WorkloadKind::Miner
+        }
+        fn label(&self) -> String {
+            "gpu fake".into()
+        }
+        fn availability(&self) -> Availability {
+            Availability::Available
+        }
+        fn heats(&self) -> &'static [DeviceKind] {
+            &[DeviceKind::Gpu]
+        }
+        fn start(&mut self, i: f64, l: Instant) -> anyhow::Result<()> {
+            self.0.start(i, l)
+        }
+        fn set_intensity(&mut self, i: f64) {
+            self.0.set_intensity(i)
+        }
+        fn renew(&mut self, l: Instant) {
+            self.0.renew(l)
+        }
+        fn stop(&mut self) {
+            self.0.stop()
+        }
+        fn running(&self) -> bool {
+            self.0.running()
+        }
+        fn effective(&self) -> f64 {
+            self.0.effective()
+        }
+        fn stats(&self) -> Vec<WorkStat> {
+            vec![WorkStat { id: "hashrate".into(), label: "Hashrate".into(), value: 42.0, unit: "MH/s".into() }]
+        }
+        fn adjustable(&self) -> bool {
+            false
+        }
+    }
+
+    fn gpu_box(t: f64) -> Vec<DeviceSample> {
+        let mut d = cpu(50.0);
+        d[0].temp_c = None; // like a Mac before the SMC provider
+        let mut g = DeviceSample::new("gpu:0", DeviceKind::Gpu, "GPU");
+        g.temp_c = Some(Reading::measured(t));
+        d.push(g);
+        d
+    }
+
+    #[test]
+    fn gpu_workload_runs_without_a_cpu_temperature() {
+        let (m, heat, t0) = setup();
+        let gp = Probe::default();
+        let mut m = m.with_workload(Mode::Mining, Box::new(GpuFake(Fake(gp.clone(), 0.0))));
+        let cfg = WorkloadConfig::default();
+        m.tick(&gpu_box(60.0), None, &cfg, t0, 0.0);
+        let st = m.status();
+        assert_eq!(st.blocked.as_ref().map(|b| b.code), Some("no_cpu_temp"));
+        let mining = st.modes.iter().find(|x| x.mode == Mode::Mining).unwrap();
+        assert!(mining.blocked.is_none());
+        assert_eq!(mining.workload.as_deref(), Some("gpu fake"));
+        assert!(m.set(Some(Mode::Heat), None, 0.0).is_err());
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        m.tick(&gpu_box(60.0), None, &cfg, t0 + Duration::from_secs(1), 1.0);
+        assert_eq!(gp.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(heat.starts.load(Ordering::SeqCst), 0);
+        let st = m.status();
+        assert!(st.running && !st.adjustable);
+        assert_eq!(st.stats[0].value, 42.0);
+        // GPU too hot: the guard stops it.
+        m.tick(&gpu_box(95.0), None, &cfg, t0 + Duration::from_secs(2), 2.0);
+        assert_eq!(gp.stops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn switching_modes_stops_the_previous_workload() {
+        let (m, heat, t0) = setup();
+        let gp = Probe::default();
+        let mut m = m.with_workload(Mode::Mining, Box::new(GpuFake(Fake(gp.clone(), 0.0))));
+        let cfg = WorkloadConfig::default();
+        let mut d = cpu(50.0);
+        d.extend(gpu_box(55.0).into_iter().skip(1));
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        m.tick(&d, None, &cfg, t0, 0.0);
+        assert!(heat.on.load(Ordering::SeqCst));
+        m.set(Some(Mode::Mining), None, 1.0).unwrap();
+        assert!(!heat.on.load(Ordering::SeqCst), "heat stopped at once");
+        m.tick(&d, None, &cfg, t0 + Duration::from_secs(1), 1.0);
+        assert!(gp.on.load(Ordering::SeqCst));
+        m.set(Some(Mode::Off), None, 2.0).unwrap();
+        assert!(!gp.on.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resume_waits_for_a_workload_added_later() {
+        let cfg = WorkloadConfig { on_start: OnStart::Resume, last_mode: Mode::Mining, ..Default::default() };
+        let p = Probe::default();
+        let m = WorkloadManager::new(Box::new(Fake(p.clone(), 0.0)), &cfg);
+        assert_eq!(m.mode(), Mode::Off);
+        let m = m.with_workload(Mode::Mining, Box::new(GpuFake(Fake(Probe::default(), 0.0))));
+        assert_eq!(m.mode(), Mode::Mining);
     }
 
     #[test]

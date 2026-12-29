@@ -104,7 +104,18 @@ export interface WorkloadStatus {
   stopped: { ts: number; reason: string } | null
   /** Why the heat load can't start here (e.g. code "no_cpu_temp"); missing from older cores. */
   blocked?: { code: string; message: string } | null
-  modes: { mode: WorkloadMode; availability: Availability }[]
+  modes: {
+    mode: WorkloadMode
+    availability: Availability
+    /** The workload behind the mode, e.g. "Folding@home"; missing from older cores. */
+    workload?: string | null
+    /** A temperature this mode needs is missing; missing from older cores. */
+    blocked?: { code: string; message: string } | null
+  }[]
+  /** What the running workload achieves (hashrate, points…); missing from older cores. */
+  stats?: { id: string; label: string; value: number; unit: string }[]
+  /** Whether intensity does anything for this mode; missing from older cores. */
+  adjustable?: boolean
 }
 
 /** One message from the core, sent every second. */

@@ -43,7 +43,15 @@
     { mode: 'mining', label: 'Mining', icon: '⛏️' },
   ]
   const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
-  const blockedFor = (m: WorkloadMode) => (m === 'heat' && w?.mode !== 'heat' ? (w?.blocked ?? null) : null)
+  const modeInfo = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)
+  const blockedFor = (m: WorkloadMode) => {
+    if (w?.mode === m) return null
+    const info = modeInfo(m)
+    if (info && 'blocked' in info) return info.blocked ?? null
+    return m === 'heat' ? (w?.blocked ?? null) : null
+  }
+  const curBlocked = $derived(w ? (w.mode === 'off' ? blockedFor('heat') : (modeInfo(w.mode)?.blocked ?? null)) : null)
+  const fmtStat = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2))
   const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available' && !blockedFor(m)
   const modeHint = (m: WorkloadMode) => {
     const b = blockedFor(m)
@@ -147,7 +155,7 @@
           <p class="warn">{w.stopped?.reason}</p>
         {:else}
           <div class="big off">Off</div>
-          {#if w.blocked}
+          {#if curBlocked}
             <p class="warn">The heat load can't start on this machine — see below.</p>
           {:else}
             <p class="muted">Nothing is running. Pick Heat to turn spare power into warmth.</p>
@@ -167,18 +175,29 @@
           <button
             class={['mode', { active: w.mode === m.mode }]}
             disabled={busy || !modeReady(m.mode)}
-            title={modeHint(m.mode) || m.label}
+            title={modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
             onclick={() => send({ mode: m.mode })}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if availability(m.mode)?.state === 'unavailable'}<small>soon</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if availability(m.mode)?.state === 'unavailable'}<small>{modeInfo(m.mode)?.workload ? 'set up' : 'soon'}</small>{/if}
           </button>
         {/each}
       </div>
 
-      {#if w.blocked}
-        <div class="blocked" role="status">⚠ {w.blocked.message}</div>
+      {#if curBlocked}
+        <div class="blocked" role="status">⚠ {curBlocked.message}</div>
       {/if}
 
+      {#if w.stats?.length}
+        <ul class="stats">
+          {#each w.stats as st (st.id)}
+            <li><span class="muted small">{st.label}</span><b class="num">{fmtStat(st.value)} <small>{st.unit}</small></b></li>
+          {/each}
+        </ul>
+      {/if}
+
+      {#if w.adjustable === false}
+        <p class="muted small">{w.workload ?? 'This workload'} runs at full power when on; the guard still stops it if a part gets too hot.</p>
+      {:else}
       <label class="slider">
         <span>Intensity <b class="num">{Math.round(intensity)} %</b></span>
         <input
@@ -198,6 +217,7 @@
         Changes ramp smoothly over a few seconds; turning off is immediate.
         {#if w.threads}Uses {w.threads} CPU threads at the lowest priority.{/if}
       </p>
+      {/if}
       {#if core?.workload}
         <label class="onstart">
           <span>When HashHeater starts</span>
@@ -225,8 +245,8 @@
 
       <section class="card">
         <h3>Component guard</h3>
-        {#if w.blocked && w.guard.state === 'ok'}
-          <p class="warn">⚠ A temperature the heat load needs is missing ({w.blocked.code}) — blocked.</p>
+        {#if curBlocked && w.guard.state === 'ok'}
+          <p class="warn">⚠ A temperature this mode needs is missing ({curBlocked.code}) — blocked.</p>
         {:else}
           <p class={w.guard.state === 'ok' ? 'ok' : 'warn'}>{w.guard.state === 'ok' ? '✓ ' : '⚠ '}{describeGuard(w.guard)}</p>
         {/if}
@@ -303,6 +323,9 @@
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
   .dot.on { background: var(--ember); box-shadow: 0 0 10px var(--ember); }
   .modes { display: flex; gap: 10px; flex-wrap: wrap; }
+  .stats { list-style: none; padding: 0; margin: 14px 0 0; display: flex; gap: 22px; flex-wrap: wrap; }
+  .stats li { display: flex; flex-direction: column; gap: 2px; }
+  .stats b { font-size: 1.3rem; }
   button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
   button:hover:not(:disabled) { color: var(--text); }
   button:disabled { opacity: 0.45; cursor: default; }
