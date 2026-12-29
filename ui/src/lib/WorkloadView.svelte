@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, getConfig, getToken, putConfig, setWorkload, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
+  import ScienceSetup from './ScienceSetup.svelte'
   import type { DeviceSample, GuardLimits, Snapshot, WorkloadMode } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
@@ -230,6 +231,7 @@
       {#if message}<p class="warn">{message}</p>{/if}
     </section>
 
+    <ScienceSetup {snap} {live} />
     <div class="grid">
       <section class="card">
         <h3>Status</h3>

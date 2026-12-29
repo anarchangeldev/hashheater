@@ -169,9 +169,18 @@ async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot, loc
     }
 }
 
-async fn get_config(State(st): State<AppState>) -> Response {
+async fn get_config(State(st): State<AppState>, peer: Peer) -> Response {
     let Ok(c) = st.config.read().map(|c| c.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    Json(full_config_json(&c)).into_response()
+    Json(config_for(&c, &peer)).into_response()
+}
+
+/// The Folding@home passkey is a secret: only this machine sees it.
+fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
+    let mut v = full_config_json(c);
+    if !is_local(peer) {
+        v["workload"]["folding"]["passkey"] = serde_json::json!("");
+    }
+    v
 }
 
 /// The config file leaves out heat values that equal the detected defaults;
@@ -186,7 +195,12 @@ fn full_config_json(c: &Config) -> serde_json::Value {
     v
 }
 
-async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new): Json<Config>) -> Response {
+async fn put_config(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(mut new): Json<Config>,
+) -> Response {
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
@@ -197,6 +211,10 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new
         // The heat load intensity is set through /api/workload.
         new.workload.intensity_pct = current.workload.intensity_pct;
         new.workload.last_mode = current.workload.last_mode;
+        // Other machines never see the passkey, so they send it back empty.
+        if !is_local(&peer) && new.workload.folding.passkey.is_empty() {
+            new.workload.folding.passkey = current.workload.folding.passkey.clone();
+        }
         // Choosing a room sensor is a setting; its learned offset is not.
         if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
             new.room_sensor = current.room_sensor.clone();
@@ -217,7 +235,7 @@ async fn put_config(State(st): State<AppState>, headers: HeaderMap, Json(mut new
         Ok(mut c) => *c = new.clone(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-    Json(full_config_json(&new)).into_response()
+    Json(config_for(&new, &peer)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -582,6 +600,41 @@ mod tests {
         assert_eq!(saved.room.target_c, 21.0);
         assert!(saved.fleet.enabled);
         assert_eq!(saved.fleet.networks, vec!["192.168.1.0/24".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn folding_passkey_stays_on_this_machine() {
+        use axum::extract::ConnectInfo;
+        let key = "0123456789abcdef0123456789abcdef";
+        let state = state_with_snapshot();
+        state.config.write().unwrap().workload.folding.passkey = key.into();
+        let app = router(state.clone(), UiSource::None);
+        let with_peer = |mut r: HttpRequest<Body>, from: &str| {
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
+            r
+        };
+        let get = |from: &str| {
+            with_peer(HttpRequest::get("/api/config").header("host", "localhost").body(Body::empty()).unwrap(), from)
+        };
+        let (_, body) = call(app.clone(), get("192.168.1.30:50000")).await;
+        assert!(!body.contains(key), "LAN peers never see the passkey");
+        let (_, body) = call(app.clone(), get("127.0.0.1:50000")).await;
+        assert!(body.contains(key), "this machine does");
+        // A LAN peer saves settings back with the passkey blank: it is kept.
+        let mut cfg = state.config.read().unwrap().clone();
+        cfg.workload.folding.passkey.clear();
+        cfg.workload.folding.user = "someone".into();
+        let put = HttpRequest::put("/api/config")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", "x".repeat(48)))
+            .body(Body::from(serde_json::to_string(&cfg).unwrap()))
+            .unwrap();
+        let (st, body) = call(app, with_peer(put, "192.168.1.30:50000")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!body.contains(key));
+        let saved = state.config.read().unwrap().workload.folding.clone();
+        assert_eq!((saved.user.as_str(), saved.passkey.as_str()), ("someone", key));
     }
 
     #[tokio::test]

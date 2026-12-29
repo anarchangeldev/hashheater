@@ -72,7 +72,17 @@ export interface CoreConfig {
     /** 'off' = heating is always off after a start; 'resume' = back to the last mode. */
     on_start?: 'off' | 'resume'
     last_mode?: WorkloadMode
+    /** Science mode identity; missing from older cores. The passkey reads back empty on other machines. */
+    folding?: FoldingSettings
   }
+}
+
+export interface FoldingSettings {
+  user: string
+  team: number | null
+  passkey: string
+  /** Write user, team and passkey into the Folding@home client. */
+  set_on_client: boolean
 }
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()

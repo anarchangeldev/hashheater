@@ -1,0 +1,1052 @@
+//! Science mode: Folding@home through its own client (fah-client v8).
+//!
+//! HashHeater does not fold itself. The user installs the official client
+//! (<https://foldingathome.org/start-folding/>); it runs as its own service
+//! and listens on `ws://127.0.0.1:7396/api/websocket` (no auth, loopback
+//! only, and no `Origin` header from a native client). HashHeater only tells
+//! it to fold or pause and reads what it reports.
+//!
+//! Wire format (fah-client-bastet 8.3+, checked against 8.5.6):
+//! - on connect the client sends its whole state: `{info, config, groups, units}`;
+//! - then updates as arrays `[path…, key, value]` (`null` deletes, a list
+//!   index equal to the length appends, `-2` extends a list), and the bare
+//!   string `"ping"` every 15 s of silence;
+//! - commands: `{"cmd":"state","state":"fold"|"pause","time":<ISO UTC>}`,
+//!   `{"cmd":"config","config":{...},"time":…}`. The client drops a command
+//!   whose `time` is not later (1 s resolution) than the last one of the same
+//!   kind, so every command gets a strictly later second.
+//!
+//! Safety:
+//! - A background thread owns the connection, so [`Workload::poll`] never
+//!   blocks the engine tick.
+//! - Dead man's switch: folding runs only while the engine renews the lease.
+//!   If it runs out (engine hung), the thread pauses the client itself.
+//! - The client keeps folding when its controller disconnects, so a crash of
+//!   HashHeater can't pause it. A marker file says "HashHeater started this";
+//!   while it exists, the next HashHeater pauses the client as soon as it
+//!   connects. A clean stop pauses at once and removes the marker.
+//! - HashHeater only ever pauses folding it started: folding the user runs on
+//!   their own is left alone.
+
+use super::{WorkStat, Workload, WorkloadKind};
+use crate::sensors::{Availability, DeviceKind};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Where fah-client listens by default.
+pub const DEFAULT_ADDR: &str = "127.0.0.1:7396";
+/// Official download page.
+pub const DOWNLOAD_URL: &str = "https://foldingathome.org/start-folding/";
+/// Older clients have another config model (no resource groups).
+const MIN_VERSION: (u32, u32) = (8, 3);
+
+/// Folding@home identity, saved in the config file.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FoldingConfig {
+    /// Folding@home user name; empty = leave the client's as it is.
+    pub user: String,
+    /// Team number; `None` = leave the client's as it is.
+    pub team: Option<u32>,
+    /// Passkey (32 hex characters) — a secret: never logged, never sent to
+    /// other machines; empty = leave the client's as it is.
+    pub passkey: String,
+    /// Write user, team and passkey into the client.
+    pub set_on_client: bool,
+}
+
+impl std::fmt::Debug for FoldingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FoldingConfig")
+            .field("user", &self.user)
+            .field("team", &self.team)
+            .field("passkey", &if self.passkey.is_empty() { "" } else { "<redacted>" })
+            .field("set_on_client", &self.set_on_client)
+            .finish()
+    }
+}
+
+impl FoldingConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.user.chars().count() > 100 || self.user.chars().any(char::is_control) {
+            return Err("Folding@home user name: at most 100 characters, no control characters".into());
+        }
+        if self.team.is_some_and(|t| t > i32::MAX as u32) {
+            return Err("Folding@home team number is too large".into());
+        }
+        if !self.passkey.is_empty()
+            && !(self.passkey.len() == 32 && self.passkey.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err("Folding@home passkey must be 32 hexadecimal characters".into());
+        }
+        Ok(())
+    }
+
+    /// The `config` part of a config command, or `None` if nothing to set.
+    fn client_config(&self) -> Option<Value> {
+        let mut c = serde_json::Map::new();
+        if !self.user.trim().is_empty() {
+            c.insert("user".into(), json!(self.user.trim()));
+        }
+        if let Some(t) = self.team {
+            c.insert("team".into(), json!(t));
+        }
+        if !self.passkey.is_empty() {
+            c.insert("passkey".into(), json!(self.passkey.to_ascii_lowercase()));
+        }
+        (!c.is_empty()).then_some(Value::Object(c))
+    }
+}
+
+// ---------------------------------------------------------------- state ----
+
+/// Apply one message from the client to the mirrored state.
+fn apply_message(state: &mut Value, msg: Value) {
+    match msg {
+        Value::Object(_) => *state = msg, // full state
+        Value::Array(update) => apply_update(state, update),
+        _ => {} // "ping"
+    }
+}
+
+/// `[path…, key, value]`, like the official web control's applier.
+fn apply_update(state: &mut Value, mut update: Vec<Value>) {
+    if update.len() < 2 {
+        return;
+    }
+    let value = update.pop().unwrap_or(Value::Null);
+    let key = update.pop().unwrap_or(Value::Null);
+    let mut obj = state;
+    for (i, step) in update.iter().enumerate() {
+        let next_is_index = update.get(i + 1).unwrap_or(&key).is_i64();
+        let fresh = || if next_is_index { Value::Array(Vec::new()) } else { Value::Object(Default::default()) };
+        obj = match (obj, step) {
+            (Value::Object(m), Value::String(k)) => m.entry(k.clone()).or_insert_with(fresh),
+            (Value::Array(a), Value::Number(n)) => match n.as_u64().and_then(|i| a.get_mut(i as usize)) {
+                Some(v) => v,
+                None => return,
+            },
+            (o @ Value::Null, Value::String(k)) => {
+                *o = Value::Object(Default::default());
+                o.as_object_mut().map(|m| m.entry(k.clone()).or_insert_with(fresh)).expect("just made")
+            }
+            _ => return,
+        };
+    }
+    match (obj, key) {
+        (Value::Array(a), Value::Number(n)) => match n.as_i64() {
+            Some(-2) => {
+                if let Value::Array(more) = value {
+                    a.extend(more);
+                }
+            }
+            Some(-1) => a.push(value),
+            Some(i) if i >= 0 => {
+                let i = i as usize;
+                if value.is_null() {
+                    if i < a.len() {
+                        a.remove(i);
+                    }
+                } else if i < a.len() {
+                    a[i] = value;
+                } else if i == a.len() {
+                    a.push(value);
+                }
+            }
+            _ => {}
+        },
+        (Value::Object(m), Value::String(k)) => {
+            if value.is_null() {
+                m.remove(&k);
+            } else {
+                m.insert(k, value);
+            }
+        }
+        (o @ Value::Null, Value::String(k)) if !value.is_null() => {
+            let mut m = serde_json::Map::new();
+            m.insert(k, value);
+            *o = Value::Object(m);
+        }
+        _ => {}
+    }
+}
+
+/// What the client uses for folding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Resources {
+    pub cpus: bool,
+    pub gpus: bool,
+}
+
+/// The parts of the client's state HashHeater cares about.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClientView {
+    pub version: String,
+    /// Some group is set to fold (not paused).
+    pub folding: bool,
+    pub resources: Resources,
+    /// Points per day of the units running right now.
+    pub ppd: f64,
+    /// Progress of the main running unit, 0..1.
+    pub progress: Option<f64>,
+    /// Its remaining time, s.
+    pub eta_s: Option<f64>,
+    pub units_running: usize,
+    /// Credited units in the client's log.
+    pub units_done: Option<usize>,
+    /// The client's user and team (not the passkey).
+    pub user: String,
+    pub team: Option<u64>,
+}
+
+fn parse_version(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.split('.');
+    Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))
+}
+
+/// `"1d 3h"`, `"2h 15m"`, `"5m 30s"`, `"45s"` → seconds.
+fn parse_eta(s: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut any = false;
+    for tok in s.split_whitespace() {
+        let (num, unit) = tok.split_at(tok.find(|c: char| c.is_ascii_alphabetic())?);
+        let n: f64 = num.parse().ok()?;
+        total += n * match unit {
+            "d" => 86_400.0,
+            "h" => 3600.0,
+            "m" => 60.0,
+            "s" => 1.0,
+            _ => return None,
+        };
+        any = true;
+    }
+    any.then_some(total)
+}
+
+fn summarize(state: &Value) -> ClientView {
+    let info = &state["info"];
+    let groups: Vec<&Value> =
+        state["groups"].as_object().map(|g| g.values().map(|g| &g["config"]).collect()).unwrap_or_default();
+    // Before 8.3 settings lived in the top-level config.
+    let groups = if groups.is_empty() { vec![&state["config"]] } else { groups };
+    let supported = |id: &str| info["gpus"][id]["supported"].as_bool().unwrap_or(false);
+    let mut resources = Resources::default();
+    let mut folding = false;
+    for g in &groups {
+        let paused = g["paused"].as_bool().unwrap_or(true);
+        folding |= !paused;
+        resources.cpus |= g["cpus"].as_u64().unwrap_or(0) > 0;
+        resources.gpus |= g["gpus"]
+            .as_object()
+            .is_some_and(|m| m.iter().any(|(id, v)| v["enabled"].as_bool().unwrap_or(false) && supported(id)));
+    }
+    let units = state["units"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let running: Vec<&Value> =
+        units.iter().filter(|u| u["state"] == "RUN" && u.get("pause_reason").is_none_or(Value::is_null)).collect();
+    let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
+    let main =
+        running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
+    let units_done = state["wus"].as_array().map(|w| w.iter().filter(|u| u["result"] == "credited").count());
+    ClientView {
+        version: info["version"].as_str().unwrap_or_default().to_string(),
+        folding,
+        resources,
+        ppd,
+        progress: main.and_then(|u| u["wu_progress"].as_f64()),
+        eta_s: main.and_then(|u| u["eta"].as_str()).and_then(parse_eta),
+        units_running: running.len(),
+        units_done,
+        user: state["config"]["user"].as_str().unwrap_or_default().to_string(),
+        team: state["config"]["team"].as_u64(),
+    }
+}
+
+// ------------------------------------------------------------- commands ----
+
+/// Unix seconds → `2026-12-29T12:00:00.000Z`.
+fn iso_utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Gives every command of a kind a strictly later second than the last one.
+#[derive(Default)]
+struct Clock {
+    state: u64,
+    config: u64,
+}
+
+impl Clock {
+    fn next(last: &mut u64) -> String {
+        let t = unix_secs().max(*last + 1);
+        *last = t;
+        iso_utc(t)
+    }
+    fn state_cmd(&mut self, state: &str) -> Value {
+        json!({"cmd": "state", "state": state, "time": Self::next(&mut self.state)})
+    }
+    fn config_cmd(&mut self, config: Value) -> Value {
+        json!({"cmd": "config", "config": config, "time": Self::next(&mut self.config)})
+    }
+}
+
+// --------------------------------------------------------------- worker ----
+
+#[derive(Default)]
+struct Inner {
+    // Set by the workload.
+    started: bool,
+    lease: Option<Instant>,
+    settings: FoldingConfig,
+    exit: bool,
+    // Set by the worker.
+    connected: bool,
+    view: ClientView,
+    /// HashHeater set the client folding and hasn't seen it pause yet.
+    owned: bool,
+    /// Pause commands sent (for `stop` to wait on).
+    pauses_sent: u64,
+    error: Option<String>,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What the worker should send now.
+#[derive(Debug, PartialEq)]
+enum Action {
+    Fold,
+    Pause,
+    /// Folding stopped as wanted: forget we own it.
+    Release,
+    Nothing,
+}
+
+/// Pure decision: should the client fold or pause?
+fn decide(started: bool, leased: bool, owned: bool, folding: bool) -> Action {
+    if started && leased {
+        if folding {
+            Action::Nothing
+        } else {
+            Action::Fold
+        }
+    } else if owned {
+        if folding {
+            Action::Pause
+        } else {
+            Action::Release
+        }
+    } else {
+        Action::Nothing
+    }
+}
+
+type Socket = tungstenite::WebSocket<TcpStream>;
+
+const READ_TIMEOUT: Duration = Duration::from_millis(200);
+const RETRY: Duration = Duration::from_secs(2);
+/// The client pings every 15 s; this much silence means it is gone.
+const SILENCE: Duration = Duration::from_secs(40);
+/// Re-send fold/pause if the client didn't follow (someone else paused it).
+const RESEND: Duration = Duration::from_secs(10);
+
+fn connect(addr: SocketAddr) -> Result<Socket, String> {
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).ok();
+    let url = format!("ws://{addr}/api/websocket");
+    let (ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
+    ws.get_ref().set_read_timeout(Some(READ_TIMEOUT)).map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+fn send(ws: &mut Socket, v: &Value) -> Result<(), String> {
+    ws.send(tungstenite::Message::Text(v.to_string().into())).map_err(|e| e.to_string())
+}
+
+fn set_marker(path: &Option<PathBuf>, owned: bool) {
+    let Some(p) = path else { return };
+    if owned {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, b"HashHeater set Folding@home folding; pause it if HashHeater is not running it\n");
+    } else {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn worker(shared: Arc<Shared>, addr: SocketAddr, marker: Option<PathBuf>) {
+    let mut clock = Clock::default();
+    loop {
+        if shared.lock().exit {
+            return;
+        }
+        let mut ws = match connect(addr) {
+            Ok(ws) => ws,
+            Err(e) => {
+                let mut g = shared.lock();
+                g.connected = false;
+                g.error = Some(e);
+                let _ = shared.wake.wait_timeout(g, RETRY);
+                continue;
+            }
+        };
+        if let Err(e) = session(&shared, &mut ws, &mut clock, &marker) {
+            shared.lock().error = Some(e);
+        }
+        let _ = ws.close(None);
+        let _ = ws.flush();
+        let mut g = shared.lock();
+        g.connected = false;
+        if g.exit {
+            return;
+        }
+        let _ = shared.wake.wait_timeout(g, RETRY);
+    }
+}
+
+/// One connection: mirror the state, follow the lease. Returns on error or exit.
+fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<PathBuf>) -> Result<(), String> {
+    let mut state = Value::Null;
+    let mut last_msg = Instant::now();
+    let mut last_fold: Option<Instant> = None;
+    let mut last_pause: Option<Instant> = None;
+    let mut applied: Option<FoldingConfig> = None;
+    send(ws, &json!({"cmd": "wus", "enable": true}))?;
+    loop {
+        match ws.read() {
+            Ok(tungstenite::Message::Text(t)) => {
+                last_msg = Instant::now();
+                if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                    apply_message(&mut state, v);
+                }
+            }
+            Ok(tungstenite::Message::Close(_)) => return Err("Folding@home client closed the connection".into()),
+            Ok(_) => last_msg = Instant::now(),
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if last_msg.elapsed() > SILENCE {
+            return Err("Folding@home client went silent".into());
+        }
+        let have_state = state.get("info").is_some();
+        let view = if have_state { summarize(&state) } else { ClientView::default() };
+        let mut g = shared.lock();
+        g.connected = have_state;
+        if !have_state {
+            continue;
+        }
+        g.error = None;
+        let now = Instant::now();
+        let leased = g.lease.is_some_and(|l| now < l);
+        let action = if g.exit {
+            decide(false, false, g.owned, view.folding)
+        } else {
+            decide(g.started, leased, g.owned, view.folding)
+        };
+        let due = |last: Option<Instant>| last.is_none_or(|t| now.duration_since(t) >= RESEND);
+        let settings = g.settings.clone();
+        let exiting = g.exit;
+        g.view = view;
+        match action {
+            Action::Fold if due(last_fold) => {
+                if !g.owned {
+                    g.owned = true;
+                    set_marker(marker, true);
+                }
+                drop(g);
+                last_fold = Some(now);
+                last_pause = None;
+                send(ws, &clock.state_cmd("fold"))?;
+            }
+            Action::Pause if due(last_pause) => {
+                drop(g);
+                last_pause = Some(now);
+                last_fold = None;
+                send(ws, &clock.state_cmd("pause"))?;
+                shared.lock().pauses_sent += 1;
+                shared.wake.notify_all();
+            }
+            Action::Release => {
+                g.owned = false;
+                set_marker(marker, false);
+                drop(g);
+                shared.wake.notify_all();
+                if exiting {
+                    return Ok(());
+                }
+            }
+            Action::Nothing if exiting => return Ok(()),
+            _ => drop(g),
+        }
+        // Identity: once per change and connection.
+        if settings.set_on_client && applied.as_ref() != Some(&settings) {
+            if let Some(c) = settings.client_config() {
+                send(ws, &clock.config_cmd(c))?;
+            }
+            applied = Some(settings);
+        }
+    }
+}
+
+// ------------------------------------------------------------- workload ----
+
+/// Folding@home through the user's own fah-client.
+pub struct FoldingAtHome {
+    shared: Arc<Shared>,
+    handle: Option<JoinHandle<()>>,
+    /// Copies from the worker, refreshed in `poll`.
+    connected: bool,
+    view: ClientView,
+    owned: bool,
+    error: Option<String>,
+}
+
+impl FoldingAtHome {
+    /// Talks to the client on this machine; remembers what it started in
+    /// HashHeater's data folder.
+    pub fn new() -> Self {
+        let marker = crate::config::data_dir().map(|d| d.join("folding-started"));
+        Self::with(DEFAULT_ADDR.parse().expect("valid address"), marker)
+    }
+
+    /// `marker`: file that survives a crash of HashHeater (`None` = none).
+    pub fn with(addr: SocketAddr, marker: Option<PathBuf>) -> Self {
+        // Started by a HashHeater that didn't stop cleanly: pause it on connect.
+        let owned = marker.as_ref().is_some_and(|p| p.exists());
+        let shared =
+            Arc::new(Shared { inner: Mutex::new(Inner { owned, ..Default::default() }), wake: Condvar::new() });
+        let s = shared.clone();
+        let handle =
+            std::thread::Builder::new().name("hashheater-folding".into()).spawn(move || worker(s, addr, marker)).ok();
+        Self { shared, handle, connected: false, view: ClientView::default(), owned, error: None }
+    }
+
+    /// The client's state as last seen.
+    pub fn view(&self) -> &ClientView {
+        &self.view
+    }
+
+    fn refresh(&mut self) {
+        let g = self.shared.lock();
+        self.connected = g.connected;
+        self.view = g.view.clone();
+        self.owned = g.owned;
+        self.error = g.error.clone();
+    }
+
+    /// Wait (bounded) until the worker has paused what HashHeater started.
+    fn wait_paused(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut g = self.shared.lock();
+        let sent = g.pauses_sent;
+        while g.connected && g.owned && g.pauses_sent == sent {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            g = self.shared.wake.wait_timeout(g, left).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+}
+
+impl Default for FoldingAtHome {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Workload for FoldingAtHome {
+    fn kind(&self) -> WorkloadKind {
+        WorkloadKind::FoldingAtHome
+    }
+
+    fn label(&self) -> String {
+        if self.view.version.is_empty() {
+            "Folding@home".into()
+        } else {
+            format!("Folding@home {}", self.view.version)
+        }
+    }
+
+    fn availability(&self) -> Availability {
+        if !self.connected {
+            return Availability::Unavailable {
+                reason: "Folding@home client not running".into(),
+                hint: Some(format!(
+                    "Install the official Folding@home client from {DOWNLOAD_URL} and start it; \
+                     HashHeater finds it on {DEFAULT_ADDR} by itself."
+                )),
+            };
+        }
+        match parse_version(&self.view.version) {
+            Some(v) if v >= MIN_VERSION => {}
+            _ => {
+                return Availability::Unavailable {
+                    reason: format!("Folding@home client {} is too old", self.view.version),
+                    hint: Some(format!("Update it to version 8.3 or newer from {DOWNLOAD_URL}")),
+                }
+            }
+        }
+        if !self.view.resources.cpus && !self.view.resources.gpus {
+            return Availability::unavailable(
+                "Folding@home has no CPU or GPU enabled",
+                Some("Enable CPUs or a GPU in the Folding@home client's settings"),
+            );
+        }
+        Availability::Available
+    }
+
+    fn heats(&self) -> &'static [DeviceKind] {
+        match self.view.resources {
+            Resources { cpus: true, gpus: true } => &[DeviceKind::Cpu, DeviceKind::Gpu],
+            Resources { cpus: false, gpus: true } => &[DeviceKind::Gpu],
+            Resources { cpus: true, gpus: false } => &[DeviceKind::Cpu],
+            // Unknown: insist on both.
+            Resources { cpus: false, gpus: false } => &[DeviceKind::Cpu, DeviceKind::Gpu],
+        }
+    }
+
+    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+        self.refresh();
+        if !self.connected {
+            anyhow::bail!("the Folding@home client is not running");
+        }
+        let mut g = self.shared.lock();
+        g.started = true;
+        g.lease = Some(lease);
+        drop(g);
+        self.shared.wake.notify_all();
+        Ok(())
+    }
+
+    fn set_intensity(&mut self, _intensity: f64) {}
+
+    fn renew(&mut self, until: Instant) {
+        self.shared.lock().lease = Some(until);
+    }
+
+    fn stop(&mut self) {
+        let mut g = self.shared.lock();
+        let was = g.started;
+        g.started = false;
+        g.lease = None;
+        drop(g);
+        if was {
+            self.shared.wake.notify_all();
+            // The worker reads every 200 ms; a pause goes out well within this.
+            self.wait_paused(Duration::from_secs(1));
+        }
+    }
+
+    fn running(&self) -> bool {
+        let g = self.shared.lock();
+        g.started && g.lease.is_some_and(|l| Instant::now() < l)
+    }
+
+    fn started(&self) -> bool {
+        self.shared.lock().started
+    }
+
+    fn effective(&self) -> f64 {
+        if self.running() && self.view.folding {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    fn configure(&mut self, cfg: &super::WorkloadConfig) {
+        let mut g = self.shared.lock();
+        if g.settings != cfg.folding {
+            g.settings = cfg.folding.clone();
+        }
+    }
+
+    fn poll(&mut self) {
+        self.refresh();
+    }
+
+    fn stats(&self) -> Vec<WorkStat> {
+        if !self.connected {
+            return Vec::new();
+        }
+        let stat = |id: &str, label: &str, value: f64, unit: &str| WorkStat {
+            id: id.into(),
+            label: label.into(),
+            value,
+            unit: unit.into(),
+        };
+        let mut out = vec![stat("ppd", "Points per day", self.view.ppd, "PPD")];
+        if let Some(n) = self.view.units_done {
+            out.push(stat("units_done", "Work units done", n as f64, "WU"));
+        }
+        if let Some(p) = self.view.progress {
+            out.push(stat("progress", "Current unit", p * 100.0, "%"));
+        }
+        if let Some(e) = self.view.eta_s {
+            out.push(stat("eta", "Unit ETA", e / 60.0, "min"));
+        }
+        out
+    }
+
+    fn adjustable(&self) -> bool {
+        false
+    }
+}
+
+impl Drop for FoldingAtHome {
+    fn drop(&mut self) {
+        self.stop();
+        self.shared.lock().exit = true;
+        self.shared.wake.notify_all();
+        if let Some(h) = self.handle.take() {
+            // Exits after pausing what it started, or at once when offline.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !h.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    const INITIAL: &str = r#"{"info":{"version":"8.5.6","os":"win32","cpu":"AMD64","cpus":16,
+      "gpus":{"gpu:01:00:00":{"vendor":4318,"device":11904,"type":"nvidia","supported":true,
+        "description":"GeForce RTX","cuda":{"platform":0,"device":0,"compute":"12.0","driver":"12.8"}}},
+      "id":"test-id","account":""},
+     "config":{"user":"Anonymous","team":0,"passkey":"","cause":"any"},
+     "groups":{"":{"config":{"on_idle":false,"on_battery":true,"keep_awake":true,"paused":false,
+       "finish":false,"beta":false,"cuda":true,"hip":true,"key":0,"cpus":15,
+       "gpus":{"gpu:01:00:00":{"enabled":true}}}}},
+     "units":[
+      {"number":12,"group":"","cpus":1,"gpus":["gpu:01:00:00"],"state":"RUN","paused":false,
+       "id":"unit-a","run_time":3600,"assignment":{"project":18201,"credit":250000,"deadline":172800},
+       "wu":{"run":3,"clone":41,"gen":17},"wu_progress":0.412,"eta":"1h 25m","ppd":4123456},
+      {"number":13,"group":"","cpus":14,"gpus":[],"state":"RUN","paused":false,
+       "id":"unit-b","run_time":1200,"wu_progress":0.15,"eta":"3h 10m","ppd":250000}]}"#;
+
+    fn initial() -> Value {
+        serde_json::from_str(INITIAL).unwrap()
+    }
+
+    fn apply(state: &mut Value, line: &str) {
+        apply_message(state, serde_json::from_str(line).unwrap());
+    }
+
+    #[test]
+    fn summarizes_the_initial_state() {
+        let v = summarize(&initial());
+        assert_eq!(v.version, "8.5.6");
+        assert!(v.folding);
+        assert_eq!(v.resources, Resources { cpus: true, gpus: true });
+        assert_eq!(v.ppd, 4_373_456.0);
+        assert_eq!(v.units_running, 2);
+        assert_eq!(v.progress, Some(0.412), "the unit with the most points");
+        assert_eq!(v.eta_s, Some(85.0 * 60.0));
+        assert_eq!(v.units_done, None, "no log yet");
+        assert_eq!((v.user.as_str(), v.team), ("Anonymous", Some(0)));
+    }
+
+    #[test]
+    fn follows_updates_like_the_web_control() {
+        let mut s = initial();
+        for line in [
+            r#"["units",0,"wu_progress",0.413]"#,
+            r#"["units",0,"eta","1h 24m"]"#,
+            r#"["units",0,"ppd",4130002]"#,
+            r#""ping""#,
+            r#"["units",1,"pause_reason","Paused"]"#,
+        ] {
+            apply(&mut s, line);
+        }
+        let v = summarize(&s);
+        assert_eq!(v.progress, Some(0.413));
+        assert_eq!(v.eta_s, Some(84.0 * 60.0));
+        assert_eq!(v.ppd, 4_130_002.0, "a paused unit's points don't count");
+        assert_eq!(v.units_running, 1);
+
+        apply(&mut s, r#"["groups","","config","paused",true]"#);
+        assert!(!summarize(&s).folding);
+
+        // A unit finishes, is removed, and a new one is appended.
+        for line in [
+            r#"["units",0,"result","credited"]"#,
+            r#"["units",0,"state","DONE"]"#,
+            r#"["units",0,null]"#,
+            r#"["units",1,{"number":14,"group":"","cpus":0,"gpus":["gpu:01:00:00"],"state":"ASSIGN","id":"unit-c"}]"#,
+        ] {
+            apply(&mut s, line);
+        }
+        let units = s["units"].as_array().unwrap();
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0]["id"], "unit-b");
+        assert_eq!(units[1]["id"], "unit-c");
+
+        // Completed-unit log: whole list, then extended.
+        apply(&mut s, r#"["wus",[{"number":10,"result":"credited"},{"number":11,"result":"failed"}]]"#);
+        apply(&mut s, r#"["wus",-2,[{"number":12,"result":"credited","state":"DONE"}]]"#);
+        assert_eq!(summarize(&s).units_done, Some(2));
+
+        // Clearing a dict, deleting a key, a brand-new path.
+        apply(&mut s, r#"["groups","","config","gpus",{}]"#);
+        assert_eq!(summarize(&s).resources, Resources { cpus: true, gpus: false });
+        apply(&mut s, r#"["info","account",null]"#);
+        assert!(s["info"].get("account").is_none());
+        apply(&mut s, r#"["groups","gpu-only","config","cpus",0]"#);
+        assert_eq!(s["groups"]["gpu-only"]["config"]["cpus"], 0);
+        // A full state replaces everything.
+        apply(&mut s, INITIAL);
+        assert_eq!(summarize(&s), summarize(&initial()));
+    }
+
+    #[test]
+    fn ignores_malformed_updates() {
+        let mut s = initial();
+        let before = s.clone();
+        for line in [r#"[]"#, r#"["units"]"#, r#"["units",9,"ppd",1]"#, r#"["units","x","ppd",1]"#, r#"42"#] {
+            apply(&mut s, line);
+        }
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn heats_what_the_client_uses() {
+        let mut s = initial();
+        let mut w = FoldingAtHome::with("127.0.0.1:9".parse().unwrap(), None);
+        w.view = summarize(&s);
+        assert_eq!(w.heats(), &[DeviceKind::Cpu, DeviceKind::Gpu]);
+        apply(&mut s, r#"["groups","","config","cpus",0]"#);
+        w.view = summarize(&s);
+        assert_eq!(w.heats(), &[DeviceKind::Gpu]);
+        apply(&mut s, r#"["groups","","config","cpus",4]"#);
+        apply(&mut s, r#"["groups","","config","gpus",{}]"#);
+        w.view = summarize(&s);
+        assert_eq!(w.heats(), &[DeviceKind::Cpu]);
+        // An unsupported GPU doesn't count.
+        apply(&mut s, r#"["groups","","config","gpus",{"gpu:02:00:00":{"enabled":true}}]"#);
+        w.view = summarize(&s);
+        assert_eq!(w.heats(), &[DeviceKind::Cpu]);
+    }
+
+    #[test]
+    fn parses_etas_versions_and_times() {
+        assert_eq!(parse_eta("1d 3h"), Some(97_200.0));
+        assert_eq!(parse_eta("5m 30s"), Some(330.0));
+        assert_eq!(parse_eta("45s"), Some(45.0));
+        assert_eq!(parse_eta(""), None);
+        assert_eq!(parse_eta("unknown"), None);
+        assert_eq!(parse_version("8.5.6"), Some((8, 5)));
+        assert!(parse_version("8.2.1").unwrap() < MIN_VERSION);
+        assert_eq!(parse_version("x"), None);
+        assert_eq!(iso_utc(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc(1_798_545_600), "2026-12-29T12:00:00.000Z");
+        assert_eq!(iso_utc(951_782_400), "2000-02-29T00:00:00.000Z");
+        let mut c = Clock::default();
+        let a = c.state_cmd("fold");
+        let b = c.state_cmd("pause");
+        assert!(b["time"].as_str() > a["time"].as_str(), "same second twice would be dropped by the client");
+    }
+
+    #[test]
+    fn decides_fold_and_pause() {
+        assert_eq!(decide(true, true, false, false), Action::Fold);
+        assert_eq!(decide(true, true, true, true), Action::Nothing);
+        // Lease ran out: pause what we started.
+        assert_eq!(decide(true, false, true, true), Action::Pause);
+        assert_eq!(decide(false, false, true, true), Action::Pause);
+        assert_eq!(decide(false, false, true, false), Action::Release);
+        // The user's own folding is left alone.
+        assert_eq!(decide(false, false, false, true), Action::Nothing);
+    }
+
+    #[test]
+    fn passkey_is_validated_and_never_printed() {
+        let c = FoldingConfig {
+            user: "someone".into(),
+            team: Some(1234),
+            passkey: "0123456789ABCDEF0123456789abcdef".into(),
+            set_on_client: true,
+        };
+        c.validate().unwrap();
+        let dbg = format!("{c:?}");
+        assert!(!dbg.contains("0123456789") && dbg.contains("<redacted>"));
+        assert_eq!(
+            c.client_config().unwrap(),
+            json!({"user": "someone", "team": 1234, "passkey": "0123456789abcdef0123456789abcdef"})
+        );
+        assert!(FoldingConfig { passkey: "short".into(), ..Default::default() }.validate().is_err());
+        assert!(FoldingConfig { user: "a\nb".into(), ..Default::default() }.validate().is_err());
+        assert_eq!(FoldingConfig::default().client_config(), None, "nothing to set: leave the client alone");
+    }
+
+    #[test]
+    fn unavailable_without_a_client() {
+        let mut w = FoldingAtHome::with("127.0.0.1:9".parse().unwrap(), None);
+        w.poll();
+        let Availability::Unavailable { hint, .. } = w.availability() else { panic!("no client here") };
+        assert!(hint.unwrap().contains(DOWNLOAD_URL));
+        assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
+        assert!(w.stats().is_empty());
+        assert!(!w.adjustable());
+    }
+
+    /// A fake fah-client: sends the state, applies fold/pause, reports commands.
+    fn fake_client(paused: bool) -> (SocketAddr, mpsc::Receiver<Value>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut ws = tungstenite::accept(stream).unwrap();
+                    let mut state = initial();
+                    state["groups"][""]["config"]["paused"] = json!(paused);
+                    ws.send(tungstenite::Message::Text(state.to_string().into())).unwrap();
+                    while let Ok(msg) = ws.read() {
+                        let Ok(t) = msg.to_text() else { continue };
+                        let Ok(cmd) = serde_json::from_str::<Value>(t) else { continue };
+                        if cmd["cmd"] == "state" {
+                            let p = cmd["state"] == "pause";
+                            let upd = json!(["groups", "", "config", "paused", p]);
+                            let _ = ws.send(tungstenite::Message::Text(upd.to_string().into()));
+                        }
+                        if tx.send(cmd).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, rx)
+    }
+
+    fn next_state_cmd(rx: &mpsc::Receiver<Value>) -> Option<String> {
+        while let Ok(c) = rx.recv_timeout(Duration::from_secs(3)) {
+            if c["cmd"] == "state" {
+                return c["state"].as_str().map(str::to_owned);
+            }
+        }
+        None
+    }
+
+    fn wait_connected(w: &mut FoldingAtHome) {
+        for _ in 0..100 {
+            w.poll();
+            if w.availability().is_available() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("never connected");
+    }
+
+    #[test]
+    fn folds_on_start_and_pauses_on_stop() {
+        let (addr, rx) = fake_client(true);
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        assert!(!w.started());
+        assert_eq!(w.stats()[0].id, "ppd");
+        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
+        w.stop();
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
+    }
+
+    #[test]
+    fn lease_running_out_pauses_folding() {
+        let (addr, rx) = fake_client(true);
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        w.start(1.0, Instant::now() + Duration::from_millis(600)).unwrap();
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
+        // No renewal (engine hung): the worker pauses on its own.
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
+        assert!(!w.running());
+    }
+
+    #[test]
+    fn leaves_the_users_own_folding_alone() {
+        let (addr, rx) = fake_client(false); // already folding, not by us
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        w.stop();
+        drop(w);
+        assert_eq!(next_state_cmd(&rx), None);
+    }
+
+    #[test]
+    fn pauses_after_a_crash_and_sets_identity() {
+        let dir = std::env::temp_dir().join(format!("hh-fah-test-{}", std::process::id()));
+        let marker = dir.join("folding-started");
+        set_marker(&Some(marker.clone()), true); // left behind by a crashed run
+        let (addr, rx) = fake_client(false);
+        let mut w = FoldingAtHome::with(addr, Some(marker.clone()));
+        let cfg = super::super::WorkloadConfig {
+            folding: FoldingConfig { user: "someone".into(), team: Some(1), set_on_client: true, ..Default::default() },
+            ..Default::default()
+        };
+        w.configure(&cfg);
+        let mut seen = Vec::new();
+        while let Ok(c) = rx.recv_timeout(Duration::from_secs(3)) {
+            seen.push(c);
+            if seen.iter().any(|c| c["cmd"] == "state") && seen.iter().any(|c| c["cmd"] == "config") {
+                break;
+            }
+        }
+        assert!(seen.iter().any(|c| c["cmd"] == "state" && c["state"] == "pause"));
+        let config = seen.iter().find(|c| c["cmd"] == "config").expect("identity sent");
+        assert_eq!(config["config"], json!({"user": "someone", "team": 1}));
+        for _ in 0..100 {
+            if !marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!marker.exists(), "paused: marker gone");
+        drop(w);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

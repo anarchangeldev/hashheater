@@ -111,6 +111,8 @@ export interface WorkloadStatus {
     workload?: string | null
     /** A temperature this mode needs is missing; missing from older cores. */
     blocked?: { code: string; message: string } | null
+    /** What this mode's workload reports, also while it is off; missing from older cores. */
+    stats?: { id: string; label: string; value: number; unit: string }[]
   }[]
   /** What the running workload achieves (hashrate, points…); missing from older cores. */
   stats?: { id: string; label: string; value: number; unit: string }[]
