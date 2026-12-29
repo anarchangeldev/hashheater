@@ -7,6 +7,7 @@ use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
+use hashheater_core::workload::{SharedWorkload, WorkloadManager};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -66,11 +67,14 @@ pub struct Engine {
     observation: RoomObservation,
     activity: ActivityHandle,
     config_path: Option<std::path::PathBuf>,
+    workload: SharedWorkload,
 }
 
 impl Engine {
     pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
+        let workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
+        let workload = WorkloadManager::for_hub(&hub, &workload_cfg).shared();
         (
             Self {
                 hub,
@@ -81,6 +85,7 @@ impl Engine {
                 observation: RoomObservation::default(),
                 activity: ActivityHandle::default(),
                 config_path: None,
+                workload,
             },
             rx,
         )
@@ -95,6 +100,12 @@ impl Engine {
     /// Handle for airing / space heater on and off.
     pub fn activity(&self) -> ActivityHandle {
         self.activity.clone()
+    }
+
+    /// The workload manager (heat load, guard). The engine ticks it; the
+    /// API changes its mode.
+    pub fn workload(&self) -> SharedWorkload {
+        self.workload.clone()
     }
 
     /// Handle for sending room temperature corrections to this engine.
@@ -119,6 +130,10 @@ impl Engine {
         loop {
             std::thread::sleep(TICK);
             if self.tx.is_closed() {
+                if let Ok(mut w) = self.workload.lock() {
+                    w.shutdown(unix_now());
+                }
+                self.log_workload_events();
                 return;
             }
             let now = Instant::now();
@@ -132,7 +147,8 @@ impl Engine {
             // No room thermometer yet: advance the model's own estimate.
             let activity = self.activity.get();
             let thermal = config.room.thermal(activity);
-            let heat_w = hashheater_core::heat::summarize(&devices, &config.heat).heat_w.value + thermal.extra_heat_w;
+            let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
+            let heat_w = pc_heat.value + thermal.extra_heat_w;
             let base = thermal.base_c;
             let current = room_c.unwrap_or(base);
             let ts = unix_now();
@@ -151,7 +167,18 @@ impl Engine {
                 self.log_activity(ts as i64, last_activity, activity, next);
                 last_activity = activity;
             }
-            let snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity);
+            let workload = match self.workload.lock() {
+                Ok(mut w) => {
+                    w.tick(&devices, Some(pc_heat), &config.workload, now, ts);
+                    Some(w.status())
+                }
+                Err(_) => None,
+            };
+            self.log_workload_events();
+            let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity);
+            if let Some(w) = workload {
+                snap.workload = w;
+            }
 
             if now - last_record >= RECORD_EVERY {
                 last_record = now;
@@ -235,6 +262,23 @@ impl Engine {
         for (kind, msg) in changes {
             if let Err(e) = store.log_event(ts, Level::Info, kind, msg, Some(&data)) {
                 tracing::warn!("logging activity failed: {e}");
+            }
+        }
+    }
+
+    /// Every workload start, stop, guard trip and mode change goes to the event log.
+    fn log_workload_events(&mut self) {
+        let events = match self.workload.lock() {
+            Ok(mut w) => w.take_events(),
+            Err(_) => return,
+        };
+        let ts = unix_now() as i64;
+        for e in events {
+            tracing::info!("{}: {}", e.kind, e.message);
+            if let Some(store) = self.store.as_mut() {
+                if let Err(err) = store.log_event(ts, e.level, e.kind, &e.message, Some(&e.data)) {
+                    tracing::warn!("logging workload event failed: {err}");
+                }
             }
         }
     }

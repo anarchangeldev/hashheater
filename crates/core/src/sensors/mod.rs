@@ -165,6 +165,8 @@ struct Slot {
 pub struct SensorHub {
     slots: Vec<Slot>,
     reprobe_every: Duration,
+    /// Load of the simulated hardware (simulated hubs only).
+    sim_load: Option<sim::SimLoad>,
 }
 
 impl SensorHub {
@@ -179,6 +181,7 @@ impl SensorHub {
                 })
                 .collect(),
             reprobe_every: Duration::from_secs(30),
+            sim_load: None,
         }
     }
 
@@ -200,7 +203,15 @@ impl SensorHub {
 
     /// Fake hardware only — for development, CI and screenshots.
     pub fn simulated() -> Self {
-        Self::new(vec![Box::new(sim::SimProvider::default())])
+        let load = sim::SimLoad::default();
+        let mut provider = sim::SimProvider::default();
+        provider.driven_by = Some(load.clone());
+        Self { sim_load: Some(load), ..Self::new(vec![Box::new(provider)]) }
+    }
+
+    /// The simulated hardware's load handle; `None` on real hardware.
+    pub fn sim_load(&self) -> Option<sim::SimLoad> {
+        self.sim_load.clone()
     }
 
     pub fn statuses(&self) -> Vec<ProviderStatus> {

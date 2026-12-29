@@ -20,7 +20,8 @@ behaves, tells you when it will be warm, and (soon) spends the heat on
 something useful — **crypto mining** or **science** (Folding@home, BOINC).
 
 > 🚧 Early development: the heater, room model, dashboard, TUI, desktop app
-> and fleet work today; workloads (mining, science) and the thermostat are next.
+> and fleet work today, plus a built-in CPU heat load with a component guard;
+> mining, science and the thermostat are next.
 
 ## A look around
 

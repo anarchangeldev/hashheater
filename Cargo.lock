@@ -1788,12 +1788,14 @@ version = "0.2.2"
 dependencies = [
  "anyhow",
  "directories",
+ "libc",
  "nvml-wrapper",
  "rusqlite",
  "serde",
  "serde_json",
  "sysinfo",
  "ureq",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

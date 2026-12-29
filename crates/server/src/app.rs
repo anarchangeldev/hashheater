@@ -72,6 +72,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
             a.cat = p.cat;
         });
     }
+    let workload = engine.workload();
     engine.spawn();
 
     let state = AppState {
@@ -83,6 +84,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         observation,
         activity,
         fleet: fleet.clone(),
+        workload,
     };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());

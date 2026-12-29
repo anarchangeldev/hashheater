@@ -11,6 +11,11 @@ use std::time::Duration;
 
 const URL: &str = "http://127.0.0.1:8085/data.json";
 
+/// `HASHHEATER_LHM_URL` overrides where LHM is read from (development and tests).
+fn url() -> String {
+    std::env::var("HASHHEATER_LHM_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| URL.to_string())
+}
+
 pub struct LhmProvider {
     agent: ureq::Agent,
 }
@@ -179,7 +184,7 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
 
 impl LhmProvider {
     fn fetch(&self) -> anyhow::Result<Node> {
-        let body = self.agent.get(URL).call()?.body_mut().read_to_string()?;
+        let body = self.agent.get(url()).call()?.body_mut().read_to_string()?;
         Ok(serde_json::from_str(&body)?)
     }
 }
