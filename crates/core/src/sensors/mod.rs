@@ -14,6 +14,8 @@ pub mod cpu;
 pub mod hwmon_linux;
 #[cfg(windows)]
 pub mod lhm;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(feature = "nvidia")]
 pub mod nvidia;
 pub mod sim;
@@ -201,6 +203,8 @@ impl SensorHub {
         providers.push(Box::new(lhm::LhmProvider::default()));
         #[cfg(target_os = "linux")]
         providers.push(Box::new(hwmon_linux::HwmonCpuProvider::default()));
+        #[cfg(target_os = "macos")]
+        providers.push(Box::new(macos::MacProvider::default()));
         Self::new(providers)
     }
 

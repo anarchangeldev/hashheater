@@ -14,7 +14,8 @@ That is what computers are built to survive, but please read this.
   seconds if HashHeater's engine hangs.
 - **Fail cold** — if temperature data goes stale (default 5 s) or a sensor
   disappears, heating stops instead of guessing. The CPU heat load needs a
-  CPU temperature: on Windows that means LibreHardwareMonitor must be running.
+  CPU temperature: on Windows that means LibreHardwareMonitor must be running;
+  a Mac reports it by itself, without admin rights.
 - **Component guard** — workloads stop when a component reaches its limit
   (defaults: GPU 83 °C, CPU 90 °C, drives 70 °C) and only resume after it
   cools 10 °C below. Limits are adjustable within safe bounds in the
