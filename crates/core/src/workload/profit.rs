@@ -1,0 +1,653 @@
+//! What each mining profile earns right now, and when to switch between them.
+//!
+//! Prices come only from public APIs and only when the user turns the price
+//! feed on (`workload.mining.prices.enabled`). The feed runs on its own
+//! thread with long intervals and a cache, never on the engine tick, and
+//! sends nothing about this machine: plain GETs of public price lists.
+
+use super::miner::{AutoSwitch, MiningConfig};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Where a profile's earnings estimate comes from.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum Revenue {
+    /// No estimate: the profile only runs when chosen by hand (or when
+    /// nothing else has one).
+    #[default]
+    None,
+    /// NiceHash buys the hashpower and pays BTC.
+    #[serde(rename = "nicehash")]
+    NiceHash { algorithm: String },
+    /// zpool auto-exchanges to BTC.
+    Zpool { algorithm: String },
+    /// Entered by hand, e.g. from hashrate.no: the profile's revenue per
+    /// day in the electricity currency.
+    Fixed { per_day: f64 },
+}
+
+impl Revenue {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Revenue::None => Ok(()),
+            Revenue::NiceHash { algorithm } | Revenue::Zpool { algorithm } => {
+                if algorithm.is_empty()
+                    || algorithm.len() > 40
+                    || !algorithm.chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c))
+                {
+                    Err("revenue algorithm must be a name like kawpow".into())
+                } else {
+                    Ok(())
+                }
+            }
+            Revenue::Fixed { per_day } => {
+                if per_day.is_finite() && (0.0..=1e7).contains(per_day) {
+                    Ok(())
+                } else {
+                    Err("fixed revenue must be 0 or more per day".into())
+                }
+            }
+        }
+    }
+
+    fn pool(&self) -> Option<(Pool, &str)> {
+        match self {
+            Revenue::NiceHash { algorithm } => Some((Pool::NiceHash, algorithm)),
+            Revenue::Zpool { algorithm } => Some((Pool::Zpool, algorithm)),
+            _ => None,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Revenue::None => "none",
+            Revenue::NiceHash { .. } => "nicehash",
+            Revenue::Zpool { .. } => "zpool",
+            Revenue::Fixed { .. } => "fixed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pool {
+    NiceHash,
+    Zpool,
+}
+
+/// Algorithm names compare without case and separators (`KAWPOW` = `kawpow`).
+fn norm(a: &str) -> String {
+    a.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// The latest prices, cached.
+#[derive(Debug, Clone, Default)]
+pub struct Quotes {
+    /// When the last fetch succeeded (at least partly).
+    pub fetched: Option<Instant>,
+    /// 1 BTC in the electricity currency.
+    pub btc_price: Option<f64>,
+    /// BTC per (H/s) per day, by pool and normalised algorithm name.
+    pub rates: Vec<(Pool, String, f64)>,
+    pub error: Option<String>,
+}
+
+impl Quotes {
+    pub fn rate(&self, pool: Pool, algorithm: &str) -> Option<f64> {
+        let a = norm(algorithm);
+        self.rates.iter().find(|(p, n, _)| *p == pool && *n == a).map(|(_, _, r)| *r)
+    }
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|x| x.is_finite())
+}
+
+/// NiceHash `public/simplemultialgo/info`: per algorithm `paying`, where
+/// BTC/day = paying × H/s × 1e-8. Checked against NiceHash's own calculator:
+/// its RTX 5070 entry (`paying` 3e-6 BTC/day) equals AUTOLYKOS's `paying`
+/// × its 170 MH/s × 1e-8 (fixture `nicehash-device-rtx5070.json`).
+pub fn parse_nicehash(info: &Value) -> Vec<(String, f64)> {
+    info["miningAlgorithms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| Some((norm(a["algorithm"].as_str()?), num(&a["paying"])? * 1e-8)))
+        .filter(|(_, r)| *r >= 0.0)
+        .collect()
+}
+
+/// zpool (yiimp) `api/status`: per algorithm
+/// `estimate_current` / `estimate_last24h` in BTC per day for
+/// `mbtc_mh_factor` MH/s, already net of the pool fee (yiimp's
+/// ApiController; `actual_last24h` is in mBTC).
+/// BTC/(H/s)/day = estimate / (factor · 1e6). Cross-checked:
+/// zpool's KAWPOW and SHA256 figures match NiceHash's within ~30 %.
+pub fn parse_yiimp(status: &Value, use_24h: bool) -> Vec<(String, f64)> {
+    status
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, a)| {
+            let est = if use_24h {
+                num(&a["estimate_last24h"]).or_else(|| num(&a["estimate_current"]))
+            } else {
+                num(&a["estimate_current"])
+            }?;
+            let factor = num(&a["mbtc_mh_factor"]).filter(|f| *f > 0.0)?;
+            let name = a["name"].as_str().unwrap_or(key);
+            Some((norm(name), est / (factor * 1e6)))
+        })
+        .filter(|(_, r)| *r >= 0.0)
+        .collect()
+}
+
+/// CoinGecko `simple/price?ids=bitcoin&vs_currencies=czk` → `{"bitcoin":{"czk":…}}`.
+pub fn parse_coingecko(v: &Value, currency: &str) -> Option<f64> {
+    num(&v["bitcoin"][currency.to_ascii_lowercase()]).filter(|p| *p > 0.0)
+}
+
+/// What a profile earns per day, in BTC and in the electricity currency.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Estimate {
+    /// `nicehash`, `zpool`, `fixed` or `none`.
+    pub source: &'static str,
+    pub hashrate_hs: Option<f64>,
+    /// The hashrate was measured from the running miner (else as entered).
+    pub hashrate_measured: bool,
+    pub power_w: Option<f64>,
+    pub revenue_btc_day: Option<f64>,
+    pub revenue_day: Option<f64>,
+    pub power_cost_day: Option<f64>,
+    pub profit_day: Option<f64>,
+    /// Why some figure is missing.
+    pub note: Option<String>,
+}
+
+impl Estimate {
+    /// What automatic switching ranks by: profit, or revenue when
+    /// electricity is not counted (the heat is wanted anyway).
+    pub fn score(&self, subtract_power: bool) -> Option<f64> {
+        if subtract_power {
+            self.profit_day
+        } else {
+            self.revenue_day
+        }
+    }
+}
+
+pub fn estimate(
+    revenue: &Revenue,
+    hashrate_hs: Option<f64>,
+    measured: bool,
+    power_w: Option<f64>,
+    quotes: &Quotes,
+    price_per_kwh: f64,
+) -> Estimate {
+    let mut e =
+        Estimate { source: revenue.label(), hashrate_hs, hashrate_measured: measured, power_w, ..Default::default() };
+    e.power_cost_day = power_w.map(|w| w / 1000.0 * 24.0 * price_per_kwh);
+    match revenue {
+        Revenue::None => e.note = Some("no earnings source".into()),
+        Revenue::Fixed { per_day } => {
+            e.revenue_day = Some(*per_day);
+            e.revenue_btc_day = quotes.btc_price.map(|p| per_day / p);
+        }
+        r => {
+            let (pool, algo) = r.pool().expect("pool revenue");
+            match (quotes.rate(pool, algo), hashrate_hs) {
+                (None, _) if !quotes.rates.iter().any(|(p, _, _)| *p == pool) => {
+                    e.note = Some("no prices from the pool yet".into())
+                }
+                (None, _) => e.note = Some(format!("{algo} not in the pool's price list")),
+                (Some(_), None) => e.note = Some("enter the expected hashrate".into()),
+                (Some(rate), Some(h)) => {
+                    let btc = rate * h;
+                    e.revenue_btc_day = Some(btc);
+                    e.revenue_day = quotes.btc_price.map(|p| btc * p);
+                    if quotes.btc_price.is_none() {
+                        e.note = Some("no BTC price yet".into());
+                    }
+                }
+            }
+        }
+    }
+    e.profit_day = match (e.revenue_day, e.power_cost_day) {
+        (Some(r), Some(c)) => Some(r - c),
+        (Some(_), None) => {
+            e.note.get_or_insert_with(|| "enter the expected power to count electricity".into());
+            None
+        }
+        _ => None,
+    };
+    e
+}
+
+/// Automatic switching with hysteresis.
+#[derive(Debug, Default)]
+pub struct Switcher {
+    current: Option<String>,
+    since: Option<Instant>,
+}
+
+impl Switcher {
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
+    /// Manual choice (resets the clock when it changes).
+    pub fn set(&mut self, id: Option<String>, now: Instant) {
+        if id != self.current {
+            self.current = id;
+            self.since = Some(now);
+        }
+    }
+
+    /// `ready`: the profiles that can start, in the user's order, with their
+    /// score (`None` = no estimate). Returns the profile to run and why.
+    pub fn decide(
+        &mut self,
+        ready: &[(String, Option<f64>)],
+        rules: &AutoSwitch,
+        now: Instant,
+    ) -> Option<(String, String)> {
+        let best =
+            ready.iter().filter_map(|(id, s)| s.map(|s| (id, s))).fold(None::<(&String, f64)>, |b, (id, s)| match b {
+                Some((_, bs)) if bs >= s => b,
+                _ => Some((id, s)),
+            });
+        let cur = self.current.as_ref().and_then(|c| ready.iter().find(|(id, _)| id == c));
+        let (to, reason) = match (cur, best) {
+            (None, Some((id, _))) => (id.clone(), "most profitable ready profile".to_string()),
+            (None, None) => match ready.first() {
+                Some((id, _)) => (id.clone(), "first ready profile (no earnings data)".to_string()),
+                None => {
+                    self.set(None, now);
+                    return None;
+                }
+            },
+            (Some((id, _)), None) => (id.clone(), "no earnings data".to_string()),
+            (Some((id, None)), Some((b, _))) if b != id => (b.clone(), "current profile has no estimate".to_string()),
+            (Some((id, cur_score)), Some((b, bs))) => {
+                let cur_score = cur_score.unwrap_or(f64::NEG_INFINITY);
+                let waited = self.since.is_none_or(|t| {
+                    now.saturating_duration_since(t) >= Duration::from_secs_f64(rules.min_minutes * 60.0)
+                });
+                let gain = bs - cur_score;
+                let needed = cur_score.abs() * rules.min_gain_pct / 100.0;
+                if b != id && waited && gain > 0.0 && gain >= needed {
+                    let pct = if cur_score.abs() > 1e-12 { gain / cur_score.abs() * 100.0 } else { 100.0 };
+                    (b.clone(), format!("earns {pct:.0} % more"))
+                } else {
+                    (id.clone(), "still the best choice within the switching rules".to_string())
+                }
+            }
+        };
+        self.set(Some(to.clone()), now);
+        Some((to, reason))
+    }
+}
+
+/// Public endpoints (GET, no key, nothing about this machine is sent).
+pub const NICEHASH_INFO_URL: &str = "https://api2.nicehash.com/main/api/v2/public/simplemultialgo/info";
+pub const ZPOOL_URL: &str = "https://www.zpool.ca/api/status";
+
+pub fn coingecko_url(currency: &str) -> String {
+    format!("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies={}", currency.to_ascii_lowercase())
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Wanted {
+    nicehash: bool,
+    zpool: bool,
+    currency: String,
+    refresh: Duration,
+}
+
+impl Wanted {
+    fn any(&self) -> bool {
+        self.nicehash || self.zpool
+    }
+}
+
+pub type Fetch = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
+
+#[derive(Default)]
+struct FeedState {
+    wanted: Wanted,
+    quotes: Quotes,
+    running: bool,
+}
+
+/// Background fetcher of [`Quotes`].
+pub struct PriceFeed {
+    state: Arc<Mutex<FeedState>>,
+    alive: Arc<AtomicBool>,
+    fetch: Fetch,
+}
+
+/// After a failed fetch, try again after this long (or the refresh, if shorter).
+const RETRY: Duration = Duration::from_secs(120);
+
+impl PriceFeed {
+    pub fn new() -> Self {
+        Self::with_fetcher(Arc::new(https_get_json))
+    }
+
+    pub fn with_fetcher(fetch: Fetch) -> Self {
+        Self { state: Arc::default(), alive: Arc::new(AtomicBool::new(true)), fetch }
+    }
+
+    /// Say which prices the profiles need (never blocks). An empty config
+    /// stops fetching.
+    pub fn want(&self, cfg: &MiningConfig, currency: &str, refresh_min: f64) {
+        let mut w = Wanted {
+            currency: currency.to_string(),
+            refresh: Duration::from_secs_f64(refresh_min.clamp(2.0, 1440.0) * 60.0),
+            ..Default::default()
+        };
+        for p in &cfg.profiles {
+            match p.revenue.pool() {
+                Some((Pool::NiceHash, _)) => w.nicehash = true,
+                Some((Pool::Zpool, _)) => w.zpool = true,
+                None => {}
+            }
+        }
+        let spawn = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.wanted = w;
+            let spawn = s.wanted.any() && !s.running;
+            if spawn {
+                s.running = true;
+            }
+            spawn
+        };
+        if spawn {
+            let (state, alive, fetch) = (Arc::clone(&self.state), Arc::clone(&self.alive), Arc::clone(&self.fetch));
+            let _ =
+                std::thread::Builder::new().name("mining-prices".into()).spawn(move || feed_loop(state, alive, fetch));
+        }
+    }
+
+    pub fn quotes(&self) -> Quotes {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).quotes.clone()
+    }
+}
+
+impl Default for PriceFeed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for PriceFeed {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+fn feed_loop(state: Arc<Mutex<FeedState>>, alive: Arc<AtomicBool>, fetch: Fetch) {
+    let mut last: Option<(Instant, Wanted, bool)> = None; // when, for what, ok
+    loop {
+        let wanted = {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            if !alive.load(Ordering::Relaxed) || !s.wanted.any() {
+                s.running = false;
+                return;
+            }
+            s.wanted.clone()
+        };
+        let due = match &last {
+            None => true,
+            Some((at, w, ok)) => {
+                let wait = if *ok { wanted.refresh } else { wanted.refresh.min(RETRY) };
+                *w != wanted || at.elapsed() >= wait
+            }
+        };
+        if due {
+            let q = fetch_quotes(&wanted, fetch.as_ref());
+            let ok = q.error.is_none();
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            if q.fetched.is_some() {
+                s.quotes = q;
+            } else {
+                // Keep the old prices; just remember the error.
+                s.quotes.error = q.error;
+            }
+            last = Some((Instant::now(), wanted, ok));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn fetch_quotes(w: &Wanted, fetch: &(dyn Fn(&str) -> Result<Value, String> + Send + Sync)) -> Quotes {
+    let mut q = Quotes::default();
+    let mut errors = Vec::new();
+    let mut any = false;
+    let mut ok = |what: &str, r: Result<Value, String>| match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            errors.push(format!("{what}: {e}"));
+            None
+        }
+    };
+    if w.nicehash {
+        if let Some(info) = ok("NiceHash", fetch(NICEHASH_INFO_URL)) {
+            let r = parse_nicehash(&info);
+            any |= !r.is_empty();
+            q.rates.extend(r.into_iter().map(|(a, r)| (Pool::NiceHash, a, r)));
+        }
+    }
+    if w.zpool {
+        if let Some(v) = ok("zpool", fetch(ZPOOL_URL)) {
+            let r = parse_yiimp(&v, true);
+            any |= !r.is_empty();
+            q.rates.extend(r.into_iter().map(|(a, r)| (Pool::Zpool, a, r)));
+        }
+    }
+    if let Some(v) = ok("BTC price", fetch(&coingecko_url(&w.currency))) {
+        q.btc_price = parse_coingecko(&v, &w.currency);
+        if q.btc_price.is_none() {
+            errors.push(format!("BTC price: no {} rate", w.currency));
+        }
+    }
+    if any || q.btc_price.is_some() {
+        q.fetched = Some(Instant::now());
+    }
+    if !errors.is_empty() {
+        q.error = Some(errors.join("; "));
+    }
+    q
+}
+
+/// HTTPS GET of a public JSON endpoint (30 s timeout — NiceHash sometimes
+/// takes that long; this runs on the feed thread — 4 MB cap).
+pub fn https_get_json(url: &str) -> Result<Value, String> {
+    use std::sync::OnceLock;
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    let agent = AGENT.get_or_init(|| {
+        // ring: pure Rust + asm, no C toolchain. Post-quantum key exchange
+        // (why it's deprecated) doesn't matter for reading public prices.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(Arc::new(provider))
+            .build();
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .tls_config(tls)
+            .user_agent("HashHeater")
+            .build()
+            .into()
+    });
+    let mut res = agent.get(url).call().map_err(|e| e.to_string())?;
+    let body = res.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())?;
+    serde_json::from_str(&body).map_err(|e| format!("not JSON: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prices").join(name);
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    }
+
+    fn rules() -> AutoSwitch {
+        AutoSwitch { min_minutes: 30.0, min_gain_pct: 7.0, subtract_power: true }
+    }
+
+    fn ready(v: &[(&str, Option<f64>)]) -> Vec<(String, Option<f64>)> {
+        v.iter().map(|(id, s)| (id.to_string(), *s)).collect()
+    }
+
+    #[test]
+    fn switcher_has_hysteresis() {
+        let t0 = Instant::now();
+        let mut s = Switcher::default();
+        let at = |m: u64| t0 + Duration::from_secs(m * 60);
+        assert_eq!(s.decide(&ready(&[("a", Some(10.0)), ("b", Some(12.0))]), &rules(), at(0)).unwrap().0, "b");
+        // a is now 20 % better, but only 10 minutes passed.
+        assert_eq!(s.decide(&ready(&[("a", Some(14.4)), ("b", Some(12.0))]), &rules(), at(10)).unwrap().0, "b");
+        // 31 minutes, but only 5 % better.
+        assert_eq!(s.decide(&ready(&[("a", Some(12.6)), ("b", Some(12.0))]), &rules(), at(31)).unwrap().0, "b");
+        // 31 minutes and 20 % better: switch.
+        let (to, why) = s.decide(&ready(&[("a", Some(14.4)), ("b", Some(12.0))]), &rules(), at(31)).unwrap();
+        assert_eq!((to.as_str(), why.as_str()), ("a", "earns 20 % more"));
+        // Current profile no longer ready: switch at once.
+        assert_eq!(s.decide(&ready(&[("b", Some(1.0))]), &rules(), at(32)).unwrap().0, "b");
+        // Nothing ready.
+        assert_eq!(s.decide(&[], &rules(), at(33)), None);
+        assert_eq!(s.current(), None);
+    }
+
+    #[test]
+    fn switcher_without_data_keeps_order() {
+        let mut s = Switcher::default();
+        let now = Instant::now();
+        assert_eq!(s.decide(&ready(&[("a", None), ("b", None)]), &rules(), now).unwrap().0, "a");
+        // Estimates arrive: b has one, a doesn't → switch at once.
+        assert_eq!(s.decide(&ready(&[("a", None), ("b", Some(3.0))]), &rules(), now).unwrap().0, "b");
+    }
+
+    #[test]
+    fn negative_profit_switches_to_the_less_bad() {
+        let t0 = Instant::now();
+        let mut s = Switcher::default();
+        s.set(Some("a".into()), t0);
+        let later = t0 + Duration::from_secs(3600);
+        assert_eq!(s.decide(&ready(&[("a", Some(-10.0)), ("b", Some(-2.0))]), &rules(), later).unwrap().0, "b");
+    }
+
+    #[test]
+    fn estimates_in_btc_and_currency() {
+        let q = Quotes {
+            fetched: Some(Instant::now()),
+            btc_price: Some(2_000_000.0),
+            rates: vec![(Pool::NiceHash, "kawpow".into(), 1e-13)],
+            error: None,
+        };
+        let r = Revenue::NiceHash { algorithm: "KAWPOW".into() };
+        let e = estimate(&r, Some(30e6), false, Some(200.0), &q, 5.5);
+        assert!((e.revenue_btc_day.unwrap() - 3e-6).abs() < 1e-15);
+        assert!((e.revenue_day.unwrap() - 6.0).abs() < 1e-9);
+        assert!((e.power_cost_day.unwrap() - 26.4).abs() < 1e-9);
+        assert!((e.profit_day.unwrap() + 20.4).abs() < 1e-9);
+        assert_eq!(e.score(false), e.revenue_day);
+        // Missing pieces are explained, not guessed.
+        assert_eq!(
+            estimate(&r, None, false, Some(200.0), &q, 5.5).note.as_deref(),
+            Some("enter the expected hashrate")
+        );
+        let e = estimate(&r, Some(30e6), false, None, &q, 5.5);
+        assert!(e.profit_day.is_none() && e.revenue_day.is_some());
+        let e = estimate(&Revenue::NiceHash { algorithm: "x".into() }, Some(1.0), false, None, &q, 5.5);
+        assert!(e.note.unwrap().contains("not in the pool's price list"));
+        let e = estimate(&Revenue::Zpool { algorithm: "kawpow".into() }, Some(1.0), false, None, &q, 5.5);
+        assert_eq!(e.note.as_deref(), Some("no prices from the pool yet"));
+        let e = estimate(&Revenue::Fixed { per_day: 29.0 }, None, false, Some(129.0), &q, 5.5);
+        assert!((e.profit_day.unwrap() - (29.0 - 0.129 * 24.0 * 5.5)).abs() < 1e-9);
+    }
+
+    fn rate(r: &[(String, f64)], algo: &str) -> f64 {
+        r.iter().find(|(a, _)| a == algo).unwrap().1
+    }
+
+    #[test]
+    fn nicehash_matches_its_own_calculator() {
+        let r = parse_nicehash(&fixture("nicehash-simplemultialgo.json"));
+        let dev = &fixture("nicehash-device-rtx5070.json")["devices"][0];
+        let speeds: Value = serde_json::from_str(dev["speeds"].as_str().unwrap()).unwrap();
+        let ours = rate(&r, "autolykos") * speeds["AUTOLYKOS"].as_f64().unwrap();
+        let theirs = dev["paying"].as_f64().unwrap();
+        assert!((ours / theirs - 1.0).abs() < 0.05, "{ours} vs {theirs}");
+    }
+
+    #[test]
+    fn zpool_agrees_with_nicehash_roughly() {
+        let z = parse_yiimp(&fixture("zpool-status.json"), false);
+        let n = parse_nicehash(&fixture("nicehash-simplemultialgo.json"));
+        for algo in ["kawpow", "sha256", "scrypt"] {
+            let ratio = rate(&z, algo) / rate(&n, algo);
+            assert!((0.5..2.0).contains(&ratio), "{algo}: zpool/nicehash = {ratio}");
+        }
+    }
+
+    #[test]
+    fn parses_coingecko() {
+        assert!(parse_coingecko(&fixture("coingecko-btc.json"), "CZK").unwrap() > 0.0);
+        assert_eq!(parse_coingecko(&fixture("coingecko-btc.json"), "XYZ"), None);
+    }
+
+    fn fake_fetch(calls: Arc<Mutex<Vec<String>>>) -> Fetch {
+        Arc::new(move |url: &str| {
+            calls.lock().unwrap().push(url.to_string());
+            let name = if url == NICEHASH_INFO_URL {
+                "nicehash-simplemultialgo.json"
+            } else if url == ZPOOL_URL {
+                "zpool-status.json"
+            } else if url.contains("coingecko") {
+                "coingecko-btc.json"
+            } else {
+                return Err("unexpected".into());
+            };
+            Ok(fixture(name))
+        })
+    }
+
+    fn cfg_with(revenue: Revenue) -> MiningConfig {
+        let p = super::super::miner::MinerProfile { id: "p".into(), revenue, ..Default::default() };
+        MiningConfig { profiles: vec![p], ..Default::default() }
+    }
+
+    #[test]
+    fn feed_fetches_only_what_profiles_need_and_caches() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let feed = PriceFeed::with_fetcher(fake_fetch(calls.clone()));
+        // Nothing needs prices: no thread, no request.
+        feed.want(&cfg_with(Revenue::Fixed { per_day: 1.0 }), "CZK", 10.0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(calls.lock().unwrap().is_empty());
+        feed.want(&cfg_with(Revenue::Zpool { algorithm: "kawpow".into() }), "CZK", 10.0);
+        let t = Instant::now();
+        while feed.quotes().fetched.is_none() {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        let c = calls.lock().unwrap().clone();
+        assert_eq!(c.len(), 2, "one round, cached since: {c:?}");
+        assert!(c.iter().any(|u| u == ZPOOL_URL) && c.iter().all(|u| !u.contains("nicehash")));
+        assert!(feed.quotes().btc_price.is_some());
+        // Turned off: the thread ends.
+        feed.want(&MiningConfig::default(), "CZK", 10.0);
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(!feed.state.lock().unwrap().running);
+    }
+}

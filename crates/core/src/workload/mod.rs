@@ -10,6 +10,7 @@ pub mod cpu_load;
 pub mod folding;
 pub mod guard;
 pub mod miner;
+pub mod profit;
 pub mod supervise;
 
 use crate::sensors::sim::SimLoad;
@@ -169,6 +170,11 @@ pub trait Workload: Send {
     /// Whether intensity does anything (some clients are on/off only).
     fn adjustable(&self) -> bool {
         true
+    }
+    /// Things the workload decided by itself (e.g. a miner switching
+    /// profiles), for the event log. Drained after every poll.
+    fn take_events(&mut self) -> Vec<WorkloadEvent> {
+        Vec::new()
     }
 }
 
@@ -584,6 +590,7 @@ impl WorkloadManager {
         for (_, w) in self.slots.iter_mut() {
             w.configure(cfg);
             w.poll();
+            self.events.extend(w.take_events());
         }
         self.try_resume();
         // Can each mode run here at all? Known even while off, so UIs can say so.

@@ -84,10 +84,18 @@ export interface FoldingSettings {
   /** Write user, team and passkey into the Folding@home client. */
   set_on_client: boolean
 }
-/** Mirrors crates/core/src/workload/miner.rs (MiningConfig). Wallet, password
- *  and binary read "(hidden)" when this dashboard runs on another machine. */
+/** Mirrors crates/core/src/workload/miner.rs. Wallet, password and binary
+ *  read "(hidden)" when this dashboard runs on another machine. */
 export type MinerKind = 'none' | 'srb_miner' | 'one_zero_miner' | 'lol_miner' | 'xmrig'
-export interface MiningConfig {
+/** Mirrors Revenue in crates/core/src/workload/profit.rs. */
+export type Revenue =
+  | { source: 'none' }
+  | { source: 'nicehash'; algorithm: string }
+  | { source: 'zpool'; algorithm: string }
+  | { source: 'fixed'; per_day: number }
+export interface MinerProfile {
+  id: string
+  name: string
   miner: MinerKind
   binary: string | null
   algorithm: string
@@ -97,7 +105,42 @@ export interface MiningConfig {
   password: string
   api_port: number | null
   extra_args: string[]
+  revenue: Revenue
+  /** Expected hashrate, H/s. */
+  hashrate_hs: number | null
+  /** Expected power, W. */
+  power_w: number | null
 }
+export interface MiningConfig {
+  profiles: MinerProfile[]
+  switching: 'manual' | 'auto'
+  selected: string | null
+  auto: { min_minutes: number; min_gain_pct: number; subtract_power: boolean }
+  prices: { enabled: boolean; refresh_min: number }
+}
+export interface MiningEstimate {
+  source: string
+  hashrate_hs: number | null
+  hashrate_measured: boolean
+  power_w: number | null
+  revenue_btc_day: number | null
+  revenue_day: number | null
+  power_cost_day: number | null
+  profit_day: number | null
+  note: string | null
+}
+/** GET /api/workload/mining/status (no wallets in it). */
+export interface MiningState {
+  switching: 'manual' | 'auto'
+  active: string | null
+  running: string | null
+  profiles: { id: string; name: string; ready: boolean; reason: string | null; estimate: MiningEstimate }[]
+  last_switch: { ts: number; from: string | null; to: string; reason: string } | null
+  prices: { enabled: boolean; age_s: number | null; btc_price: number | null; error: string | null }
+  currency: string
+}
+export const getMiningState = async (): Promise<MiningState> =>
+  (await call('GET', '/api/workload/mining/status')).json()
 export const MINING_HIDDEN = '(hidden)'
 export const getMining = async (): Promise<MiningConfig> => (await call('GET', '/api/workload/mining')).json()
 export const putMining = async (m: MiningConfig): Promise<MiningConfig> =>

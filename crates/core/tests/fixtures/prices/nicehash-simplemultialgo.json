@@ -1,0 +1,40 @@
+{
+ "miningAlgorithms": [
+  {
+   "algorithm": "SCRYPT",
+   "title": "Scrypt",
+   "speed": 170300.69696424992,
+   "paying": 7.506455042345145e-07
+  },
+  {
+   "algorithm": "SHA256",
+   "title": "SHA256",
+   "speed": 1386.2642602999808,
+   "paying": 4.862257254285281e-11
+  },
+  {
+   "algorithm": "KAWPOW",
+   "title": "KAWPOW",
+   "speed": 70646.61961386667,
+   "paying": 6.074310163253297e-06
+  },
+  {
+   "algorithm": "OCTOPUS",
+   "title": "Octopus",
+   "speed": 112593.01505706666,
+   "paying": 1.2091086360463853e-05
+  },
+  {
+   "algorithm": "AUTOLYKOS",
+   "title": "Autolykos",
+   "speed": 71966.42727253334,
+   "paying": 1.773247964036492e-06
+  },
+  {
+   "algorithm": "NEXAPOW",
+   "title": "NexaPow",
+   "speed": 15634.217828351993,
+   "paying": 1.2318377209975656e-06
+  }
+ ]
+}

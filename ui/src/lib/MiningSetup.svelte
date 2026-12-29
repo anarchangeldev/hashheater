@@ -1,63 +1,153 @@
 <script lang="ts">
-  import { ApiError, getMining, getToken, MINING_HIDDEN, putMining, type MinerKind, type MiningConfig } from './api'
+  import {
+    ApiError,
+    getMining,
+    getMiningState,
+    getToken,
+    MINING_HIDDEN,
+    putMining,
+    type MinerKind,
+    type MinerProfile,
+    type MiningConfig,
+    type MiningState,
+    type Revenue,
+  } from './api'
   import type { Snapshot } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
   const w = $derived(live ? snap?.workload ?? null : null)
-  const info = $derived(w?.modes.find((m) => m.mode === 'mining') ?? null)
   const mining = $derived(w?.mode === 'mining')
 
   /** Mirrors PRESETS in crates/core/src/workload/miner.rs. Fees and support as of 2026-12. */
-  const MINERS: {
-    kind: MinerKind
-    name: string
-    releases: string
-    algorithm: string
-    device: string
-    note: string
-  }[] = [
+  const MINERS: { kind: MinerKind; name: string; releases: string; device: string; note: string }[] = [
     {
       kind: 'srb_miner',
       name: 'SRBMiner-MULTI',
       releases: 'https://github.com/doktor83/SRBMiner-Multi/releases',
-      algorithm: 'pearlhash',
       device: 'GPU',
-      note: 'Pearl (pearlhash) on RTX 50. Closed source, 2 % dev fee on pearlhash.',
+      note: 'Closed source; dev fee 0.85–2 % depending on the algorithm.',
     },
     {
       kind: 'one_zero_miner',
       name: 'OneZeroMiner',
       releases: 'https://github.com/OneZeroMiner/onezerominer/releases',
-      algorithm: 'pearlhash',
       device: 'GPU',
-      note: 'Pearl (pearlhash) on RTX 50. Closed source, 1 % dev fee on pearlhash.',
+      note: 'Closed source; 1 % dev fee on pearlhash.',
     },
     {
       kind: 'lol_miner',
       name: 'lolMiner',
       releases: 'https://github.com/Lolliedieb/lolMiner-releases/releases',
-      algorithm: '',
       device: 'GPU',
-      note: 'No Pearl; e.g. Octopus (Conflux). Closed source, ~2 % dev fee. The “_cln” build triggers antivirus less.',
+      note: 'Closed source; ~2 % dev fee. The “_cln” build triggers antivirus less.',
     },
     {
       kind: 'xmrig',
       name: 'XMRig',
       releases: 'https://github.com/xmrig/xmrig/releases',
-      algorithm: 'rx/0',
       device: 'CPU',
-      note: 'Monero (RandomX) on the CPU, also on Apple Silicon. Open source (GPL), 1 % donation by default.',
+      note: 'Open source (GPL); 1 % donation by default.',
     },
   ]
 
+  /** hashrate.no's figure in CZK (2026-12-29, 22.98 CZK/USD); other currencies start at 0. */
+  const czk = (v: number) => ((cfgCurrency() ?? 'CZK') === 'CZK' ? v : 0)
+  const cfgCurrency = () => ms?.currency
+
+  /** Starting points (figures for an RTX 5070, 2026-12-29); the user fills in the miner path and the wallet. */
+  const TEMPLATES: { label: string; hint: string; make: () => Partial<MinerProfile> }[] = [
+    {
+      label: 'Pearl → BTC (unMineable)',
+      hint: 'Wallet: BTC:<your BTC address>. 1 % fee, paid in BTC from 0.00075 BTC. Earnings as on hashrate.no for Pearl — update the figure now and then.',
+      make: () => ({
+        name: 'Pearl → BTC (unMineable)',
+        miner: 'srb_miner',
+        algorithm: 'pearlhash',
+        pool: 'stratum+tcp://pearlpow.unmineable.com:3333',
+        revenue: { source: 'fixed', per_day: czk(31.8) },
+        hashrate_hs: 117.8e12,
+        power_w: 129,
+      }),
+    },
+    {
+      label: 'Pearl → BTC (Kryptex)',
+      hint: 'Wallet: your Kryptex account (krx…); Kryptex converts to BTC. 3 % fee.',
+      make: () => ({
+        name: 'Pearl → BTC (Kryptex)',
+        miner: 'srb_miner',
+        algorithm: 'pearlhash',
+        pool: 'stratum+tcp://prl-eu.kryptex.network:7048',
+        revenue: { source: 'fixed', per_day: czk(31.2) },
+        hashrate_hs: 117.8e12,
+        power_w: 129,
+      }),
+    },
+    {
+      label: 'Pearl direct (HeroMiners)',
+      hint: 'Wallet: your Pearl (PRL) address. ~1 % fee, paid in PRL.',
+      make: () => ({
+        name: 'Pearl direct',
+        miner: 'srb_miner',
+        algorithm: 'pearlhash',
+        pool: 'stratum+tcp://de.pearl.herominers.com:1200',
+        revenue: { source: 'fixed', per_day: czk(31.8) },
+        hashrate_hs: 117.8e12,
+        power_w: 129,
+      }),
+    },
+    {
+      label: 'NiceHash Octopus (BTC)',
+      hint: 'Wallet: your NiceHash mining address (needs a NiceHash account with ID verification). Live prices from NiceHash.',
+      make: () => ({
+        name: 'NiceHash Octopus (BTC)',
+        miner: 'lol_miner',
+        algorithm: 'OCTOPUS',
+        pool: 'stratum+tcp://octopus.auto.nicehash.com:9200',
+        revenue: { source: 'nicehash', algorithm: 'OCTOPUS' },
+        hashrate_hs: 83.6e6,
+        power_w: 164,
+      }),
+    },
+    {
+      label: 'zpool → BTC',
+      hint: 'Wallet: your BTC address; password c=BTC. Live prices from zpool. Enter your hashrate for the algorithm.',
+      make: () => ({
+        name: 'zpool EvrProgPow (BTC)',
+        miner: 'srb_miner',
+        algorithm: 'evrprogpow',
+        pool: 'stratum+tcp://evrprogpow.eu.mine.zpool.ca:1330',
+        password: 'c=BTC',
+        revenue: { source: 'zpool', algorithm: 'evrprogpow' },
+      }),
+    },
+    {
+      label: 'Monero on the CPU',
+      hint: 'XMRig; wallet: your Monero address.',
+      make: () => ({ name: 'Monero (CPU)', miner: 'xmrig', algorithm: 'rx/0', pool: '', revenue: { source: 'none' } }),
+    },
+  ]
+  let lastHint = $state('')
+
+  const presetOf = (k: MinerKind) => MINERS.find((m) => m.kind === k)
+
+  const UNITS: [string, number][] = [
+    ['H/s', 1],
+    ['kH/s', 1e3],
+    ['MH/s', 1e6],
+    ['GH/s', 1e9],
+    ['TH/s', 1e12],
+  ]
+
   let cfg = $state<MiningConfig | null>(null)
+  let ms = $state<MiningState | null>(null)
   let busy = $state(false)
   let message = $state('')
   let saved = $state('')
-  let showWallet = $state(false)
-  const remote = $derived(cfg?.wallet === MINING_HIDDEN || cfg?.binary === MINING_HIDDEN)
-  const preset = $derived(MINERS.find((m) => m.kind === cfg?.miner) ?? null)
+  let open = $state<string | null>(null)
+  const remote = $derived(
+    cfg?.profiles.some((p) => p.wallet === MINING_HIDDEN || p.binary === MINING_HIDDEN) ?? false,
+  )
 
   async function load() {
     try {
@@ -66,20 +156,87 @@
       cfg = null
     }
   }
+  async function refresh() {
+    try {
+      ms = await getMiningState()
+    } catch {
+      ms = null
+    }
+  }
   $effect(() => {
-    if (live) load()
+    if (!live) return
+    load()
+    refresh()
+    const t = setInterval(refresh, 5000)
+    return () => clearInterval(t)
   })
 
-  function pick(kind: MinerKind) {
-    if (!cfg) return
-    const before = MINERS.find((m) => m.kind === cfg!.miner)
-    const next = MINERS.find((m) => m.kind === kind)
-    // Swap the algorithm only if it was the old miner's default.
-    if (!cfg.algorithm || cfg.algorithm === before?.algorithm) cfg.algorithm = next?.algorithm ?? ''
-    cfg.miner = kind
+  function newId() {
+    let i = (cfg?.profiles.length ?? 0) + 1
+    while (cfg?.profiles.some((p) => p.id === `profile-${i}`)) i++
+    return `profile-${i}`
   }
 
-  async function save() {
+  function add(t: (typeof TEMPLATES)[number]) {
+    if (!cfg) return
+    const p: MinerProfile = {
+      id: newId(),
+      name: '',
+      miner: 'srb_miner',
+      binary: null,
+      algorithm: '',
+      pool: '',
+      wallet: '',
+      worker: '',
+      password: '',
+      api_port: null,
+      extra_args: [],
+      revenue: { source: 'none' },
+      hashrate_hs: null,
+      power_w: null,
+      ...t.make(),
+    }
+    cfg.profiles.push(p)
+    open = p.id
+    lastHint = t.hint
+  }
+
+  function remove(id: string) {
+    if (!cfg) return
+    cfg.profiles = cfg.profiles.filter((p) => p.id !== id)
+    if (cfg.selected === id) cfg.selected = null
+  }
+
+  function move(i: number, d: number) {
+    if (!cfg) return
+    const j = i + d
+    if (j < 0 || j >= cfg.profiles.length) return
+    const ps = cfg.profiles
+    ;[ps[i], ps[j]] = [ps[j], ps[i]]
+  }
+
+  function setRevenue(p: MinerProfile, source: Revenue['source']) {
+    const algo = 'algorithm' in p.revenue ? p.revenue.algorithm : p.algorithm
+    p.revenue =
+      source === 'none'
+        ? { source }
+        : source === 'fixed'
+          ? { source, per_day: 'per_day' in p.revenue ? p.revenue.per_day : 0 }
+          : { source, algorithm: algo }
+  }
+
+  /** Hashrate editor: value in the unit that fits. */
+  function hrParts(h: number | null): [number | null, number] {
+    if (h == null) return [null, 1e6]
+    const u = [...UNITS].reverse().find(([, f]) => h >= f) ?? UNITS[0]
+    return [Number((h / u[1]).toPrecision(6)), u[1]]
+  }
+  function setHr(p: MinerProfile, value: string, factor: number) {
+    const v = Number(value)
+    p.hashrate_hs = value.trim() && Number.isFinite(v) && v > 0 ? v * factor : null
+  }
+
+  async function save(change?: (c: MiningConfig) => void) {
     if (!cfg) return
     message = ''
     saved = ''
@@ -89,17 +246,23 @@
     }
     busy = true
     try {
-      const portStr = String(cfg.api_port ?? '').trim()
-      cfg = await putMining({
+      change?.(cfg)
+      const clean: MiningConfig = {
         ...cfg,
-        binary: cfg.binary?.trim() ? cfg.binary.trim() : null,
-        pool: cfg.pool.trim(),
-        wallet: cfg.wallet.trim(),
-        worker: cfg.worker.trim(),
-        algorithm: cfg.algorithm.trim(),
-        api_port: portStr ? Number(portStr) : null,
-      })
+        profiles: cfg.profiles.map((p) => ({
+          ...p,
+          binary: p.binary?.trim() ? p.binary.trim() : null,
+          pool: p.pool.trim(),
+          wallet: p.wallet.trim(),
+          worker: p.worker.trim(),
+          algorithm: p.algorithm.trim(),
+          api_port: p.api_port ? Number(p.api_port) : null,
+          power_w: p.power_w ? Number(p.power_w) : null,
+        })),
+      }
+      cfg = await putMining(clean)
       saved = 'Saved.'
+      refresh()
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
     } finally {
@@ -107,75 +270,176 @@
     }
   }
 
-  const status = $derived.by(() => {
-    if (!info) return ''
-    if (mining && w?.state === 'running') return 'mining'
-    if (mining && w?.state === 'failed') return `failed: ${w.stopped?.reason ?? ''}`
-    if (mining && w?.state === 'paused') return 'paused by the guard'
-    const a = info.availability
-    if (a.state === 'unavailable') return `${a.reason}${a.hint ? ` — ${a.hint}` : ''}`
-    if (info.blocked) return info.blocked.message
-    return 'ready — pick Mining above to start'
-  })
-  const fmt = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2))
+  const runThis = (id: string) =>
+    save((c) => {
+      c.switching = 'manual'
+      c.selected = id
+    })
+
+  const cur = $derived(ms?.currency ?? 'CZK')
+  const money = (v: number | null | undefined) =>
+    v == null ? '—' : `${Math.abs(v) < 10 ? v.toFixed(2) : v.toFixed(0)} ${cur}`
+  const btc = (v: number | null | undefined) => (v == null ? '' : `${(v * 1e8).toFixed(0)} sat`)
+  const hr = (h: number | null) => {
+    if (h == null) return '—'
+    const u = [...UNITS].reverse().find(([, f]) => h >= f) ?? UNITS[0]
+    return `${(h / u[1]).toPrecision(4)} ${u[0]}`
+  }
+  const when = (ts: number) => new Date(ts * 1000).toLocaleString()
+  const nameOf = (id: string | null) => ms?.profiles.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
 
 {#if live && cfg}
   <section class="card mining">
-    <h3>Mining setup</h3>
-    <p class="muted small">
-      Status: <b class={mining && w?.state === 'running' ? 'ok' : ''}>{status}</b>
-    </p>
-    {#if mining && w?.stats?.length}
-      <ul class="stats">
-        {#each w.stats as st (st.id)}
-          <li><span class="muted small">{st.label}</span><b class="num">{fmt(st.value)} <small>{st.unit}</small></b></li>
-        {/each}
-      </ul>
+    <h3>Mining</h3>
+
+    {#if ms}
+      <p class="muted small">
+        {ms.switching === 'auto' ? 'Automatic' : 'Manual'} ·
+        {mining && w?.state === 'running' ? 'mining' : 'would run'}: <b>{nameOf(ms.active)}</b>
+        {#if ms.last_switch} · last switch {when(ms.last_switch.ts)} ({ms.last_switch.reason}){/if}
+      </p>
+      {#if mining && w?.state === 'failed'}<p class="warn">{w.stopped?.reason}</p>{/if}
+      {#if ms.profiles.length}
+        <table>
+          <thead>
+            <tr><th>Profile</th><th>Hashrate</th><th>Power</th><th>Earns / day</th><th>Electricity</th><th>Profit / day</th><th></th></tr>
+          </thead>
+          <tbody>
+            {#each ms.profiles as p (p.id)}
+              <tr class={{ active: p.id === ms.active }}>
+                <td>
+                  {p.name}
+                  {#if !p.ready}<div class="warn small">{p.reason}</div>{:else if p.estimate.note}<div class="muted small">{p.estimate.note}</div>{/if}
+                </td>
+                <td class="num">{hr(p.estimate.hashrate_hs)}{#if p.estimate.hashrate_measured}<span class="est">measured</span>{/if}</td>
+                <td class="num">{p.estimate.power_w != null ? `${Math.round(p.estimate.power_w)} W` : '—'}</td>
+                <td class="num">{money(p.estimate.revenue_day)} <span class="muted small">{btc(p.estimate.revenue_btc_day)}</span></td>
+                <td class="num">{money(p.estimate.power_cost_day)}</td>
+                <td class={['num', { ok: (p.estimate.profit_day ?? 0) > 0, warn: (p.estimate.profit_day ?? 0) < 0 }]}>{money(p.estimate.profit_day)}</td>
+                <td>
+                  {#if !remote && !(ms.switching === 'manual' && p.id === ms.active)}
+                    <button class="ghost small" disabled={busy} onclick={() => runThis(p.id)}>Run this</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+      <p class="muted small">
+        {#if !ms.prices.enabled}
+          Live prices are off: estimates use only what you entered.
+        {:else if ms.prices.age_s != null}
+          Prices from {Math.round(ms.prices.age_s / 60)} min ago{#if ms.prices.btc_price} · 1 BTC = {ms.prices.btc_price.toLocaleString()} {cur}{/if}.
+        {:else}
+          Waiting for prices…
+        {/if}
+        {#if ms.prices.error}<span class="warn"> {ms.prices.error}</span>{/if}
+        Estimates are pool figures × your hashrate, minus pool fees; the miner's own dev fee is not subtracted.
+      </p>
     {/if}
 
     {#if remote}
-      <p class="muted">Mining is set up on that machine itself — the wallet and miner path stay private there.</p>
+      <p class="muted">Mining is set up on that machine itself — wallets and miner paths stay private there.</p>
     {:else}
-      <div class="miners">
-        {#each MINERS as m (m.kind)}
-          <button class={['miner', { active: cfg.miner === m.kind }]} onclick={() => pick(m.kind)} disabled={busy}>
-            {m.name} <small>{m.device}</small>
-          </button>
-        {/each}
-        <button class={['miner', { active: cfg.miner === 'none' }]} onclick={() => pick('none')} disabled={busy}>None</button>
+      <div class="grid">
+        <fieldset>
+          <legend>Choosing the profile</legend>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({nameOf(cfg.selected) || 'first ready'})</label>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="auto" /> Automatically: the most profitable ready profile</label>
+          {#if cfg.switching === 'auto'}
+            <div class="form small-form">
+              <label><span>Switch at most every</span><input type="number" min="1" max="1440" bind:value={cfg.auto.min_minutes} /> <span class="muted">min</span></label>
+              <label><span>Only for a gain of at least</span><input type="number" min="0" max="100" bind:value={cfg.auto.min_gain_pct} /> <span class="muted">%</span></label>
+              <label class="row"><input type="checkbox" bind:checked={cfg.auto.subtract_power} /> Rank by profit after electricity (off: by earnings alone — the heat is wanted anyway)</label>
+            </div>
+          {/if}
+        </fieldset>
+        <fieldset>
+          <legend>Live prices</legend>
+          <label class="row"><input type="checkbox" bind:checked={cfg.prices.enabled} /> Fetch public price lists</label>
+          <p class="muted small">
+            Every {cfg.prices.refresh_min} min HashHeater reads the public NiceHash or zpool price list (only those your
+            profiles use) and the BTC price from CoinGecko. Nothing about this PC or your wallet is sent.
+          </p>
+          <div class="form small-form">
+            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} /> <span class="muted">min</span></label>
+          </div>
+        </fieldset>
       </div>
-      {#if preset}
-        <p class="muted small">
-          {preset.note}
-          HashHeater never downloads miners: get it from the
-          <a href={preset.releases} target="_blank" rel="noreferrer">official release page</a>, unzip it and enter the path to the
-          executable below. Antivirus programs often flag miners; add an exception only for a file from that page.
-        </p>
-        <div class="form">
-          <label><span>Miner executable</span><input bind:value={cfg.binary} placeholder="full path, e.g. …\SRBMiner-MULTI.exe" spellcheck="false" /></label>
-          <label><span>Algorithm</span><input bind:value={cfg.algorithm} placeholder={preset.algorithm || 'e.g. OCTOPUS'} spellcheck="false" /></label>
-          <label><span>Pool</span><input bind:value={cfg.pool} placeholder="stratum+tcp://host:port" spellcheck="false" /></label>
-          <label>
-            <span>Wallet / account</span>
-            <span class="row">
-              <input type={showWallet ? 'text' : 'password'} bind:value={cfg.wallet} autocomplete="off" spellcheck="false" />
-              <button class="ghost small" onclick={() => (showWallet = !showWallet)}>{showWallet ? 'hide' : 'show'}</button>
-            </span>
-          </label>
-          <label><span>Worker name</span><input bind:value={cfg.worker} placeholder="hashheater" spellcheck="false" /></label>
-          <label><span>Pool password</span><input type="password" bind:value={cfg.password} placeholder="x" autocomplete="off" /></label>
-          <label><span>API port</span><input type="number" min="1" max="65535" bind:value={cfg.api_port} placeholder="automatic" /></label>
-        </div>
-        <p class="muted small">
-          The wallet goes only to the miner on this machine: it is never logged, never shared with the fleet, and hidden from
-          other devices. The miner runs at full power while Mining is on, and stops when HashHeater closes, a part gets too hot,
-          or sensors go silent. Earnings depend on the coin's price — check
-          <a href="https://hashrate.no/gpus" target="_blank" rel="noreferrer">hashrate.no</a> or
-          <a href="https://whattomine.com/gpus" target="_blank" rel="noreferrer">WhatToMine</a>.
-        </p>
-      {/if}
-      <button class="primary" onclick={save} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>
+
+      <h4>Profiles</h4>
+      <p class="muted small">
+        HashHeater never downloads miners: get one from its official release page, unzip it and enter the path to the
+        executable. Antivirus programs often flag miners; add an exception only for a file from that page. The wallet goes only
+        to the miner on this machine: never logged, never shared with the fleet, hidden from other devices.
+      </p>
+      {#each cfg.profiles as p, i (p.id)}
+        <details open={open === p.id} ontoggle={(e) => { if (e.currentTarget.open) open = p.id }}>
+          <summary>
+            <b>{p.name || p.id}</b> <span class="muted small">{presetOf(p.miner)?.name ?? 'no miner'} · {p.algorithm || '—'}</span>
+            {#if cfg.selected === p.id}<span class="est">selected</span>{/if}
+          </summary>
+          <div class="miners">
+            {#each MINERS as m (m.kind)}
+              <button class={['miner', { active: p.miner === m.kind }]} onclick={() => (p.miner = m.kind)} disabled={busy}>{m.name} <small>{m.device}</small></button>
+            {/each}
+          </div>
+          {#if presetOf(p.miner)}
+            <p class="muted small">{presetOf(p.miner)?.note} <a href={presetOf(p.miner)?.releases} target="_blank" rel="noreferrer">Official release page</a>.</p>
+          {/if}
+          <div class="form">
+            <label><span>Name</span><input bind:value={p.name} placeholder="e.g. NiceHash (BTC)" /></label>
+            <label><span>Miner executable</span><input bind:value={p.binary} placeholder="full path to the .exe" spellcheck="false" /></label>
+            <label><span>Algorithm (miner's name)</span><input bind:value={p.algorithm} spellcheck="false" /></label>
+            <label><span>Pool</span><input bind:value={p.pool} placeholder="stratum+tcp://host:port" spellcheck="false" /></label>
+            <label><span>Wallet / BTC address</span><input type="password" bind:value={p.wallet} autocomplete="off" spellcheck="false" /></label>
+            <label><span>Worker name</span><input bind:value={p.worker} placeholder="hashheater" spellcheck="false" /></label>
+            <label><span>Pool password</span><input bind:value={p.password} placeholder="x (zpool: c=BTC)" autocomplete="off" spellcheck="false" /></label>
+            <label>
+              <span>Earnings from</span>
+              <select value={p.revenue.source} onchange={(e) => setRevenue(p, e.currentTarget.value as Revenue['source'])}>
+                <option value="none">nothing (by hand only)</option>
+                <option value="nicehash">NiceHash price list</option>
+                <option value="zpool">zpool price list</option>
+                <option value="fixed">a figure I enter</option>
+              </select>
+            </label>
+            {#if 'algorithm' in p.revenue}
+              <label><span>Algorithm in that list</span><input bind:value={p.revenue.algorithm} spellcheck="false" /></label>
+            {:else if p.revenue.source === 'fixed'}
+              <label><span>Earns per day ({cur})</span><input type="number" min="0" step="0.1" bind:value={p.revenue.per_day} /></label>
+            {/if}
+            <label>
+              <span>Expected hashrate</span>
+              <span class="row">
+                <input type="number" min="0" value={hrParts(p.hashrate_hs)[0]} onchange={(e) => setHr(p, e.currentTarget.value, hrParts(p.hashrate_hs)[1])} />
+                <select value={hrParts(p.hashrate_hs)[1]} onchange={(e) => { const v = hrParts(p.hashrate_hs)[0]; if (v != null) setHr(p, String(v), Number(e.currentTarget.value)) }}>
+                  {#each UNITS as [u, f] (u)}<option value={f}>{u}</option>{/each}
+                </select>
+              </span>
+            </label>
+            <label><span>Expected power</span><span class="row"><input type="number" min="0" bind:value={p.power_w} /> <span class="muted">W</span></span></label>
+          </div>
+          <p class="muted small">
+            Hashrate and power for your card: <a href="https://hashrate.no/gpus" target="_blank" rel="noreferrer">hashrate.no</a>. Once the
+            profile has run for a minute, HashHeater uses what the miner measures instead.
+          </p>
+          <div class="row">
+            <button class="ghost small" onclick={() => move(i, -1)} disabled={i === 0}>↑</button>
+            <button class="ghost small" onclick={() => move(i, 1)} disabled={i === cfg.profiles.length - 1}>↓</button>
+            <button class="ghost small" onclick={() => (cfg!.selected = p.id)}>Select</button>
+            <button class="ghost small danger" onclick={() => remove(p.id)}>Remove</button>
+          </div>
+        </details>
+      {/each}
+      <div class="row add">
+        <span class="muted small">Add:</span>
+        {#each TEMPLATES as t (t.label)}<button class="ghost small" title={t.hint} onclick={() => add(t)} disabled={busy || cfg.profiles.length >= 16}>{t.label}</button>{/each}
+      </div>
+      {#if lastHint}<p class="muted small">{lastHint}</p>{/if}
+      <button class="primary" onclick={() => save()} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>
       {#if message}<p class="warn">{message}</p>{/if}
     {/if}
   </section>
@@ -186,21 +450,33 @@
   .warn { color: var(--warn); }
   .ok { color: var(--ok); }
   .mining a { color: var(--ember-2); }
-  .stats { list-style: none; padding: 0; margin: 10px 0; display: flex; gap: 22px; flex-wrap: wrap; }
-  .stats li { display: flex; flex-direction: column; gap: 2px; }
-  .stats b { font-size: 1.2rem; }
+  h4 { margin: 18px 0 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin: 10px 0; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 5px 6px; border-bottom: 1px dashed var(--panel-2); vertical-align: top; }
+  tr.active td { background: rgba(255, 140, 60, 0.07); }
+  .est { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 6px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; }
+  fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: grid; gap: 6px; }
+  legend { color: var(--muted); font-size: 0.85rem; padding: 0 6px; }
+  details { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
+  summary { cursor: pointer; }
   .miners { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
   button { font: inherit; border-radius: 999px; padding: 6px 14px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
   button:hover:not(:disabled) { color: var(--text); }
   button:disabled { opacity: 0.45; cursor: default; }
   .miner small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 4px; }
   .miner.active { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border-color: transparent; color: #1a0e08; font-weight: 600; }
-  .primary { color: var(--text); border-color: var(--ember); }
-  .ghost.small { padding: 3px 10px; }
-  .form { display: grid; gap: 8px; margin: 12px 0; max-width: 640px; }
-  .form label { display: grid; grid-template-columns: 160px 1fr; gap: 10px; align-items: center; font-size: 0.9rem; }
+  .primary { color: var(--text); border-color: var(--ember); margin-top: 10px; }
+  .ghost.small { padding: 3px 10px; font-size: 0.8rem; }
+  .danger:hover:not(:disabled) { color: var(--warn); }
+  .form { display: grid; gap: 8px; margin: 10px 0; max-width: 680px; }
+  .form label { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: center; font-size: 0.9rem; }
   .form label > span:first-child { color: var(--muted); }
-  .row { display: flex; gap: 8px; align-items: center; }
-  .row input { flex: 1; }
-  input { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; min-width: 0; }
+  .small-form label { grid-template-columns: 190px 90px auto; }
+  .small-form label.row { display: flex; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row input:not([type='checkbox']):not([type='radio']) { flex: 1; }
+  .add { margin-top: 10px; }
+  input, select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; min-width: 0; }
 </style>

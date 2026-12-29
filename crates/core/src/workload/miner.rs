@@ -8,13 +8,15 @@
 //!
 //! The wallet and pool password are private: they are only ever passed to
 //! the miner's command line. They are never logged, never part of an event,
-//! and [`MiningConfig::redacted`] hides them from other machines. The miner's
+//! and [`MinerProfile::redacted`] hides them from other machines. The miner's
 //! own output (which may echo the wallet) is kept in memory with the secrets
 //! masked, only to explain why a miner quit.
 
+use super::profit::{self, Estimate, PriceFeed, Quotes, Revenue, Switcher};
 use super::supervise::SupervisedChild;
-use super::{WorkStat, Workload, WorkloadKind};
+use super::{WorkStat, Workload, WorkloadEvent, WorkloadKind};
 use crate::sensors::{Availability, DeviceKind};
+use crate::storage::Level;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -102,10 +104,14 @@ pub fn preset(kind: MinerKind) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.kind == kind)
 }
 
-/// Saved mining settings (`workload.mining` in the config file).
+/// One way to mine: a miner, an algorithm, a pool and where the money goes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct MiningConfig {
+pub struct MinerProfile {
+    /// Stable id, e.g. `nicehash-kawpow` (letters, digits, `-`, `_`).
+    pub id: String,
+    /// Shown in the UI, e.g. "Pearl on HeroMiners".
+    pub name: String,
     pub miner: MinerKind,
     /// Full path to the miner's executable, installed by the user.
     pub binary: Option<PathBuf>,
@@ -123,17 +129,23 @@ pub struct MiningConfig {
     pub api_port: Option<u16>,
     /// Extra arguments passed to the miner as they are.
     pub extra_args: Vec<String>,
+    /// Where its earnings estimate comes from (for automatic switching).
+    pub revenue: Revenue,
+    /// Expected hashrate, H/s (until HashHeater has measured it).
+    pub hashrate_hs: Option<f64>,
+    /// Expected power draw, W (until the miner reports it).
+    pub power_w: Option<f64>,
 }
 
-impl MiningConfig {
+impl MinerProfile {
     pub fn configured(&self) -> bool {
         self.miner != MinerKind::None && self.binary.as_ref().is_some_and(|b| !b.as_os_str().is_empty())
     }
 
     /// The copy other machines may see: no wallet, no password, no binary path.
-    pub fn redacted(&self) -> MiningConfig {
+    pub fn redacted(&self) -> MinerProfile {
         let hide = |s: &str| if s.is_empty() { String::new() } else { REDACTED.to_string() };
-        MiningConfig {
+        MinerProfile {
             wallet: hide(&self.wallet),
             password: hide(&self.password),
             binary: self.binary.as_ref().map(|_| PathBuf::from(REDACTED)),
@@ -143,7 +155,7 @@ impl MiningConfig {
     }
 
     /// A saved copy where secrets still read [`REDACTED`] keeps the real ones.
-    pub fn keep_secrets_from(&mut self, current: &MiningConfig) {
+    pub fn keep_secrets_from(&mut self, current: &MinerProfile) {
         if self.wallet == REDACTED {
             self.wallet = current.wallet.clone();
         }
@@ -181,6 +193,21 @@ impl MiningConfig {
         if !self.worker.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
             return Err("worker name may only use letters, digits, - and _".into());
         }
+        if self.id.is_empty()
+            || self.id.len() > 40
+            || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+        {
+            return Err("profile id must be 1–40 letters, digits, - or _".into());
+        }
+        if self.name.len() > 80 {
+            return Err("profile name can be at most 80 characters".into());
+        }
+        for (name, v, max) in [("hashrate", self.hashrate_hs, 1e21), ("power", self.power_w, 5000.0)] {
+            if v.is_some_and(|v| !(v.is_finite() && v > 0.0 && v <= max)) {
+                return Err(format!("{name} must be positive"));
+            }
+        }
+        self.revenue.validate()?;
         if self.api_port == Some(0) {
             return Err("miner API port must be between 1 and 65535".into());
         }
@@ -302,6 +329,193 @@ impl MiningConfig {
         [&self.wallet, &self.password].into_iter().filter(|s| s.len() >= 3).cloned().collect()
     }
 }
+
+/// How the profile to run is chosen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Switching {
+    /// Always the selected profile.
+    #[default]
+    Manual,
+    /// The most profitable ready profile, with hysteresis.
+    Auto,
+}
+
+/// Rules for automatic switching.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSwitch {
+    /// Least time between two switches, minutes.
+    pub min_minutes: f64,
+    /// Switch only if the other profile earns at least this much more, %.
+    pub min_gain_pct: f64,
+    /// Rank by profit after electricity (true) or by revenue alone — when
+    /// the heat is wanted anyway, the electricity is paid either way.
+    pub subtract_power: bool,
+}
+
+impl Default for AutoSwitch {
+    fn default() -> Self {
+        Self { min_minutes: 30.0, min_gain_pct: 7.0, subtract_power: true }
+    }
+}
+
+/// Fetching profitability from the internet (off by default).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PriceFeedConfig {
+    /// Allow HashHeater to ask NiceHash / zpool / CoinGecko
+    /// for current prices. Nothing about this machine is sent.
+    pub enabled: bool,
+    /// How often, minutes.
+    pub refresh_min: f64,
+}
+
+impl Default for PriceFeedConfig {
+    fn default() -> Self {
+        Self { enabled: false, refresh_min: 10.0 }
+    }
+}
+
+/// Saved mining settings (`workload.mining` in the config file).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MiningConfigFile")]
+pub struct MiningConfig {
+    pub profiles: Vec<MinerProfile>,
+    pub switching: Switching,
+    /// Profile id for manual switching (`None` = the first ready one).
+    pub selected: Option<String>,
+    pub auto: AutoSwitch,
+    pub prices: PriceFeedConfig,
+}
+
+/// What the file may hold: the current layout, or the single miner of
+/// HashHeater 0.3 (`workload.mining.miner`, `.pool`, …), moved into a profile.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MiningConfigFile {
+    profiles: Vec<MinerProfile>,
+    switching: Switching,
+    selected: Option<String>,
+    auto: AutoSwitch,
+    prices: PriceFeedConfig,
+    #[serde(flatten)]
+    legacy: MinerProfile,
+}
+
+impl From<MiningConfigFile> for MiningConfig {
+    fn from(f: MiningConfigFile) -> Self {
+        let mut profiles = f.profiles;
+        if profiles.is_empty() && f.legacy.miner != MinerKind::None {
+            let mut p = f.legacy;
+            p.id = "miner-1".into();
+            profiles.push(p);
+        }
+        MiningConfig { profiles, switching: f.switching, selected: f.selected, auto: f.auto, prices: f.prices }
+    }
+}
+
+impl MiningConfig {
+    pub fn profile(&self, id: &str) -> Option<&MinerProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    /// The copy other machines may see.
+    pub fn redacted(&self) -> MiningConfig {
+        MiningConfig { profiles: self.profiles.iter().map(MinerProfile::redacted).collect(), ..self.clone() }
+    }
+
+    /// Profiles sent back with [`REDACTED`] secrets keep the real ones (by id).
+    pub fn keep_secrets_from(&mut self, current: &MiningConfig) {
+        for p in &mut self.profiles {
+            match current.profile(&p.id) {
+                Some(c) => p.keep_secrets_from(c),
+                None => {
+                    // A new profile can't inherit secrets: drop placeholders.
+                    p.keep_secrets_from(&MinerProfile::default());
+                }
+            }
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.profiles.len() > 16 {
+            return Err("at most 16 mining profiles".into());
+        }
+        for (i, p) in self.profiles.iter().enumerate() {
+            p.validate().map_err(|e| format!("{}: {e}", if p.name.is_empty() { &p.id } else { &p.name }))?;
+            if self.profiles[..i].iter().any(|q| q.id == p.id) {
+                return Err(format!("two mining profiles have the id {}", p.id));
+            }
+        }
+        let a = &self.auto;
+        if !(a.min_minutes.is_finite() && (1.0..=1440.0).contains(&a.min_minutes)) {
+            return Err("time between switches must be 1–1440 minutes".into());
+        }
+        if !(a.min_gain_pct.is_finite() && (0.0..=100.0).contains(&a.min_gain_pct)) {
+            return Err("switch gain must be 0–100 %".into());
+        }
+        if !(self.prices.refresh_min.is_finite() && (2.0..=1440.0).contains(&self.prices.refresh_min)) {
+            return Err("price refresh must be 2–1440 minutes".into());
+        }
+        Ok(())
+    }
+}
+
+/// Everything the miner workload reads on each poll.
+#[derive(Debug, Clone, Default)]
+pub struct MiningContext {
+    pub mining: MiningConfig,
+    /// Electricity price per kWh, in `currency`.
+    pub price_per_kwh: f64,
+    /// ISO 4217, e.g. CZK.
+    pub currency: String,
+}
+
+/// How each profile does right now, for the UI (`GET /api/workload/mining/status`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MiningState {
+    pub switching: Switching,
+    /// The profile HashHeater runs (or would run when Mining is on).
+    pub active: Option<String>,
+    /// The profile whose miner is running now.
+    pub running: Option<String>,
+    pub profiles: Vec<ProfileState>,
+    pub last_switch: Option<SwitchInfo>,
+    pub prices: PriceStatus,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileState {
+    pub id: String,
+    pub name: String,
+    /// Ready to start; otherwise why not.
+    pub ready: bool,
+    pub reason: Option<String>,
+    pub estimate: Estimate,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SwitchInfo {
+    /// Unix seconds.
+    pub ts: f64,
+    pub from: Option<String>,
+    pub to: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PriceStatus {
+    pub enabled: bool,
+    /// Seconds since the last successful fetch.
+    pub age_s: Option<f64>,
+    /// 1 BTC in `currency`.
+    pub btc_price: Option<f64>,
+    pub error: Option<String>,
+}
+
+pub type MiningHandle = Arc<Mutex<MiningState>>;
 
 /// What a miner's API says, normalised.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -530,25 +744,203 @@ fn lock(s: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub type MiningConfigSource = Box<dyn Fn() -> MiningConfig + Send>;
+pub type MiningSource = Box<dyn Fn() -> MiningContext + Send>;
 
-/// Mining mode: runs the user's miner.
+/// Measured hashrate / power of a profile while it ran (this session).
+#[derive(Debug, Clone, Copy, Default)]
+struct Measured {
+    hashrate_hs: Option<f64>,
+    power_w: Option<f64>,
+}
+
+/// Miner output after start that still counts as warming up (hashrate ramps).
+const WARMUP: Duration = Duration::from_secs(60);
+
+/// Mining mode: runs the profile chosen by hand or by profitability.
 pub struct MinerWorkload {
-    source: MiningConfigSource,
-    cfg: MiningConfig,
-    /// The config the running miner was started with.
-    running_cfg: Option<MiningConfig>,
-    binary_ok: Option<(PathBuf, bool)>,
-    binary_checked: Option<Instant>,
+    source: MiningSource,
+    ctx: MiningContext,
+    /// The profile to run (empty default when there is none).
+    cfg: MinerProfile,
+    /// The profile the running miner was started with.
+    running_cfg: Option<MinerProfile>,
+    started_at: Option<Instant>,
+    binary_ok: Vec<(PathBuf, bool, Instant)>,
+    measured: Vec<(String, Measured)>,
+    switcher: Switcher,
+    feed: PriceFeed,
+    state: MiningHandle,
     shared: Arc<Mutex<Shared>>,
+    events: Vec<WorkloadEvent>,
 }
 
 impl MinerWorkload {
-    /// `source` gives the current mining settings (read on every poll, so
-    /// changes apply without a restart of HashHeater).
-    pub fn new(source: MiningConfigSource) -> Self {
-        let cfg = source();
-        Self { source, cfg, running_cfg: None, binary_ok: None, binary_checked: None, shared: Arc::default() }
+    /// `source` gives the current settings (read on every poll, so changes
+    /// apply without a restart of HashHeater).
+    pub fn new(source: MiningSource) -> Self {
+        let ctx = source();
+        let mut w = Self {
+            source,
+            ctx,
+            cfg: MinerProfile::default(),
+            running_cfg: None,
+            started_at: None,
+            binary_ok: Vec::new(),
+            measured: Vec::new(),
+            switcher: Switcher::default(),
+            feed: PriceFeed::new(),
+            state: MiningHandle::default(),
+            shared: Arc::default(),
+            events: Vec::new(),
+        };
+        w.choose(Instant::now(), 0.0);
+        w
+    }
+
+    /// Live profitability and switching state, for the API.
+    pub fn handle(&self) -> MiningHandle {
+        Arc::clone(&self.state)
+    }
+
+    fn binary_ok(&mut self, path: &std::path::Path, now: Instant) -> bool {
+        // Look again every few seconds: the user may unzip the miner while
+        // HashHeater runs.
+        self.binary_ok.retain(|(_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
+        if let Some((_, ok, _)) = self.binary_ok.iter().find(|(p, _, _)| p == path) {
+            return *ok;
+        }
+        let ok = path.is_file();
+        self.binary_ok.push((path.to_path_buf(), ok, now));
+        ok
+    }
+
+    /// Why a profile can't start, if it can't.
+    fn not_ready(&mut self, p: &MinerProfile, now: Instant) -> Option<String> {
+        if let Some((reason, _)) = p.missing() {
+            return Some(reason.into());
+        }
+        let bin = p.binary.clone().unwrap_or_default();
+        (!self.binary_ok(&bin, now)).then(|| "miner binary not found".into())
+    }
+
+    fn measured(&self, id: &str) -> Measured {
+        self.measured.iter().find(|(i, _)| i == id).map(|(_, m)| *m).unwrap_or_default()
+    }
+
+    /// Learn the running profile's real hashrate and power (slow average).
+    fn learn(&mut self, now: Instant) {
+        let Some(id) = self.running_cfg.as_ref().map(|p| p.id.clone()) else { return };
+        if self.started_at.is_none_or(|t| now.saturating_duration_since(t) < WARMUP) {
+            return;
+        }
+        let st = match &lock(&self.shared).stats {
+            Some((at, st)) if at.elapsed() < STATS_FRESH => st.clone(),
+            _ => return,
+        };
+        let i = match self.measured.iter().position(|(i, _)| *i == id) {
+            Some(i) => i,
+            None => {
+                self.measured.push((id, Measured::default()));
+                self.measured.len() - 1
+            }
+        };
+        let m = &mut self.measured[i].1;
+        let ewma = |old: Option<f64>, new: Option<f64>| match (old, new.filter(|v| *v > 0.0)) {
+            (Some(o), Some(n)) => Some(o + 0.05 * (n - o)),
+            (None, n) => n,
+            (o, None) => o,
+        };
+        m.hashrate_hs = ewma(m.hashrate_hs, st.hashrate_hs);
+        m.power_w = ewma(m.power_w, st.power_w);
+    }
+
+    /// Pick the profile to run and publish the state for the UI.
+    fn choose(&mut self, now: Instant, ts: f64) {
+        let mining = self.ctx.mining.clone();
+        let quotes = if mining.prices.enabled {
+            self.feed.want(&mining, &self.ctx.currency, mining.prices.refresh_min);
+            self.feed.quotes()
+        } else {
+            self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh_min);
+            Quotes::default()
+        };
+        let mut states = Vec::new();
+        for p in &mining.profiles {
+            let reason = self.not_ready(p, now);
+            let m = self.measured(&p.id);
+            let estimate = profit::estimate(
+                &p.revenue,
+                m.hashrate_hs.or(p.hashrate_hs),
+                m.hashrate_hs.is_some(),
+                m.power_w.or(p.power_w),
+                &quotes,
+                self.ctx.price_per_kwh,
+            );
+            states.push(ProfileState {
+                id: p.id.clone(),
+                name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
+                ready: reason.is_none(),
+                reason,
+                estimate,
+            });
+        }
+        let previous = self.switcher.current().map(str::to_string);
+        let pick = match mining.switching {
+            Switching::Manual => {
+                let sel = mining.selected.as_deref();
+                let id = sel
+                    .filter(|id| states.iter().any(|s| s.id == *id))
+                    .map(str::to_string)
+                    .or_else(|| states.iter().find(|s| s.ready).map(|s| s.id.clone()))
+                    // None ready: still show the first one's problem.
+                    .or_else(|| states.first().map(|s| s.id.clone()));
+                self.switcher.set(id.clone(), now);
+                id.map(|id| (id, "chosen by hand".to_string()))
+            }
+            Switching::Auto => {
+                let scored: Vec<(String, Option<f64>)> = states
+                    .iter()
+                    .filter(|s| s.ready)
+                    .map(|s| (s.id.clone(), s.estimate.score(mining.auto.subtract_power)))
+                    .collect();
+                self.switcher.decide(&scored, &mining.auto, now)
+            }
+        };
+        let active = pick.as_ref().map(|(id, _)| id.clone());
+        if let Some((to, reason)) = &pick {
+            if previous.as_deref() != Some(to.as_str()) {
+                let name = |id: &str| states.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone());
+                let message = match &previous {
+                    Some(from) => format!("Mining profile {} → {}: {reason}", name(from), name(to)),
+                    None => format!("Mining profile {}: {reason}", name(to)),
+                };
+                // Only log changes once something ran before (not the first pick).
+                if previous.is_some() {
+                    self.events.push(WorkloadEvent {
+                        level: Level::Info,
+                        kind: "workload.mining.switch",
+                        message,
+                        data: serde_json::json!({ "from": previous, "to": to, "reason": reason }),
+                    });
+                }
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.last_switch =
+                    Some(SwitchInfo { ts, from: previous.clone(), to: to.clone(), reason: reason.clone() });
+            }
+        }
+        self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.switching = mining.switching;
+        st.active = active;
+        st.running = self.running_cfg.as_ref().map(|p| p.id.clone());
+        st.profiles = states;
+        st.currency = self.ctx.currency.clone();
+        st.prices = PriceStatus {
+            enabled: mining.prices.enabled,
+            age_s: quotes.fetched.map(|t| now.saturating_duration_since(t).as_secs_f64()),
+            btc_price: quotes.btc_price,
+            error: quotes.error.clone(),
+        };
     }
 
     fn name(&self) -> &'static str {
@@ -585,6 +977,7 @@ impl MinerWorkload {
             s.child = Some(child);
         }
         self.running_cfg = Some(self.cfg.clone());
+        self.started_at = Some(Instant::now());
         self.spawn_watchdog(port, path, kind);
         Ok(())
     }
@@ -676,7 +1069,7 @@ impl MinerWorkload {
 impl Workload for MinerWorkload {
     fn kind(&self) -> WorkloadKind {
         // Unconfigured: shows as an empty mode, like the old placeholder.
-        if self.cfg.configured() {
+        if self.ctx.mining.profiles.iter().any(MinerProfile::configured) {
             WorkloadKind::Miner
         } else {
             WorkloadKind::NotBuilt
@@ -685,23 +1078,34 @@ impl Workload for MinerWorkload {
 
     fn label(&self) -> String {
         if self.cfg.configured() {
-            format!("{} ({})", self.name(), self.cfg.algorithm_or_default())
+            match self.cfg.name.as_str() {
+                "" => format!("{} ({})", self.name(), self.cfg.algorithm_or_default()),
+                name => format!("{name} · {}", self.name()),
+            }
         } else {
             "not set up".into()
         }
     }
 
     fn availability(&self) -> Availability {
-        if let Some((reason, hint)) = self.cfg.missing() {
-            return Availability::unavailable(reason, Some(hint));
+        if self.ctx.mining.profiles.is_empty() {
+            return Availability::unavailable("no miner set up", Some("Add a mining profile in Mining setup"));
         }
-        if self.binary_ok.as_ref().is_some_and(|(_, ok)| !ok) {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = st.active.as_ref().and_then(|id| st.profiles.iter().find(|p| p.id == *id)) else {
             return Availability::unavailable(
-                "miner binary not found",
-                Some("Check the path in Mining setup (HashHeater never downloads miners)"),
+                "no mining profile is ready",
+                Some("Finish a profile in Mining setup: miner path, pool and wallet"),
             );
+        };
+        match &p.reason {
+            None => Availability::Available,
+            Some(r) if r.contains("binary") => Availability::unavailable(
+                format!("{}: {r}", p.name),
+                Some("Check the path in Mining setup (HashHeater never downloads miners)"),
+            ),
+            Some(r) => Availability::unavailable(format!("{}: {r}", p.name), Some("Finish it in Mining setup")),
         }
-        Availability::Available
     }
 
     fn heats(&self) -> &'static [DeviceKind] {
@@ -753,6 +1157,10 @@ impl Workload for MinerWorkload {
             c.kill();
         }
         self.running_cfg = None;
+        self.started_at = None;
+        if let Ok(mut st) = self.state.lock() {
+            st.running = None;
+        }
     }
 
     fn running(&self) -> bool {
@@ -773,21 +1181,20 @@ impl Workload for MinerWorkload {
     }
 
     fn poll(&mut self) {
-        self.cfg = (self.source)();
-        let binary = self.cfg.binary.clone().unwrap_or_default();
-        // Look again when the path changes, and every few seconds (the user
-        // may unzip the miner while HashHeater runs).
-        let due = self.binary_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
-        if due || self.binary_ok.as_ref().is_none_or(|(p, _)| *p != binary) {
-            let ok = binary.is_file();
-            self.binary_ok = Some((binary, ok));
-            self.binary_checked = Some(Instant::now());
-        }
-        // Settings changed under a running miner: stop it; the manager
-        // starts it again with the new settings on its next tick.
-        if self.running_cfg.as_ref().is_some_and(|c| *c != self.cfg) && self.started() {
+        self.ctx = (self.source)();
+        let now = Instant::now();
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        self.learn(now);
+        self.choose(now, ts);
+        // Another profile chosen, or its settings changed under the running
+        // miner: stop it; the manager starts the chosen one on its next tick.
+        if self.started() && self.running_cfg.as_ref().is_some_and(|c| *c != self.cfg) {
             self.stop();
         }
+    }
+
+    fn take_events(&mut self) -> Vec<WorkloadEvent> {
+        std::mem::take(&mut self.events)
     }
 
     fn stats(&self) -> Vec<WorkStat> {
@@ -820,8 +1227,8 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
     }
 
-    fn cfg(miner: MinerKind) -> MiningConfig {
-        MiningConfig {
+    fn cfg(miner: MinerKind) -> MinerProfile {
+        MinerProfile {
             miner,
             binary: Some(PathBuf::from("miner.exe")),
             algorithm: "ALGO".into(),
@@ -830,8 +1237,19 @@ mod tests {
             worker: "rig1".into(),
             password: String::new(),
             api_port: Some(4000),
-            extra_args: vec![],
+            id: "p1".into(),
+            ..Default::default()
         }
+    }
+
+    /// A workload that sees just this profile, selected.
+    fn single(p: MinerProfile) -> MinerWorkload {
+        let ctx = MiningContext {
+            mining: MiningConfig { selected: Some(p.id.clone()), profiles: vec![p], ..Default::default() },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+        MinerWorkload::new(Box::new(move || ctx.clone()))
     }
 
     #[test]
@@ -863,25 +1281,31 @@ mod tests {
         let mut c = cfg(MinerKind::Xmrig);
         c.wallet = "a b".into();
         assert!(c.validate().is_err());
+        assert!(MinerProfile::default().validate().is_err(), "needs an id");
         assert!(MiningConfig::default().validate().is_ok());
+        let two =
+            MiningConfig { profiles: vec![cfg(MinerKind::Xmrig), cfg(MinerKind::SrbMiner)], ..Default::default() };
+        assert!(two.validate().unwrap_err().contains("two mining profiles"));
     }
 
     #[test]
     fn unconfigured_is_unavailable_and_looks_like_a_placeholder() {
-        let w = MinerWorkload::new(Box::new(MiningConfig::default));
+        let w = MinerWorkload::new(Box::new(MiningContext::default));
         assert_eq!(w.kind(), WorkloadKind::NotBuilt);
         assert!(!w.availability().is_available());
         let mut c = cfg(MinerKind::SrbMiner);
         c.wallet.clear();
-        let w = MinerWorkload::new(Box::new(move || c.clone()));
+        let w = single(c);
         assert_eq!(w.kind(), WorkloadKind::Miner);
-        assert!(matches!(w.availability(), Availability::Unavailable { reason, .. } if reason == "no wallet set"));
+        assert!(
+            matches!(w.availability(), Availability::Unavailable { reason, .. } if reason.ends_with("no wallet set"))
+        );
     }
 
     #[test]
     fn missing_binary_is_reported_after_poll() {
-        let c = MiningConfig { binary: Some(PathBuf::from("/definitely/not/here/miner")), ..cfg(MinerKind::SrbMiner) };
-        let mut w = MinerWorkload::new(Box::new(move || c.clone()));
+        let c = MinerProfile { binary: Some(PathBuf::from("/definitely/not/here/miner")), ..cfg(MinerKind::SrbMiner) };
+        let mut w = single(c);
         w.poll();
         assert!(matches!(w.availability(), Availability::Unavailable { reason, .. } if reason.contains("not found")));
         assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
@@ -890,8 +1314,86 @@ mod tests {
 
     #[test]
     fn heats_follow_the_miner() {
-        assert_eq!(MinerWorkload::new(Box::new(|| cfg(MinerKind::Xmrig))).heats(), &[DeviceKind::Cpu]);
-        assert_eq!(MinerWorkload::new(Box::new(|| cfg(MinerKind::LolMiner))).heats(), &[DeviceKind::Gpu]);
+        assert_eq!(single(cfg(MinerKind::Xmrig)).heats(), &[DeviceKind::Cpu]);
+        assert_eq!(single(cfg(MinerKind::LolMiner)).heats(), &[DeviceKind::Gpu]);
+    }
+
+    #[test]
+    fn old_single_miner_config_becomes_a_profile() {
+        let old = r#"{"miner":"srb_miner","binary":"m.exe","algorithm":"pearlhash","pool":"p:1","wallet":"W","worker":"rig"}"#;
+        let c: MiningConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(c.profiles.len(), 1);
+        assert_eq!((c.profiles[0].id.as_str(), c.profiles[0].wallet.as_str()), ("miner-1", "W"));
+        c.validate().unwrap();
+        // New layout round-trips; empty means no profiles.
+        let back: MiningConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        assert!(serde_json::from_str::<MiningConfig>("{}").unwrap().profiles.is_empty());
+    }
+
+    #[test]
+    fn redacted_profiles_keep_secrets_by_id() {
+        let mut a = cfg(MinerKind::SrbMiner);
+        a.password = "pw1".into();
+        let real = MiningConfig { profiles: vec![a], ..Default::default() };
+        let mut sent = real.redacted();
+        assert!(!serde_json::to_string(&sent).unwrap().contains("WALLETADDR123"));
+        // A new profile that copies the placeholder doesn't get anyone's wallet.
+        let mut b = sent.profiles[0].clone();
+        b.id = "p2".into();
+        sent.profiles.push(b);
+        sent.keep_secrets_from(&real);
+        assert_eq!(sent.profiles[0], real.profiles[0]);
+        assert!(sent.profiles[1].wallet.is_empty() && sent.profiles[1].binary.is_none());
+    }
+
+    /// Two ready profiles (the binary just has to exist).
+    fn two_profiles(a_per_day: f64, b_per_day: f64, switching: Switching) -> MiningContext {
+        let exe = std::env::current_exe().unwrap();
+        let p = |id: &str, per_day: f64| MinerProfile {
+            id: id.into(),
+            name: id.to_uppercase(),
+            binary: Some(exe.clone()),
+            revenue: Revenue::Fixed { per_day },
+            power_w: Some(100.0),
+            ..cfg(MinerKind::SrbMiner)
+        };
+        MiningContext {
+            mining: MiningConfig {
+                profiles: vec![p("a", a_per_day), p("b", b_per_day)],
+                switching,
+                selected: Some("a".into()),
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        }
+    }
+
+    #[test]
+    fn auto_picks_the_most_profitable_and_manual_overrides() {
+        let ctx = Arc::new(Mutex::new(two_profiles(20.0, 30.0, Switching::Auto)));
+        let src = Arc::clone(&ctx);
+        let mut w = MinerWorkload::new(Box::new(move || src.lock().unwrap().clone()));
+        w.poll();
+        let st = w.handle().lock().unwrap().clone();
+        assert_eq!(st.active.as_deref(), Some("b"));
+        let b = st.profiles.iter().find(|p| p.id == "b").unwrap();
+        assert!((b.estimate.profit_day.unwrap() - (30.0 - 13.2)).abs() < 1e-9);
+        assert!(w.label().starts_with('B'));
+        assert!(w.take_events().is_empty(), "first pick is not a switch");
+        // a becomes much better, but the 30 minutes haven't passed.
+        ctx.lock().unwrap().mining.profiles[0].revenue = Revenue::Fixed { per_day: 60.0 };
+        w.poll();
+        assert_eq!(w.handle().lock().unwrap().active.as_deref(), Some("b"));
+        // Manual override: a at once, with a logged switch.
+        ctx.lock().unwrap().mining.switching = Switching::Manual;
+        w.poll();
+        assert_eq!(w.handle().lock().unwrap().active.as_deref(), Some("a"));
+        let ev = w.take_events();
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "workload.mining.switch");
+        assert!(!ev[0].message.contains("WALLETADDR123") && !ev[0].data.to_string().contains("WALLETADDR123"));
     }
 
     #[test]
@@ -987,7 +1489,7 @@ mod tests {
     /// even if nobody polls (the engine hung).
     #[test]
     fn lease_expiry_kills_the_miner() {
-        let mut w = MinerWorkload::new(Box::new(|| cfg(MinerKind::Xmrig)));
+        let mut w = single(cfg(MinerKind::Xmrig));
         w.launch(long_running(), Instant::now() + Duration::from_millis(700), 1, "/", MinerKind::Xmrig).unwrap();
         assert!(w.running());
         std::thread::sleep(Duration::from_millis(400));
@@ -1002,7 +1504,7 @@ mod tests {
 
     #[test]
     fn stop_kills_at_once_and_quit_is_reported() {
-        let mut w = MinerWorkload::new(Box::new(|| cfg(MinerKind::Xmrig)));
+        let mut w = single(cfg(MinerKind::Xmrig));
         w.launch(long_running(), Instant::now() + Duration::from_secs(30), 1, "/", MinerKind::Xmrig).unwrap();
         let t = Instant::now();
         w.stop();
@@ -1048,7 +1550,7 @@ mod tests {
                     s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
             }
         });
-        let mut w = MinerWorkload::new(Box::new(|| cfg(MinerKind::Xmrig)));
+        let mut w = single(cfg(MinerKind::Xmrig));
         w.launch(long_running(), Instant::now() + Duration::from_secs(30), port, "/1/summary", MinerKind::Xmrig)
             .unwrap();
         let t = Instant::now();
