@@ -7,7 +7,8 @@ use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
-use hashheater_core::workload::{SharedWorkload, WorkloadManager};
+use hashheater_core::workload::miner::{MinerWorkload, MiningConfig};
+use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -54,6 +55,11 @@ const TICK: Duration = Duration::from_secs(1);
 const RECORD_EVERY: Duration = Duration::from_secs(5);
 const DOWNSAMPLE_EVERY: Duration = Duration::from_secs(3600);
 
+/// Mining settings as they are now (changes apply without a restart).
+fn mining_config(c: &SharedConfig) -> MiningConfig {
+    c.read().map(|c| c.workload.mining.clone()).unwrap_or_default()
+}
+
 fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -74,7 +80,10 @@ impl Engine {
     pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
         let workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
-        let workload = WorkloadManager::for_hub(&hub, &workload_cfg).shared();
+        let mining_cfg = config.clone();
+        let workload = WorkloadManager::for_hub(&hub, &workload_cfg)
+            .with_workload(Mode::Mining, Box::new(MinerWorkload::new(Box::new(move || mining_config(&mining_cfg)))))
+            .shared();
         (
             Self {
                 hub,

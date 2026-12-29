@@ -75,6 +75,25 @@ export interface CoreConfig {
   }
 }
 
+/** Mirrors crates/core/src/workload/miner.rs (MiningConfig). Wallet, password
+ *  and binary read "(hidden)" when this dashboard runs on another machine. */
+export type MinerKind = 'none' | 'srb_miner' | 'one_zero_miner' | 'lol_miner' | 'xmrig'
+export interface MiningConfig {
+  miner: MinerKind
+  binary: string | null
+  algorithm: string
+  pool: string
+  wallet: string
+  worker: string
+  password: string
+  api_port: number | null
+  extra_args: string[]
+}
+export const MINING_HIDDEN = '(hidden)'
+export const getMining = async (): Promise<MiningConfig> => (await call('GET', '/api/workload/mining')).json()
+export const putMining = async (m: MiningConfig): Promise<MiningConfig> =>
+  (await call('PUT', '/api/workload/mining', m)).json()
+
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
 export const putConfig = async (c: CoreConfig): Promise<CoreConfig> => (await call('PUT', '/api/config', c)).json()
 export interface FleetStatus {

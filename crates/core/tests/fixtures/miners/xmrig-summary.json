@@ -1,0 +1,20 @@
+{
+  "id": "0000000000000000",
+  "worker_id": "hashheater",
+  "uptime": 58,
+  "restricted": true,
+  "resources": {"memory": {"free": 17179869184, "total": 34359738368, "resident_set_memory": 2465792000}, "load_average": [0.0, 0.0, 0.0], "hardware_concurrency": 16},
+  "features": ["api", "asm", "http", "hwloc", "tls", "opencl", "cuda"],
+  "results": {"diff_current": 120001, "shares_good": 3, "shares_total": 4, "avg_time": 14, "avg_time_ms": 14500, "hashes_total": 1620000, "best": [912345, 410000, 0, 0, 0, 0, 0, 0, 0, 0], "error_log": []},
+  "algo": "rx/0",
+  "connection": {"pool": "pool.example:3333", "ip": "203.0.113.7", "uptime": 57, "uptime_ms": 57012, "ping": 31, "failures": 0, "tls": null, "tls-fingerprint": null, "algo": "rx/0", "diff": 120001, "accepted": 3, "rejected": 1, "avg_time": 14, "avg_time_ms": 14500, "hashes_total": 1620000},
+  "version": "6.24.0",
+  "kind": "miner",
+  "ua": "XMRig/6.24.0 (Windows NT 10.0; Win64; x64) libuv/1.49.2 msvc/2022",
+  "cpu": {"brand": "AMD Ryzen 7 5700X 8-Core Processor", "family": 25, "model": 33, "stepping": 2, "proc_info": 10489617, "aes": true, "avx2": true, "x64": true, "64_bit": true, "l2": 4194304, "l3": 33554432, "cores": 8, "threads": 16, "packages": 1, "nodes": 1, "backend": "hwloc/2.11.2", "msr": "ryzen_19h", "assembly": "ryzen", "arch": "x86_64", "flags": ["aes", "vaes", "avx", "avx2", "bmi2", "osxsave", "pdpe1gb", "sse2", "ssse3", "sse4.1", "popcnt"]},
+  "donate_level": 1,
+  "paused": false,
+  "algorithms": ["rx/0", "rx/wow", "rx/arq", "rx/graft", "rx/sfx", "rx/yada"],
+  "hashrate": {"total": [5512.3, 5498.1, null], "highest": 5530.4, "threads": [[690.2, 688.0, null]]},
+  "hugepages": [1168, 1168]
+}

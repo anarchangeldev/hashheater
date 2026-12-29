@@ -62,6 +62,11 @@ impl SupervisedChild {
         self.child.id()
     }
 
+    /// The child's piped stdout and stderr (once; `None` if not piped).
+    pub fn take_output(&mut self) -> (Option<std::process::ChildStdout>, Option<std::process::ChildStderr>) {
+        (self.child.stdout.take(), self.child.stderr.take())
+    }
+
     /// `Some(status)` once it has exited.
     pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         self.child.try_wait()

@@ -1,0 +1,9 @@
+{
+  "rig_name": "rig1",
+  "miner_version": "4.0.0",
+  "mining_time": 57,
+  "total_cpu_workers": 0,
+  "total_gpu_workers": 1,
+  "algorithms": [{"id": 0, "name": "pearlhash", "pool": {"pool": "pool.example:1200", "difficulty": 1000000, "time_connected": 55, "uptime": 55, "latency": 28}, "shares": {"accepted": 4, "rejected": 1, "total": 5}, "hashrate": {"now": 117800000000000, "1min": 117500000000000, "5min": 0, "gpu": {"gpu0": 117800000000000, "total": 117800000000000}}}],
+  "gpu_devices": [{"id": 0, "device": "NVIDIA GeForce RTX 5070", "bus_id": 1, "temperature": 57, "fan_speed_rpm": 1600, "asic_power": 129}]
+}

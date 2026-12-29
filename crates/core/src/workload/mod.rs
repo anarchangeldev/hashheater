@@ -8,6 +8,7 @@
 
 pub mod cpu_load;
 pub mod guard;
+pub mod miner;
 pub mod supervise;
 
 use crate::sensors::sim::SimLoad;
@@ -88,6 +89,8 @@ pub struct WorkloadConfig {
     pub on_start: OnStart,
     /// Mode at the end of the last run (used by `OnStart::Resume`).
     pub last_mode: Mode,
+    /// Mining mode: which miner, pool and wallet (wallet is private).
+    pub mining: miner::MiningConfig,
 }
 
 impl Default for WorkloadConfig {
@@ -98,6 +101,7 @@ impl Default for WorkloadConfig {
             guard: GuardLimits::default(),
             on_start: OnStart::Off,
             last_mode: Mode::Off,
+            mining: miner::MiningConfig::default(),
         }
     }
 }
@@ -110,6 +114,7 @@ impl WorkloadConfig {
         if self.cpu_threads.is_some_and(|n| !(1..=1024).contains(&n)) {
             return Err("CPU heat load threads must be between 1 and 1024".into());
         }
+        self.mining.validate()?;
         self.guard.validate()
     }
 }
