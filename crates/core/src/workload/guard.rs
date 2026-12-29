@@ -110,7 +110,9 @@ pub fn missing_message(kind: DeviceKind) -> String {
             } else if cfg!(target_os = "macos") {
                 "CPU temperature not available on this Mac — the heat load stays off for safety.".into()
             } else {
-                "CPU temperature not available on this system yet — the heat load stays off for safety.".into()
+                "CPU temperature not available — load the k10temp (AMD) or coretemp (Intel) kernel module. \
+                 The heat load stays off for safety."
+                    .into()
             }
         }
         DeviceKind::Gpu => "GPU temperature not available — the heat load stays off for safety.".into(),

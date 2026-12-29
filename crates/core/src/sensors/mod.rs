@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 pub mod amdgpu_linux;
 pub mod cpu;
+pub mod hwmon_linux;
 #[cfg(windows)]
 pub mod lhm;
 #[cfg(feature = "nvidia")]
@@ -198,6 +199,8 @@ impl SensorHub {
         // After the CPU provider, so its measured power replaces the estimate.
         #[cfg(windows)]
         providers.push(Box::new(lhm::LhmProvider::default()));
+        #[cfg(target_os = "linux")]
+        providers.push(Box::new(hwmon_linux::HwmonCpuProvider::default()));
         Self::new(providers)
     }
 
