@@ -7,7 +7,7 @@ use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
-use hashheater_core::workload::{SharedWorkload, WorkloadManager};
+use hashheater_core::workload::{folding::FoldingAtHome, Mode, SharedWorkload, WorkloadManager};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -74,7 +74,11 @@ impl Engine {
     pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
         let workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
-        let workload = WorkloadManager::for_hub(&hub, &workload_cfg).shared();
+        let mut manager = WorkloadManager::for_hub(&hub, &workload_cfg);
+        if hub.sim_load().is_none() {
+            manager = manager.with_workload(Mode::Science, Box::new(FoldingAtHome::new()));
+        }
+        let workload = manager.shared();
         (
             Self {
                 hub,

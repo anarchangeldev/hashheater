@@ -7,6 +7,7 @@
 //! Every state change becomes a [`WorkloadEvent`] for the event log.
 
 pub mod cpu_load;
+pub mod folding;
 pub mod guard;
 pub mod supervise;
 
@@ -88,6 +89,8 @@ pub struct WorkloadConfig {
     pub on_start: OnStart,
     /// Mode at the end of the last run (used by `OnStart::Resume`).
     pub last_mode: Mode,
+    /// Science mode: Folding@home identity.
+    pub folding: folding::FoldingConfig,
 }
 
 impl Default for WorkloadConfig {
@@ -98,6 +101,7 @@ impl Default for WorkloadConfig {
             guard: GuardLimits::default(),
             on_start: OnStart::Off,
             last_mode: Mode::Off,
+            folding: folding::FoldingConfig::default(),
         }
     }
 }
@@ -110,6 +114,7 @@ impl WorkloadConfig {
         if self.cpu_threads.is_some_and(|n| !(1..=1024).contains(&n)) {
             return Err("CPU heat load threads must be between 1 and 1024".into());
         }
+        self.folding.validate()?;
         self.guard.validate()
     }
 }
@@ -148,6 +153,10 @@ pub trait Workload: Send {
     /// so external clients (Folding@home, miners) show up once installed.
     /// Must not block for long: a second at most.
     fn poll(&mut self) {}
+    /// The saved settings, handed over every tick before `poll`.
+    fn configure(&mut self, cfg: &WorkloadConfig) {
+        let _ = cfg;
+    }
     /// What the work achieved right now, for the UI.
     fn stats(&self) -> Vec<WorkStat> {
         Vec::new()
@@ -292,6 +301,9 @@ pub struct ModeInfo {
     pub workload: Option<String>,
     /// A temperature this mode's workload needs is missing.
     pub blocked: Option<Blocked>,
+    /// What this mode's workload reports, also while another mode runs
+    /// (e.g. Folding@home points while off).
+    pub stats: Vec<WorkStat>,
 }
 
 /// Workload part of the snapshot. Mirrors `ui/src/lib/types.ts`.
@@ -565,6 +577,7 @@ impl WorkloadManager {
     ) {
         self.limits = cfg.guard;
         for (_, w) in self.slots.iter_mut() {
+            w.configure(cfg);
             w.poll();
         }
         self.try_resume();
@@ -712,6 +725,7 @@ impl WorkloadManager {
                     availability: self.mode_availability(m),
                     workload: self.slot(m).filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
                     blocked: self.blocked_for(m).cloned(),
+                    stats: self.slot(m).map(|w| w.stats()).unwrap_or_default(),
                 })
                 .collect(),
             stats: cur.map(|w| w.stats()).unwrap_or_default(),
