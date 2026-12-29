@@ -2,6 +2,7 @@
   import { ApiError, getConfig, getToken, putConfig, setWorkload, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
   import ScienceSetup from './ScienceSetup.svelte'
+  import MiningSetup from './MiningSetup.svelte'
   import type { DeviceSample, GuardLimits, Snapshot, WorkloadMode } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
@@ -280,6 +281,8 @@
         {/if}
       </section>
     </div>
+
+    <MiningSetup {snap} {live} />
 
     <section class="card note">
       <h3>What the heat load does — honestly</h3>

@@ -9,6 +9,7 @@
 pub mod cpu_load;
 pub mod folding;
 pub mod guard;
+pub mod miner;
 pub mod supervise;
 
 use crate::sensors::sim::SimLoad;
@@ -91,6 +92,8 @@ pub struct WorkloadConfig {
     pub last_mode: Mode,
     /// Science mode: Folding@home identity.
     pub folding: folding::FoldingConfig,
+    /// Mining mode: which miner, pool and wallet (wallet is private).
+    pub mining: miner::MiningConfig,
 }
 
 impl Default for WorkloadConfig {
@@ -102,6 +105,7 @@ impl Default for WorkloadConfig {
             on_start: OnStart::Off,
             last_mode: Mode::Off,
             folding: folding::FoldingConfig::default(),
+            mining: miner::MiningConfig::default(),
         }
     }
 }
@@ -115,6 +119,7 @@ impl WorkloadConfig {
             return Err("CPU heat load threads must be between 1 and 1024".into());
         }
         self.folding.validate()?;
+        self.mining.validate()?;
         self.guard.validate()
     }
 }

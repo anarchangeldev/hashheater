@@ -1,0 +1,8 @@
+{
+  "Software": "lolMiner 1.98a",
+  "Session": {"Startup": 1767000000, "Startup_String": "2026-12-29 12:00:00", "Uptime": 55, "Last_Update": 1767000055, "Active_GPUs": 1, "Performance_Summary": 83.6, "Performance_Unit": "mh/s", "Accepted": 2, "Submitted": 2, "TotalPower": 164.2},
+  "Num_Workers": 1,
+  "Workers": [{"Index": 0, "Name": "NVIDIA GeForce RTX 5070", "Power": 164.2, "CCLK": 2700, "MCLK": 14001, "Core_Temp": 58, "Juc_Temp": 0, "Mem_Temp": 0, "Fan_Speed": 55, "LHR_Unlock_Value": 0}],
+  "Num_Algorithms": 1,
+  "Algorithms": [{"Algorithm": "Octopus", "Algorithm_Appendix": "", "Pool": "pool.example:3333", "User": "WALLET.rig1", "Worker": "rig1", "Performance_Unit": "Mh/s", "Performance_Factor": 1000000, "Total_Performance": 83.61, "Total_Accepted": 2, "Total_Rejected": 0, "Total_Stales": 0, "Total_Errors": 0, "Worker_Performance": [83.61], "Worker_Accepted": [2], "Worker_Rejected": [0], "Worker_Stales": [0], "Worker_Errors": [0]}]
+}

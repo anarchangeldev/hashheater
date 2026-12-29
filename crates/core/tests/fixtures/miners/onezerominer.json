@@ -1,0 +1,5 @@
+{
+  "uptime_seconds": 56,
+  "algos": [{"name": "pearlhash", "pool": "pool.example:1200", "total_hashrate": 117800000000000, "pool_hashrate": 115000000000000, "total_accepted_shares": 3, "total_rejected_shares": 0}],
+  "devices": [{"id": 0, "name": "NVIDIA GeForce RTX 5070", "temperature": 56, "power": 128.5}]
+}
