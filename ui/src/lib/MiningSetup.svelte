@@ -85,7 +85,7 @@
     },
     {
       label: 'Pearl → BTC (Kryptex)',
-      hint: 'Wallet: your Kryptex account (krx…); Kryptex converts to BTC. 3 % fee.',
+      hint: 'Wallet: your Kryptex account (krx…); Kryptex converts to BTC. 3 % fee. For small, frequent payouts choose Lightning in your Kryptex account.',
       make: () => ({
         name: 'Pearl → BTC (Kryptex)',
         miner: 'srb_miner',
@@ -136,8 +136,23 @@
     },
     {
       label: 'Monero on the CPU',
-      hint: 'XMRig; wallet: your Monero address.',
+      hint: 'XMRig; wallet: your Monero address; pool: any Monero pool.',
       make: () => ({ name: 'Monero (CPU)', miner: 'xmrig', algorithm: 'rx/0', pool: '', revenue: { source: 'none' } }),
+    },
+    {
+      label: 'Monero via P2Pool (no pool fee)',
+      hint: 'Run a Monero node and P2Pool on this PC first; P2Pool pays your Monero address (given to P2Pool) directly, no fee, nobody holds your coins. XMRig connects to P2Pool locally.',
+      make: () => ({ name: 'Monero via P2Pool', miner: 'xmrig', algorithm: 'rx/0', pool: '127.0.0.1:3333', wallet: 'x', revenue: { source: 'none' } }),
+    },
+    {
+      label: 'Solo lottery (Monero)',
+      hint: 'XMRig mines straight against your own Monero node (monerod with RPC on). Nothing for a long time — or a whole block at once. Wallet: your Monero address.',
+      make: () => ({ name: 'Solo lottery (Monero)', miner: 'xmrig', algorithm: 'rx/0', pool: '127.0.0.1:18081', extra_args: ['--daemon'], revenue: { source: 'none' } }),
+    },
+    {
+      label: 'Custom miner',
+      hint: 'Any miner: enter its executable and its whole command line, one argument per line, using {pool} {wallet} {worker} {password} {algorithm} {api_port}.',
+      make: () => ({ name: 'Custom', miner: 'custom', custom_heats: 'gpu', api_like: 'none', extra_args: ['-o', '{pool}', '-u', '{wallet}.{worker}'], revenue: { source: 'none' } }),
     },
   ]
   let lastHint = $state('')
