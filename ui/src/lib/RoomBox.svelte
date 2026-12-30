@@ -51,7 +51,7 @@
   }
   const poly = (pts: Pt[]) => pts.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' ')
   function labelAt(s: Spot): Pt {
-    return at(s, 0.5, s.side === 'back' ? 0.88 : 0.5)
+    return at(s, 0.5, s.face === 'wall' ? 0.9 : 0.5)
   }
   const here = (s: Spot) => settings.boundaries.map((b, i) => ({ b, i })).filter(({ b }) => onSpot(b, s))
   const mainOf = (s: Spot) => here(s).find(({ b }) => b.auto_area)

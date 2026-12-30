@@ -115,3 +115,162 @@ export const PRESETS: Preset[] = [
 ]
 
 export const KIND_LABEL: Record<BoundaryKind, string> = { outdoor: 'outdoors', unheated: 'unheated space', heated: 'heated room' }
+
+// ---- Room scan import: Apple RoomPlan's CapturedRoom JSON ----
+// Files are untrusted: only numbers are read, and only from walls, doors,
+// windows and openings. Names, ids, furniture and the 3D model are dropped.
+
+export interface ScanResult {
+  geometry: Geometry
+  /** Windows, doors and openings, each on the wall it sits in. */
+  openings: Boundary[]
+  /** Wall surfaces, for a room that isn't a box (empty for a box). */
+  walls: Boundary[]
+  /** Four walls, one per side: the box describes the room. */
+  box: boolean
+  counts: { walls: number; doors: number; windows: number; openings: number }
+}
+
+export const SCAN_MAX_BYTES = 30 * 1024 * 1024
+
+type V2 = [number, number]
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+/** A column-major 4×4 transform as 16 numbers (flat or nested). */
+function matrix(t: unknown): number[] | null {
+  if (!Array.isArray(t)) return null
+  const flat = t.length === 4 && t.every(Array.isArray) ? (t as unknown[][]).flat() : t
+  if (flat.length !== 16) return null
+  const m = flat.map(num)
+  return m.every((x) => x !== null) ? (m as number[]) : null
+}
+
+interface Piece {
+  w: number
+  h: number
+  /** Centre in the floor plan (x, z). */
+  c: V2
+  /** Direction along the surface in the plan, unit length. */
+  d: V2
+  id: string | null
+  parent: string | null
+}
+
+function piece(e: unknown): Piece | null {
+  if (!e || typeof e !== 'object') return null
+  const o = e as Record<string, unknown>
+  const dims = Array.isArray(o.dimensions) ? o.dimensions.map(num) : []
+  const m = matrix(o.transform)
+  const w = dims[0]
+  const h = dims[1]
+  if (!m || w == null || h == null || w <= 0 || h <= 0 || w > 100 || h > 30) return null
+  const len = Math.hypot(m[0], m[2])
+  if (len < 1e-6) return null
+  return {
+    w,
+    h,
+    c: [m[12], m[14]],
+    d: [m[0] / len, m[2] / len],
+    id: typeof o.identifier === 'string' ? o.identifier : null,
+    parent: typeof o.parentIdentifier === 'string' ? o.parentIdentifier : null,
+  }
+}
+
+const list = (o: Record<string, unknown>, k: string): Piece[] =>
+  (Array.isArray(o[k]) ? (o[k] as unknown[]) : []).slice(0, 500).map(piece).filter((p): p is Piece => p !== null)
+
+const round = (n: number, step = 0.05) => Number((Math.round(n / step) * step).toFixed(2))
+
+export function parseRoomPlan(text: string): ScanResult {
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error("This isn't a JSON file.")
+  }
+  if (!data || typeof data !== 'object' || !Array.isArray((data as Record<string, unknown>).walls)) {
+    throw new Error("This doesn't look like a RoomPlan scan (no walls in it).")
+  }
+  const o = data as Record<string, unknown>
+  const walls = list(o, 'walls')
+  if (walls.length < 3) throw new Error(`The scan has ${walls.length} usable wall${walls.length === 1 ? '' : 's'}; it needs at least 3.`)
+  const doors = list(o, 'doors')
+  const windows = list(o, 'windows')
+  const holes = list(o, 'openings')
+
+  // Line the room up with its longest wall: u along it, v across.
+  const longest = walls.reduce((a, b) => (b.w > a.w ? b : a))
+  const U: V2 = longest.d
+  const Vv: V2 = [-U[1], U[0]]
+  const proj = (p: V2): V2 => [p[0] * U[0] + p[1] * U[1], p[0] * Vv[0] + p[1] * Vv[1]]
+  const ends = walls.flatMap((w) => [
+    proj([w.c[0] - (w.d[0] * w.w) / 2, w.c[1] - (w.d[1] * w.w) / 2]),
+    proj([w.c[0] + (w.d[0] * w.w) / 2, w.c[1] + (w.d[1] * w.w) / 2]),
+  ])
+  const umin = Math.min(...ends.map((e) => e[0]))
+  const umax = Math.max(...ends.map((e) => e[0]))
+  const vmin = Math.min(...ends.map((e) => e[1]))
+  const vmax = Math.max(...ends.map((e) => e[1]))
+  const heights = walls.map((w) => w.h).sort((a, b) => a - b)
+  const height = heights[Math.floor(heights.length / 2)]
+  const geometry: Geometry = {
+    width_m: Math.max(0.5, round(umax - umin)),
+    length_m: Math.max(0.5, round(vmax - vmin)),
+    height_m: Math.max(1.5, round(height)),
+  }
+
+  // Which side of the box each wall is on (null: not on the box's outline).
+  const TOL = 0.35
+  const sideOf = (w: Piece): Side | null => {
+    const along = Math.abs(w.d[0] * U[0] + w.d[1] * U[1])
+    const [cu, cv] = proj(w.c)
+    if (along > 0.96) return Math.abs(cv - vmin) < TOL ? 'front' : Math.abs(cv - vmax) < TOL ? 'back' : null
+    if (along < 0.26) return Math.abs(cu - umin) < TOL ? 'left' : Math.abs(cu - umax) < TOL ? 'right' : null
+    return null
+  }
+  const sides = walls.map(sideOf)
+  const box =
+    walls.length === 4 &&
+    new Set(sides.filter(Boolean)).size === 4 &&
+    walls.every((w, i) => Math.abs(w.w - (sides[i] === 'front' || sides[i] === 'back' ? umax - umin : vmax - vmin)) < 2 * TOL)
+
+  // An opening sits on its parent wall, else on the nearest one.
+  const nearest = (p: Piece) =>
+    walls.reduce((bi, w, i) => (Math.hypot(w.c[0] - p.c[0], w.c[1] - p.c[1]) < Math.hypot(walls[bi].c[0] - p.c[0], walls[bi].c[1] - p.c[1]) ? i : bi), 0)
+  const wallOf = (p: Piece) => {
+    const byParent = p.parent ? walls.findIndex((w) => w.id === p.parent) : -1
+    return byParent >= 0 ? byParent : nearest(p)
+  }
+  const sideFor = (i: number): Side | null => sides[i] ?? null
+  const opening = (p: Piece, name: string, kind: BoundaryKind, u: number): Boundary => ({
+    name,
+    kind,
+    face: 'wall',
+    side: sideFor(wallOf(p)),
+    area_m2: round(p.w * p.h, 0.1),
+    u_value: u,
+    opening: true,
+  })
+  const openings = [
+    ...windows.map((p) => opening(p, 'Window (from scan)', 'outdoor', 1.3)),
+    ...doors.map((p) => opening(p, 'Door (from scan)', 'heated', 2.0)),
+    ...holes.map((p) => opening(p, 'Opening without a door (from scan)', 'heated', 3.0)),
+  ]
+  const wallSurfaces: Boundary[] = box
+    ? []
+    : walls.map((w, i) => ({
+        name: `Wall ${i + 1} (from scan)`,
+        kind: 'heated',
+        face: 'wall',
+        side: sides[i],
+        area_m2: round(w.w * w.h, 0.1),
+        u_value: 1.5,
+      }))
+  return {
+    geometry,
+    openings,
+    walls: wallSurfaces,
+    box,
+    counts: { walls: walls.length, doors: doors.length, windows: windows.length, openings: holes.length },
+  }
+}

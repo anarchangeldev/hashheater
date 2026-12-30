@@ -4,7 +4,38 @@
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
 
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, PRESETS, faceOf, resolveAreas } from './room'
+  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
+
+  // Room scan import (RoomPlan JSON). Parsed here in the page; nothing is uploaded.
+  let scan = $state<ScanResult | null>(null)
+  let scanError = $state('')
+  async function pickScan(e: Event) {
+    const input = e.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    input.value = ''
+    scan = null
+    scanError = ''
+    if (!file) return
+    if (file.size > SCAN_MAX_BYTES) {
+      scanError = `That file is ${(file.size / 1048576).toFixed(0)} MB; a room scan is far smaller.`
+      return
+    }
+    try {
+      scan = parseRoomPlan(await file.text())
+    } catch (err) {
+      scanError = err instanceof Error ? err.message : String(err)
+    }
+  }
+  function useScan() {
+    if (!scan) return
+    settings.room = { ...scan.geometry }
+    // The scan's windows and doors replace the old ones; what's behind each wall stays.
+    const keep = settings.boundaries.filter((b: Boundary) => !isOpening(b) && !(scan!.walls.length && faceOf(b) === 'wall' && !b.auto_area))
+    settings.boundaries = [...keep, ...scan.walls, ...scan.openings]
+    irregular = !scan.box
+    scan = null
+    changed()
+  }
   // A room that isn't a box (slanted ceiling, L-shape): describe surfaces as a list.
   const IRREGULAR_KEY = 'hashheater.room.irregular'
   let irregular = $state(localStorage.getItem(IRREGULAR_KEY) === '1')
@@ -254,6 +285,21 @@
   <section class="card" id="set-walls">
     <h3>🧱 Walls, windows and surroundings</h3>
     <p class="muted small">Describe what's around the room: windows, outer walls, the floor over a cellar, a heated flat above… HashHeater then works out the heat loss and where the room settles without the PC, instead of the guesses above.</p>
+    <div class="scan">
+      <label class="filebtn">📐 Import a room scan…<input type="file" accept=".json,application/json" onchange={pickScan} /></label>
+      <span class="muted small">RoomPlan JSON from an iPhone/iPad with LiDAR. Read on this device only.</span>
+    </div>
+    {#if scanError}<p class="warn small">{scanError}</p>{/if}
+    {#if scan}
+      <div class="scan-preview">
+        <b>Scan: {scan.geometry.width_m.toFixed(2)} × {scan.geometry.length_m.toFixed(2)} × {scan.geometry.height_m.toFixed(2)} m</b>
+        <span class="muted small">
+          {scan.counts.walls} walls{scan.box ? ' (a simple box)' : ' (not a simple box: walls are listed one by one)'} · {scan.counts.windows} window{scan.counts.windows === 1 ? '' : 's'} · {scan.counts.doors} door{scan.counts.doors === 1 ? '' : 's'}{scan.counts.openings ? ` · ${scan.counts.openings} opening${scan.counts.openings === 1 ? '' : 's'}` : ''}
+        </span>
+        <span class="muted small">Using it sets the room size and replaces the windows and doors. Then check the height, add windows the scan missed and pick what's behind each wall.</span>
+        <div><button onclick={useScan}>Use this scan</button> <button class="ghost" onclick={() => (scan = null)}>Cancel</button></div>
+      </div>
+    {/if}
     <label class="inline-check"><input type="checkbox" bind:checked={irregular} /> My room isn't a simple box (slanted ceiling, L-shape…) — describe the surfaces as a list</label>
     {#if !irregular}
       <RoomBox {changed} />
@@ -459,6 +505,12 @@
 </div>
 
 <style>
+  .scan { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  label.filebtn { display: inline-block; min-width: 0; color: var(--text); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer; }
+  .filebtn:hover { border-color: var(--ember); }
+  .filebtn input { display: none; }
+  .scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
+  label.inline-check { flex-direction: row; gap: 8px; align-items: center; margin: 8px 0; color: var(--text); }
   .jump { position: sticky; top: 0; z-index: 2; display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 0; background: var(--bg, #120c09); }
   .jump button { font: inherit; font-size: 0.8rem; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 3px 11px; cursor: pointer; }
   .jump button:hover { color: var(--text); }
