@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError, getConfig, getToken, putConfig, setWorkload, type CoreConfig } from './api'
+  import { ApiError, getConfig, getToken, putConfig, setWorkload, startProvider, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
   import ScienceSetup from './ScienceSetup.svelte'
@@ -75,6 +75,34 @@
   }
   const curBlocked = $derived(w ? (w.mode === 'off' ? blockedFor('heat') : (modeInfo(w.mode)?.blocked ?? null)) : null)
   const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available' && !blockedFor(m)
+  /** Not ready, but one click away: start its program, or open its setup. */
+  const modeFixable = (m: WorkloadMode) => !blockedFor(m) && availability(m)?.state === 'unavailable' && !notBuilt(m) && m !== 'heat'
+  let startingMode = $state<WorkloadMode | null>(null)
+  async function pickMode(m: WorkloadMode) {
+    if (modeReady(m)) return send({ mode: m })
+    const action = modeInfo(m)?.action
+    if (action?.kind !== 'start') {
+      location.hash = `#workload/${m}`
+      return
+    }
+    message = ''
+    if (!getToken()) {
+      message = 'Add the API token in Settings first.'
+      return
+    }
+    startingMode = m
+    try {
+      await startProvider(m === 'science' ? 'fah' : m)
+      // Wait (up to 30 s) until HashHeater sees the program, then switch.
+      for (let i = 0; i < 30 && !modeReady(m); i++) await new Promise((r) => setTimeout(r, 1000))
+      if (modeReady(m)) await send({ mode: m })
+      else message = `${action.label}: started, but HashHeater doesn't see it yet — try again in a moment.`
+    } catch (e) {
+      message = e instanceof ApiError ? e.message : String(e)
+    } finally {
+      startingMode = null
+    }
+  }
   const modeHint = (m: WorkloadMode) => {
     const b = blockedFor(m)
     if (b) return b.message
@@ -198,11 +226,11 @@
         {#each MODES as m (m.mode)}
           <button
             class={['mode', { active: w.mode === m.mode }]}
-            disabled={busy || !modeReady(m.mode)}
-            title={modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
-            onclick={() => send({ mode: m.mode })}
+            disabled={busy || startingMode != null || !(modeReady(m.mode) || modeFixable(m.mode))}
+            title={modeInfo(m.mode)?.action?.kind === 'start' ? `${modeInfo(m.mode)?.action?.label} and switch to ${m.label}` : modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
+            onclick={() => pickMode(m.mode)}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'soon' : 'set up'}</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'soon' : modeInfo(m.mode)?.action?.kind === 'start' ? 'start' : 'set up'}</small>{/if}
           </button>
         {/each}
       </div>
