@@ -4,7 +4,7 @@
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
 
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
+  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
 
   // Room scan import (RoomPlan JSON). Parsed here in the page; nothing is uploaded.
   let scan = $state<ScanResult | null>(null)
@@ -29,8 +29,15 @@
   function useScan() {
     if (!scan) return
     settings.room = { ...scan.geometry }
-    // The scan's windows and doors replace the old ones; what's behind each wall stays.
-    const keep = settings.boundaries.filter((b: Boundary) => !isOpening(b) && !(scan!.walls.length && faceOf(b) === 'wall' && !b.auto_area))
+    // The scan's windows replace the old windows only if it found any (scans
+    // miss windows), likewise doors; what's behind each wall stays.
+    const isWindow = (b: Boundary) => /window|okno/i.test(b.name)
+    const hasWindows = scan.counts.windows > 0
+    const hasDoors = scan.counts.doors + scan.counts.openings > 0
+    const keep = settings.boundaries.filter((b: Boundary) => {
+      if (isOpening(b)) return isWindow(b) ? !hasWindows : !hasDoors
+      return !(scan!.walls.length && faceOf(b) === 'wall' && !b.auto_area)
+    })
     settings.boundaries = [...keep, ...scan.walls, ...scan.openings]
     irregular = !scan.box
     scan = null
@@ -41,6 +48,8 @@
   let irregular = $state(localStorage.getItem(IRREGULAR_KEY) === '1')
   $effect(() => localStorage.setItem(IRREGULAR_KEY, irregular ? '1' : '0'))
   const resolved = $derived(resolveAreas(settings.room, settings.boundaries))
+  const share = $derived(describedShare(settings.room, settings.boundaries))
+  const usesSurfaces = $derived(settings.boundaries.length > 0 && share >= MIN_DESCRIBED_SHARE)
   let presetPick = $state('')
 
   function addBoundary() {
@@ -272,7 +281,7 @@
   <section class="card" id="set-temps">
     <h3>🌡️ Temperatures</h3>
     <div class="row">
-      {#if settings.boundaries.length}
+      {#if usesSurfaces}
         <div class="field">Room without the PC <span class="computed">computed from the walls and surroundings below</span></div>
       {:else}
         <label>Room without the PC <span><input type="number" min="-20" max="35" step="0.5" bind:value={settings.base_c} /> °C</span></label>
@@ -296,11 +305,17 @@
         <span class="muted small">
           {scan.counts.walls} walls{scan.box ? ' (a simple box)' : ' (not a simple box: walls are listed one by one)'} · {scan.counts.windows} window{scan.counts.windows === 1 ? '' : 's'} · {scan.counts.doors} door{scan.counts.doors === 1 ? '' : 's'}{scan.counts.openings ? ` · ${scan.counts.openings} opening${scan.counts.openings === 1 ? '' : 's'}` : ''}
         </span>
-        <span class="muted small">Using it sets the room size and replaces the windows and doors. Then check the height, add windows the scan missed and pick what's behind each wall.</span>
+        <span class="muted small">Using it sets the room size{scan.counts.windows ? ' and replaces the windows' : ''}{scan.counts.doors + scan.counts.openings ? `${scan.counts.windows ? ' and' : ' and replaces the'} doors` : ''}. Then check the height, add windows the scan missed and pick what's behind each wall.</span>
         <div><button onclick={useScan}>Use this scan</button> <button class="ghost" onclick={() => (scan = null)}>Cancel</button></div>
       </div>
     {/if}
     <label class="inline-check"><input type="checkbox" bind:checked={irregular} /> My room isn't a simple box (slanted ceiling, L-shape…) — describe the surfaces as a list</label>
+    {#if settings.boundaries.length && !usesSurfaces}
+      <p class="warn small">
+        {Math.round(share * 100)} % of the room is described. Until it's at least half, HashHeater keeps using the simple insulation guess from the Room card,
+        because "everything else passes no heat" would make the room look far better insulated than it is.
+      </p>
+    {/if}
     {#if !irregular}
       <RoomBox {changed} />
       {#if settings.boundaries.some((b: Boundary) => faceOf(b) === 'wall' && !b.side)}

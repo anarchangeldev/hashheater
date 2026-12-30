@@ -298,6 +298,30 @@ pub fn resolve_areas(geometry: RoomGeometry, boundaries: &[Boundary]) -> Vec<Bou
     out
 }
 
+/// The boundaries are used once they describe at least this share of the
+/// room's box; before that (say one door and nothing else) the simple
+/// preset is a far better guess than "everything else passes no heat".
+pub const MIN_DESCRIBED_SHARE: f64 = 0.5;
+
+/// How much of the room's box (walls, floor, ceiling) the boundaries
+/// describe, 0–1. Each side counts at most its own area.
+pub fn described_share(geometry: RoomGeometry, boundaries: &[Boundary]) -> f64 {
+    let r = resolve_areas(geometry, boundaries);
+    let mut total = 0.0;
+    let mut described = 0.0;
+    for face in [Face::Wall, Face::Floor, Face::Ceiling] {
+        let all = geometry.face_area(face, None);
+        let here: f64 = r.iter().filter(|b| face_of(b) == face).map(|b| b.area_m2.max(0.0)).sum();
+        total += all;
+        described += here.min(all);
+    }
+    if total <= 0.0 {
+        0.0
+    } else {
+        described / total
+    }
+}
+
 /// Temperatures on the other side of the boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

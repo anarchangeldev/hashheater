@@ -101,6 +101,13 @@ impl RoomConfig {
         self.thermal(RoomActivity::default()).model
     }
 
+    /// Whether the described surfaces drive the model (enough of the room's
+    /// box is described) rather than the simple insulation preset.
+    pub fn uses_boundaries(&self) -> bool {
+        !self.boundaries.is_empty()
+            && physics::described_share(self.geometry, &self.boundaries) >= physics::MIN_DESCRIBED_SHARE
+    }
+
     pub fn thermal(&self, activity: RoomActivity) -> Thermal {
         let simple = RoomModel::estimate(self.geometry, self.insulation, self.construction);
         let airing_ach = if activity.airing { physics::AIRING_AIR_CHANGES_PER_H } else { 0.0 };
@@ -115,7 +122,7 @@ impl RoomConfig {
             sources.push(HeatSource { source: "cat", watts: self.cat_w });
         }
         let extra_heat_w = sources.iter().map(|s| s.watts).sum();
-        if self.boundaries.is_empty() {
+        if !self.uses_boundaries() {
             // Simple model: airing adds outside-air loss on top of the preset.
             let vent = physics::AIR_W_PER_M3H_K * self.geometry.volume_m3() * airing_ach;
             let ua = simple.loss_w_per_k + vent;
@@ -325,6 +332,44 @@ pub fn default_token_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_door_alone_keeps_the_simple_model() {
+        use crate::physics::{BoundaryKind, Face, Side};
+        let mut r = RoomConfig::default();
+        r.boundaries = vec![Boundary {
+            name: "door".into(),
+            kind: BoundaryKind::Heated,
+            area_m2: 1.8,
+            u_value: 2.0,
+            face: Some(Face::Wall),
+            side: Some(Side::Front),
+            opening: true,
+            ..Default::default()
+        }];
+        assert!(!r.uses_boundaries());
+        let simple = RoomConfig::default().thermal(RoomActivity::default());
+        let t = r.thermal(RoomActivity::default());
+        assert!((t.model.loss_w_per_k - simple.model.loss_w_per_k).abs() < 1e-9);
+        // The whole box described: now the surfaces count.
+        for (face, side) in [
+            (Face::Wall, Some(Side::Front)),
+            (Face::Wall, Some(Side::Back)),
+            (Face::Wall, Some(Side::Left)),
+            (Face::Wall, Some(Side::Right)),
+            (Face::Floor, None),
+            (Face::Ceiling, None),
+        ] {
+            r.boundaries.push(Boundary {
+                name: "side".into(),
+                face: Some(face),
+                side,
+                auto_area: true,
+                ..Default::default()
+            });
+        }
+        assert!(r.uses_boundaries());
+    }
 
     #[test]
     fn defaults_are_valid_and_roundtrip() {

@@ -129,7 +129,7 @@ impl Snapshot {
                 current_c: room_c,
                 target_c: r.target_c,
                 base_c: th.base_c,
-                detailed: !r.boundaries.is_empty(),
+                detailed: r.uses_boundaries(),
                 activity,
                 other_heat_w: th.extra_heat_w,
                 heat_sources: th.sources.clone(),

@@ -80,6 +80,22 @@ export function resolveAreas(g: Geometry, bs: Boundary[]): number[] {
   return out
 }
 
+/** Share of the room's box the surfaces describe, 0–1 (mirrors `physics::described_share`). */
+export function describedShare(g: Geometry, bs: Boundary[]): number {
+  const r = resolveAreas(g, bs)
+  let total = 0
+  let described = 0
+  for (const face of ['wall', 'floor', 'ceiling'] as Face[]) {
+    const all = spotArea(g, { face, side: null })
+    const here = bs.reduce((s, b, i) => (faceOf(b) === face ? s + Math.max(0, r[i]) : s), 0)
+    total += all
+    described += Math.min(here, all)
+  }
+  return total > 0 ? described / total : 0
+}
+/** The core uses the surfaces once they describe this much of the box. */
+export const MIN_DESCRIBED_SHARE = 0.5
+
 /** A window or door: the stored flag, or (older configs) its name. */
 export const isOpening = (b: Boundary) => b.opening === true || /window|door|okno|dveř|dvere/i.test(b.name)
 
@@ -198,10 +214,12 @@ export function parseRoomPlan(text: string): ScanResult {
   const windows = list(o, 'windows')
   const holes = list(o, 'openings')
 
-  // Line the room up with its longest wall: u along it, v across.
+  // Line the room up with its longest wall: u along it, v across (y is up).
+  // Facing +v (from the front wall to the back), +u is on your right:
+  // right = forward × up = (−v_z, v_x) in the (x, z) plan, which is U here.
   const longest = walls.reduce((a, b) => (b.w > a.w ? b : a))
   const U: V2 = longest.d
-  const Vv: V2 = [-U[1], U[0]]
+  const Vv: V2 = [U[1], -U[0]]
   const proj = (p: V2): V2 => [p[0] * U[0] + p[1] * U[1], p[0] * Vv[0] + p[1] * Vv[1]]
   const ends = walls.flatMap((w) => [
     proj([w.c[0] - (w.d[0] * w.w) / 2, w.c[1] - (w.d[1] * w.w) / 2]),
