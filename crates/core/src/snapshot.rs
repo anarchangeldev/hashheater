@@ -80,9 +80,7 @@ impl Snapshot {
         s.room.activity.cat = false;
         s.room.heat_sources.retain(|h| h.source != "people" && h.source != "cat");
         s.room.other_heat_w = s.room.heat_sources.iter().map(|h| h.watts).sum();
-        for m in &mut s.workload.modes {
-            m.client = None; // who folds is this machine's business
-        }
+        s.workload = s.workload.redacted_for_network();
         s
     }
 

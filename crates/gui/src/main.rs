@@ -139,8 +139,14 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     };
     // download_and_install verifies the signature against the configured
     // public key and refuses anything that doesn't match.
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    // Only once the update is here and verified: the restarted app resumes
+    // the mode it was in. A failed install removes the marker again.
     hashheater_core::config::mark_update_restart();
-    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    if let Err(e) = update.install(bytes) {
+        let _ = hashheater_core::config::take_update_restart();
+        return Err(e.to_string());
+    }
     if let Some(core) = app.try_state::<Arc<Core>>() {
         core.shutdown();
     }

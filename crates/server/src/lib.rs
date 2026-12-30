@@ -311,7 +311,13 @@ async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
         online: me.is_some(),
         last_seen: me.as_ref().map(|s| s.ts),
         error: None,
-        snapshot: me.as_ref().and_then(|s| serde_json::to_value(s.as_ref()).ok()),
+        snapshot: me.as_ref().and_then(|s| {
+            if is_local(&peer) {
+                serde_json::to_value(s.as_ref()).ok()
+            } else {
+                serde_json::to_value(s.redacted_for_network()).ok()
+            }
+        }),
     }];
     if let Some(f) = st.fleet.fleet() {
         members.extend(f.members());
@@ -543,9 +549,10 @@ struct WorkloadChange {
     intensity_pct: Option<f64>,
 }
 
-async fn workload_status(State(st): State<AppState>) -> Response {
+async fn workload_status(State(st): State<AppState>, peer: Peer) -> Response {
     match st.workload.lock() {
-        Ok(w) => Json(w.status()).into_response(),
+        Ok(w) if is_local(&peer) => Json(w.status()).into_response(),
+        Ok(w) => Json(w.status().redacted_for_network()).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -607,14 +614,32 @@ struct EventsQuery {
     limit: Option<usize>,
 }
 
-async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) -> Response {
+/// Events other machines must not see: who is in the room.
+fn private_event(kind: &str) -> bool {
+    kind == "room.people" || kind.starts_with("room.cat")
+}
+
+async fn events(State(st): State<AppState>, peer: Peer, Query(q): Query<EventsQuery>) -> Response {
+    let local = is_local(&peer);
     let Some(store) = st.store else { return Json(Vec::<()>::new()).into_response() };
     let limit = q.limit.unwrap_or(100).min(1000);
     let result =
         tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.recent_events(limit))
             .await;
     match result {
-        Ok(Ok(ev)) => Json(ev).into_response(),
+        Ok(Ok(mut ev)) => {
+            if !local {
+                ev.retain(|e| !private_event(&e.kind));
+                for e in &mut ev {
+                    // Airing and space-heater events carry who is home too.
+                    if let Some(d) = e.data.as_mut().and_then(|d| d.as_object_mut()) {
+                        d.remove("people");
+                        d.remove("cat");
+                    }
+                }
+            }
+            Json(ev).into_response()
+        }
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -926,6 +951,65 @@ mod tests {
         let status = res.status();
         let body = res.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// Every GET route, as a LAN peer: nothing private in any of them.
+    #[tokio::test]
+    async fn lan_peers_see_nothing_private_anywhere() {
+        use axum::extract::ConnectInfo;
+        let mut state = state_with_snapshot();
+        {
+            let mut c = state.config.write().unwrap();
+            c.workload.folding.user = "folder-me".into();
+            c.workload.folding.passkey = "0123456789abcdef0123456789abcdef".into();
+            c.workload.folding.team = Some(424242);
+            c.room.presence.people = 3;
+            c.room.presence.cat = true;
+        }
+        let mut hub = SensorHub::simulated();
+        let devices = hub.poll();
+        let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
+        let snap = hashheater_core::snapshot::Snapshot::build(
+            0.0,
+            true,
+            devices,
+            hub.statuses(),
+            &Config::default(),
+            20.0,
+            activity,
+        );
+        assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
+        let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
+        std::mem::forget(tx);
+        state.latest = rx;
+        let app = router(state, UiSource::None);
+        let routes = [
+            "/api/snapshot",
+            "/api/config",
+            "/api/fleet",
+            "/api/workload",
+            "/api/workload/mining",
+            "/api/workload/mining/status",
+            "/api/workload/science/status",
+            "/api/history?series=heat_w",
+            "/api/events",
+            "/metrics",
+        ];
+        for route in routes {
+            let mut r = HttpRequest::get(route).header("host", "localhost").body(Body::empty()).unwrap();
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
+            let (_, body) = call(app.clone(), r).await;
+            let flat = body.replace(' ', "");
+            for bad in ["folder-me", "424242", "0123456789abcdef", "\"cat\":true", "\"people\":3"] {
+                assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn presence_events_stay_home() {
+        assert!(private_event("room.people") && private_event("room.cat.on") && private_event("room.cat.off"));
+        assert!(!private_event("room.airing.start"));
     }
 
     #[tokio::test]

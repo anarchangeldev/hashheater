@@ -348,9 +348,11 @@ pub struct UnitDetail {
 }
 
 impl FoldingDetails {
-    /// The copy other machines may see: no user or team.
+    /// The copy other machines may see: no user or team, and no unit's
+    /// run/clone/gen (with the project, F@h's public lookup names the donor).
     pub fn redacted(&self) -> FoldingDetails {
-        FoldingDetails { user: String::new(), team: None, ..self.clone() }
+        let units = self.units.iter().map(|u| UnitDetail { prcg: None, ..u.clone() }).collect();
+        FoldingDetails { user: String::new(), team: None, units, ..self.clone() }
     }
 }
 
@@ -1108,6 +1110,7 @@ mod tests {
         assert_eq!(d.units[0].prcg.as_deref(), Some("3/41/17"));
         assert!(d.units[0].gpu && !d.units[1].gpu);
         assert_eq!(d.redacted().user, "");
+        assert!(d.redacted().units.iter().all(|u| u.prcg.is_none()));
     }
 
     fn apply(state: &mut Value, line: &str) {
