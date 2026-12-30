@@ -3,6 +3,20 @@
   import Flame from './Flame.svelte'
   import { ApiError, forgetMember, getToken, setFleet } from './api'
   import type { Snapshot } from './types'
+  import { fmtWorkStat } from './fun'
+
+  const MODE_LABEL: Record<string, string> = { heat: '🔥 Heat', science: '🧬 Science', mining: '⛏️ Mining' }
+  /** What a member is working on, for its card (nothing when off). */
+  function work(s: Snapshot) {
+    const wl = s.workload
+    if (!wl || wl.mode === 'off') return null
+    const mi = wl.modes?.find((x) => x.mode === wl.mode)
+    const parts = [wl.workload ?? '']
+    if (wl.state !== 'running') parts.push(wl.state)
+    if (mi?.client?.team) parts.push(`team ${mi.client.team === 1068802 ? 'HashHeater' : mi.client.team}`)
+    if (mi?.client?.user) parts.push(mi.client.user)
+    return { mode: wl.mode, line: parts.filter(Boolean).join(' · '), stats: mi?.stats ?? [] }
+  }
 
   let { live }: { live: boolean } = $props()
 
@@ -227,6 +241,19 @@
                 <li><span class="kind">{d.kind.toUpperCase()}</span>{d.name}<span class="muted num">{d.power_w ? Math.round(d.power_w.value) : '—'} W</span></li>
               {/each}
             </ul>
+            {#if work(m.snapshot)}
+              <div class="work">
+                <span class="tag">{MODE_LABEL[work(m.snapshot)!.mode] ?? work(m.snapshot)!.mode}</span>
+                <span class="small muted">{work(m.snapshot)!.line}</span>
+                {#if work(m.snapshot)!.stats.length}
+                  <ul class="wstats">
+                    {#each work(m.snapshot)!.stats as st (st.id)}
+                      <li><small>{st.label}</small><b>{fmtWorkStat(st.id, st.value, st.unit).value} <small>{fmtWorkStat(st.id, st.value, st.unit).unit}</small></b></li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+            {/if}
             {#if m.snapshot.demo}<div class="small warn">simulated</div>{/if}
           {/if}
           <div class="muted small foot">
@@ -271,6 +298,11 @@
   .row div { display: flex; flex-direction: column; }
   .row small { color: var(--muted); font-size: 0.75rem; }
   .row b { font-size: 1.3rem; }
+  .work { margin-top: 10px; display: grid; gap: 6px; }
+  .tag { justify-self: start; font-size: 0.72rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; color: var(--ember-2); }
+  .wstats { list-style: none; padding: 0; margin: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+  .wstats li { display: flex; flex-direction: column; font-size: 0.85rem; }
+  .wstats small { color: var(--muted); }
   .devices { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 4px; font-size: 0.85rem; }
   .devices li { display: flex; gap: 8px; align-items: center; }
   .devices li .muted { margin-left: auto; }
