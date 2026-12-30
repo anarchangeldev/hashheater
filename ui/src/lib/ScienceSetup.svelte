@@ -9,6 +9,7 @@
   /** Mirrors HASHHEATER_TEAM in crates/core/src/workload/folding.rs. */
   const HASHHEATER_TEAM = 1068802
   let editTeam = $state(false)
+  let teamOpen = $state(false)
 
   const w = $derived(live ? (snap?.workload ?? null) : null)
   const info = $derived(w?.modes.find((m) => m.mode === 'science') ?? null)
@@ -122,7 +123,10 @@
       {/if}
     {/if}
 
-    <details>
+    {#if client?.team === HASHHEATER_TEAM}
+      <p class="small">🔥 Folding for team HashHeater · <a href="https://stats.foldingathome.org/team/{HASHHEATER_TEAM}" target="_blank" rel="noopener noreferrer">leaderboard ↗</a> · <button class="linkish" onclick={() => { teamOpen = true; editTeam = true }}>change</button></p>
+    {/if}
+    <details bind:open={teamOpen}>
       <summary>Who gets the points</summary>
       {#if client}
         <p class="muted small">
@@ -154,8 +158,8 @@
         <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
       </div>
       <p class="muted small">
-        A client in no team joins the HashHeater team by itself; one already in a team keeps it (set team 0 here to stay in
-        none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
+        The first time you turn Science on, a client in no team joins the HashHeater team; one already in a team keeps it (set
+        team 0 here to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
         None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
       </p>
       <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>

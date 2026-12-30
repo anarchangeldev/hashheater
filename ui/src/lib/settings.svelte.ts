@@ -3,11 +3,14 @@
 
 export type Insulation = 'poor' | 'average' | 'good'
 export type BoundaryKind = 'outdoor' | 'unheated' | 'heated'
+export type Face = 'wall' | 'floor' | 'ceiling'
 export interface Boundary {
   name: string
   kind: BoundaryKind
   area_m2: number
   u_value: number
+  /** Wall (windows and doors included), floor or ceiling; older configs leave it out. */
+  face?: Face | null
 }
 export interface Surroundings {
   outdoor_c: number

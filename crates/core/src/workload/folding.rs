@@ -116,9 +116,9 @@ pub fn team_stats_url(team: u32) -> String {
     format!("https://stats.foldingathome.org/team/{team}")
 }
 
-/// A client in no team joins the HashHeater team, unless the user picked a
-/// team in HashHeater (0 = stay in none). A client in another team is left
-/// alone, so nobody's points are taken.
+/// When Science is turned on, a client in no team joins the HashHeater team,
+/// unless the user picked a team in HashHeater (0 = stay in none). A client
+/// in another team is left alone, so nobody's points are taken.
 fn auto_join_team(settings: &FoldingConfig, client_team: Option<u64>) -> bool {
     settings.team.is_none() && client_team == Some(0)
 }
@@ -563,6 +563,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         let settings = g.settings.clone();
         let exiting = g.exit;
         let client_team = view.team;
+        let science_on = g.started;
         g.view = view;
         match action {
             Action::Fold if due(last_fold) => {
@@ -601,7 +602,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
                 send(ws, &clock.config_cmd(c))?;
             }
             applied = Some(settings);
-        } else if auto_join_team(&settings, client_team) && !team_joined {
+        } else if science_on && auto_join_team(&settings, client_team) && !team_joined {
             send(ws, &clock.config_cmd(json!({ "team": HASHHEATER_TEAM })))?;
             team_joined = true;
         }

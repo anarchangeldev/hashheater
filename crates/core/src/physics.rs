@@ -157,7 +157,19 @@ pub enum BoundaryKind {
     Heated,
 }
 
+/// Which side of the room's box a surface is on (windows and doors are part
+/// of a wall). Lets the UI show what part of the box isn't described yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    Wall,
+    Floor,
+    Ceiling,
+}
+
 /// One surface of the room, e.g. "window", 2 m², U = 2.8 W/(m²·K).
+/// Parts of the room's box that no boundary describes pass no heat (as if
+/// a room at the same temperature were behind them).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Boundary {
     pub name: String,
@@ -165,6 +177,9 @@ pub struct Boundary {
     pub area_m2: f64,
     /// Thermal transmittance, W/(m²·K).
     pub u_value: f64,
+    /// Wall, floor or ceiling; older configs don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Face>,
 }
 
 /// Temperatures on the other side of the boundaries.
@@ -259,9 +274,15 @@ mod tests {
     fn boundaries_weight_the_base_temperature() {
         let g = RoomGeometry { width_m: 4.0, length_m: 5.0, height_m: 2.5 }; // 50 m³
         let b = vec![
-            Boundary { name: "window".into(), kind: BoundaryKind::Outdoor, area_m2: 2.0, u_value: 3.0 },
-            Boundary { name: "floor".into(), kind: BoundaryKind::Unheated, area_m2: 20.0, u_value: 1.0 },
-            Boundary { name: "ceiling".into(), kind: BoundaryKind::Heated, area_m2: 20.0, u_value: 1.0 },
+            Boundary { name: "window".into(), kind: BoundaryKind::Outdoor, area_m2: 2.0, u_value: 3.0, face: None },
+            Boundary {
+                name: "floor".into(),
+                kind: BoundaryKind::Unheated,
+                area_m2: 20.0,
+                u_value: 1.0,
+                face: Some(Face::Floor),
+            },
+            Boundary { name: "ceiling".into(), kind: BoundaryKind::Heated, area_m2: 20.0, u_value: 1.0, face: None },
         ];
         let s = Surroundings { outdoor_c: 0.0, unheated_c: 10.0, heated_c: 20.0, air_changes_per_h: 0.0 };
         let (ua, base) = boundary_losses(g, &b, &s, 0.0);

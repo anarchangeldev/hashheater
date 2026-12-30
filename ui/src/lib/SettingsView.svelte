@@ -1,23 +1,24 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
-  import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind } from './settings.svelte'
+  import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face } from './settings.svelte'
 
   // Typical U-values, W/(m²·K). Rough guides; calibration refines the room later.
-  const PRESETS: { group: string; kind: BoundaryKind; name: string; u: number }[] = [
-    { group: 'Window', kind: 'outdoor', name: 'Window — single glazing', u: 5.0 },
-    { group: 'Window', kind: 'outdoor', name: 'Window — old double glazing', u: 2.8 },
-    { group: 'Window', kind: 'outdoor', name: 'Window — modern double glazing', u: 1.3 },
-    { group: 'Window', kind: 'outdoor', name: 'Window — triple glazing', u: 0.8 },
-    { group: 'Outer wall', kind: 'outdoor', name: 'Outer wall — stone/brick, uninsulated', u: 1.5 },
-    { group: 'Outer wall', kind: 'outdoor', name: 'Outer wall — older, some insulation', u: 0.8 },
-    { group: 'Outer wall', kind: 'outdoor', name: 'Outer wall — modern insulated', u: 0.3 },
-    { group: 'Floor/ceiling', kind: 'unheated', name: 'Floor over cellar — uninsulated', u: 1.2 },
-    { group: 'Floor/ceiling', kind: 'unheated', name: 'Floor over cellar — insulated', u: 0.4 },
-    { group: 'Floor/ceiling', kind: 'unheated', name: 'Ceiling to cold attic', u: 0.8 },
-    { group: 'Floor/ceiling', kind: 'heated', name: 'Ceiling/floor to a heated flat', u: 1.5 },
-    { group: 'Inner wall', kind: 'heated', name: 'Wall to a heated room', u: 1.5 },
-    { group: 'Inner wall', kind: 'unheated', name: 'Wall to an unheated stairwell', u: 1.2 },
+  const PRESETS: { group: string; kind: BoundaryKind; face: Face; name: string; u: number }[] = [
+    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — single glazing', u: 5.0 },
+    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — old double glazing', u: 2.8 },
+    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — modern double glazing', u: 1.3 },
+    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — triple glazing', u: 0.8 },
+    { group: 'Outer wall', kind: 'outdoor', face: 'wall', name: 'Outer wall — stone/brick, uninsulated', u: 1.5 },
+    { group: 'Outer wall', kind: 'outdoor', face: 'wall', name: 'Outer wall — older, some insulation', u: 0.8 },
+    { group: 'Outer wall', kind: 'outdoor', face: 'wall', name: 'Outer wall — modern insulated', u: 0.3 },
+    { group: 'Floor/ceiling', kind: 'unheated', face: 'floor', name: 'Floor over cellar — uninsulated', u: 1.2 },
+    { group: 'Floor/ceiling', kind: 'unheated', face: 'floor', name: 'Floor over cellar — insulated', u: 0.4 },
+    { group: 'Floor/ceiling', kind: 'unheated', face: 'ceiling', name: 'Ceiling to cold attic', u: 0.8 },
+    { group: 'Floor/ceiling', kind: 'heated', face: 'ceiling', name: 'Ceiling to a heated flat', u: 1.5 },
+    { group: 'Floor/ceiling', kind: 'heated', face: 'floor', name: 'Floor over a heated flat', u: 1.5 },
+    { group: 'Inner wall', kind: 'heated', face: 'wall', name: 'Wall to a heated room', u: 1.5 },
+    { group: 'Inner wall', kind: 'unheated', face: 'wall', name: 'Wall to an unheated stairwell', u: 1.2 },
   ]
   const KIND_LABEL: Record<BoundaryKind, string> = { outdoor: 'outdoors', unheated: 'unheated space', heated: 'heated space' }
   let presetPick = $state('')
@@ -27,8 +28,10 @@
     if (!p) return
     const g = settings.room
     // Sensible first area guesses from the room size; edit them.
-    const area = p.group === 'Window' ? 2 : p.group === 'Floor/ceiling' ? g.width_m * g.length_m : g.width_m * g.height_m
-    settings.boundaries = [...settings.boundaries, { name: p.name, kind: p.kind, area_m2: Math.round(area * 10) / 10, u_value: p.u }]
+    // Walls get what's still missing of the walls, if anything.
+    const left = missing.find((m) => m.face === p.face)?.missing ?? 0
+    const area = p.group === 'Window' ? 2 : p.face !== 'wall' ? g.width_m * g.length_m : left > 0.5 ? left : g.width_m * g.height_m
+    settings.boundaries = [...settings.boundaries, { name: p.name, kind: p.kind, face: p.face, area_m2: Math.round(area * 10) / 10, u_value: p.u }]
     presetPick = ''
     changed()
   }
@@ -37,6 +40,29 @@
     changed()
   }
   const totalUA = $derived(settings.boundaries.reduce((s: number, b: Boundary) => s + b.area_m2 * b.u_value, 0))
+
+  // Which side of the box each surface is on (older configs don't say).
+  const faceOf = (b: Boundary): Face =>
+    b.face ?? (/floor|podlah/i.test(b.name) ? 'floor' : /ceiling|strop|attic|roof/i.test(b.name) ? 'ceiling' : 'wall')
+  const FACE_LABEL: Record<Face, string> = { wall: 'walls', floor: 'floor', ceiling: 'ceiling' }
+  const tempOf = (k: BoundaryKind) =>
+    k === 'outdoor' ? settings.surroundings.outdoor_c : k === 'unheated' ? settings.surroundings.unheated_c : settings.surroundings.heated_c
+  const countOf = (k: BoundaryKind) => settings.boundaries.filter((b: Boundary) => b.kind === k).length
+  /** The room's box vs what the surfaces describe. */
+  const missing = $derived.by(() => {
+    const g = settings.room
+    const total: Record<Face, number> = { wall: 2 * (g.width_m + g.length_m) * g.height_m, floor: g.width_m * g.length_m, ceiling: g.width_m * g.length_m }
+    return (['wall', 'floor', 'ceiling'] as Face[]).map((face) => {
+      const described = settings.boundaries.filter((b: Boundary) => faceOf(b) === face).reduce((s: number, b: Boundary) => s + b.area_m2, 0)
+      return { face, total: total[face], described, missing: Math.max(0, total[face] - described), over: described - total[face] > 0.5 }
+    })
+  })
+  const gaps = $derived(missing.filter((m) => m.missing > 0.5))
+  function fillGap(face: Face, area: number) {
+    const name = face === 'wall' ? 'Inner walls to other rooms' : face === 'floor' ? 'Rest of the floor' : 'Rest of the ceiling'
+    settings.boundaries = [...settings.boundaries, { name, kind: 'heated', face, area_m2: Math.round(area * 10) / 10, u_value: 1.5 }]
+    changed()
+  }
   import { checkUpdate, installUpdate, isDesktop, openDataFolder, openInBrowser } from './desktop'
 
   // Developer mode: click the version 5 times.
@@ -225,16 +251,23 @@
     <p class="muted small">Describe what's around the room: windows, outer walls, the floor over a cellar, a heated flat above… HashHeater then works out the heat loss and where the room settles without the PC, instead of the guesses above.</p>
     {#if settings.boundaries.length}
       <table class="bounds">
-        <thead><tr><th>Surface</th><th>Behind it</th><th>Area m²</th><th>U W/m²K</th><th></th></tr></thead>
+        <thead><tr><th>Surface</th><th>Where</th><th>Behind it</th><th>Area m²</th><th>U W/m²K</th><th></th></tr></thead>
         <tbody>
           {#each settings.boundaries as b, i (i)}
             <tr>
               <td><input class="name" maxlength="60" bind:value={b.name} /></td>
               <td>
+                <select value={faceOf(b)} onchange={(e) => { b.face = e.currentTarget.value as Face; changed() }}>
+                  <option value="wall">wall</option>
+                  <option value="floor">floor</option>
+                  <option value="ceiling">ceiling</option>
+                </select>
+              </td>
+              <td>
                 <select bind:value={b.kind}>
-                  <option value="outdoor">outdoors</option>
-                  <option value="unheated">unheated space</option>
-                  <option value="heated">heated space</option>
+                  <option value="outdoor">outdoors · {tempOf('outdoor')} °C</option>
+                  <option value="unheated">unheated · {tempOf('unheated')} °C</option>
+                  <option value="heated">heated · {tempOf('heated')} °C</option>
                 </select>
               </td>
               <td><input type="number" min="0" max="500" step="0.1" bind:value={b.area_m2} /></td>
@@ -244,8 +277,27 @@
           {/each}
         </tbody>
       </table>
-      <p class="muted small">Loss through these surfaces: {totalUA.toFixed(0)} W/K, plus air exchange.</p>
+      <p class="muted small">Heat flow through these surfaces: {totalUA.toFixed(0)} W/K, plus air exchange.</p>
     {/if}
+    <ul class="envelope">
+      {#each missing as m (m.face)}
+        <li class={{ gap: m.missing > 0.5, over: m.over }}>
+          <span>{FACE_LABEL[m.face]}</span>
+          <span class="bar"><span style:width="{Math.min(100, (m.described / m.total) * 100)}%"></span></span>
+          <b class="num">{m.described.toFixed(1)} / {m.total.toFixed(1)} m²</b>
+        </li>
+      {/each}
+    </ul>
+    {#each gaps as m (m.face)}
+      <p class="warn small">
+        {m.missing.toFixed(1)} m² of the {FACE_LABEL[m.face]} isn't described. HashHeater counts it as passing no heat at all — as if a
+        room at exactly this room's temperature were behind it. If a warmer flat or room is there, heat comes in through it.
+        <button class="linkish" onclick={() => fillGap(m.face, m.missing)}>Add it as {m.face === 'wall' ? 'inner walls' : `the rest of the ${FACE_LABEL[m.face]}`} to heated rooms</button>
+      </p>
+    {/each}
+    {#each missing.filter((m) => m.over) as m (m.face)}
+      <p class="warn small">The {FACE_LABEL[m.face]} add up to more than the room's size ({m.described.toFixed(1)} of {m.total.toFixed(1)} m²) — check the areas or the room size above.</p>
+    {/each}
     <div class="row add">
       <select bind:value={presetPick}>
         <option value="">Add a surface…</option>
@@ -259,11 +311,14 @@
       </select>
       <button onclick={addBoundary} disabled={!presetPick}>Add</button>
     </div>
+    <h4>Temperatures behind the surfaces</h4>
     <div class="row">
-      <label>Outdoors <span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
-      <label>Unheated space (cellar…) <span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
-      <label>Heated neighbours <span><input type="number" min="-10" max="40" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
-      <label>Air changes <span><input type="number" min="0" max="20" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
+      <label>Outdoors <small class="muted">({countOf('outdoor')} surface{countOf('outdoor') === 1 ? '' : 's'}, + air exchange)</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
+      <label>Unheated space <small class="muted">({countOf('unheated')} surface{countOf('unheated') === 1 ? '' : 's'})</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
+      <label>Heated rooms <small class="muted">({countOf('heated')} surface{countOf('heated') === 1 ? '' : 's'})</small><span><input type="number" min="-10" max="40" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
+    </div>
+    <div class="row">
+      <label>Air changes with outdoors <span><input type="number" min="0" max="20" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
     </div>
     <div class="row">
       <label>Space heater power <span><input type="number" min="0" max="10000" step="50" bind:value={settings.space_heater_w} /> W</span></label>
@@ -394,6 +449,14 @@
   a { color: var(--ember-2); }
   .upd { margin-top: 12px; }
   .bounds { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.85rem; }
+  .envelope { list-style: none; padding: 0; margin: 10px 0 6px; display: grid; gap: 4px; max-width: 520px; font-size: 0.85rem; }
+  .envelope li { display: grid; grid-template-columns: 70px 1fr auto; gap: 10px; align-items: center; }
+  .envelope .bar { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+  .envelope .bar span { display: block; height: 100%; background: var(--ok); }
+  .envelope li.gap .bar span { background: var(--warn, #ffcc4d); }
+  .envelope li.over .bar span { background: var(--ember); }
+  h4 { margin: 16px 0 4px; font-size: 0.9rem; font-weight: 600; color: var(--muted); }
+  button.linkish { font: inherit; background: none; border: none; padding: 0; color: var(--ember-2); text-decoration: underline; cursor: pointer; }
   .bounds th { text-align: left; color: var(--muted); font-weight: 500; padding: 0 6px 6px 0; }
   .bounds td { padding: 3px 6px 3px 0; }
   .bounds input, .bounds select { width: 90px; padding: 5px 8px; }
