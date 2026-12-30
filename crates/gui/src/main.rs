@@ -139,6 +139,7 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     };
     // download_and_install verifies the signature against the configured
     // public key and refuses anything that doesn't match.
+    hashheater_core::config::mark_update_restart();
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     if let Some(core) = app.try_state::<Arc<Core>>() {
         core.shutdown();

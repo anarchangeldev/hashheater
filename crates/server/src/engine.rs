@@ -7,7 +7,7 @@ use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
-use hashheater_core::workload::folding::FoldingAtHome;
+use hashheater_core::workload::folding::{FoldingAtHome, FoldingHandle};
 use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
 use std::sync::{Arc, Mutex, RwLock};
@@ -83,18 +83,26 @@ pub struct Engine {
     config_path: Option<std::path::PathBuf>,
     workload: SharedWorkload,
     mining: MiningHandle,
+    science: Option<FoldingHandle>,
 }
 
 impl Engine {
     pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
-        let workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
+        let mut workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
+        // Restarted by an update: carry on with what ran before (guard still checks first).
+        if !demo && hashheater_core::config::take_update_restart() {
+            workload_cfg.on_start = hashheater_core::workload::OnStart::Resume;
+        }
         let mining_cfg = config.clone();
         let miner = MiningWorkload::new(Box::new(move || mining_context(&mining_cfg)));
         let mining = miner.handle();
         let mut manager = WorkloadManager::for_hub(&hub, &workload_cfg).with_workload(Mode::Mining, Box::new(miner));
+        let mut science = None;
         if hub.sim_load().is_none() {
-            manager = manager.with_workload(Mode::Science, Box::new(FoldingAtHome::new()));
+            let fah = FoldingAtHome::new();
+            science = Some(fah.handle());
+            manager = manager.with_workload(Mode::Science, Box::new(fah));
         }
         let workload = manager.shared();
         (
@@ -109,6 +117,7 @@ impl Engine {
                 config_path: None,
                 workload,
                 mining,
+                science,
             },
             rx,
         )
@@ -134,6 +143,11 @@ impl Engine {
     /// Mining profitability and switching state, for the API.
     pub fn mining(&self) -> MiningHandle {
         self.mining.clone()
+    }
+
+    /// Folding@home client details, for the API.
+    pub fn science(&self) -> Option<FoldingHandle> {
+        self.science.clone()
     }
 
     /// Handle for sending room temperature corrections to this engine.

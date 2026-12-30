@@ -14,6 +14,7 @@
 //! | `GET /api/workload/mining` | – | miner setup (wallet hidden from other machines) |
 //! | `PUT /api/workload/mining` | local + token | replace the miner setup |
 //! | `GET /api/workload/mining/status` | – | profitability per profile, active profile, last switch |
+//! | `GET /api/workload/science/status` | – | Folding@home client, units, resources (user/team local only) |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
@@ -97,6 +98,8 @@ pub struct AppState {
     pub workload: hashheater_core::workload::SharedWorkload,
     /// Mining profiles' profitability and the switcher (wallets not included).
     pub mining: hashheater_core::workload::miner::MiningHandle,
+    /// Folding@home client details (`None` with simulated hardware).
+    pub science: Option<hashheater_core::workload::folding::FoldingHandle>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -112,6 +115,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/workload/mining", get(get_mining).put(put_mining))
         .route("/api/providers/{id}/start", post(start_provider))
         .route("/api/workload/mining/status", get(mining_status))
+        .route("/api/workload/science/status", get(science_status))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -431,6 +435,17 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
     Json(now).into_response()
 }
 
+async fn science_status(State(st): State<AppState>, peer: Peer) -> Response {
+    let d = st.science.as_ref().map(|h| h.details()).unwrap_or_else(|| {
+        hashheater_core::workload::folding::FoldingDetails {
+            web_control: hashheater_core::workload::folding::WEB_CONTROL,
+            ..Default::default()
+        }
+    });
+    // Who folds is this machine's business (like the snapshot's identity).
+    Json(if is_local(&peer) { d } else { d.redacted() }).into_response()
+}
+
 async fn mining_status(State(st): State<AppState>) -> Response {
     match st.mining.lock() {
         Ok(m) => Json(m.clone()).into_response(),
@@ -682,6 +697,7 @@ mod tests {
             )
             .shared(),
             mining: Default::default(),
+            science: None,
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),

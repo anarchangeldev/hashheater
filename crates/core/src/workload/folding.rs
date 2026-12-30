@@ -286,6 +286,72 @@ pub struct ClientView {
     pub user: String,
     pub team: Option<u64>,
     pub passkey_set: bool,
+    /// Everything the Science page shows.
+    pub details: FoldingDetails,
+}
+
+/// The Folding@home web control (it talks to the client on this machine).
+pub const WEB_CONTROL: &str = "https://app.foldingathome.org/";
+
+/// What the Science page shows about the client (`GET /api/workload/science/status`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FoldingDetails {
+    pub connected: bool,
+    pub version: String,
+    /// Some group is set to fold.
+    pub folding: bool,
+    /// CPU threads the client folds on / the machine has.
+    pub cpus: u64,
+    pub cpus_total: u64,
+    pub gpus: Vec<FoldingGpu>,
+    /// Every unit the client holds, running ones first.
+    pub units: Vec<UnitDetail>,
+    pub ppd: f64,
+    pub units_done: Option<usize>,
+    /// Points of the credited units in the client's log.
+    pub points_done: Option<f64>,
+    pub user: String,
+    pub team: Option<u64>,
+    pub passkey_set: bool,
+    pub web_control: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FoldingGpu {
+    pub id: String,
+    pub description: String,
+    pub supported: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct UnitDetail {
+    pub number: Option<u64>,
+    pub project: Option<u64>,
+    /// `run/clone/gen`, e.g. `3/41/17`.
+    pub prcg: Option<String>,
+    pub gpu: bool,
+    pub cpus: u64,
+    /// The client's state: RUN, DOWNLOAD, UPLOAD, …
+    pub state: String,
+    pub pause_reason: Option<String>,
+    pub progress: Option<f64>,
+    pub eta_s: Option<f64>,
+    pub ppd: f64,
+    /// Base points for the unit.
+    pub credit: Option<f64>,
+    /// Seconds the unit has run.
+    pub run_time_s: Option<f64>,
+    /// Seconds from assignment until the unit expires / earns no bonus.
+    pub deadline_s: Option<f64>,
+    pub timeout_s: Option<f64>,
+}
+
+impl FoldingDetails {
+    /// The copy other machines may see: no user or team.
+    pub fn redacted(&self) -> FoldingDetails {
+        FoldingDetails { user: String::new(), team: None, ..self.clone() }
+    }
 }
 
 /// One running work unit.
@@ -355,7 +421,73 @@ fn summarize(state: &Value) -> ClientView {
         })
         .collect();
     unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
-    let units_done = state["wus"].as_array().map(|w| w.iter().filter(|u| u["result"] == "credited").count());
+    let credited: Option<Vec<&Value>> =
+        state["wus"].as_array().map(|w| w.iter().filter(|u| u["result"] == "credited").collect());
+    let units_done = credited.as_ref().map(Vec::len);
+    let points_done = credited
+        .as_ref()
+        .map(|c| c.iter().filter_map(|u| u["credit"].as_f64().or_else(|| u["assignment"]["credit"].as_f64())).sum());
+    let mut all: Vec<UnitDetail> = units
+        .iter()
+        .map(|u| {
+            let a = &u["assignment"];
+            let wu = &u["wu"];
+            let prcg = match (wu["run"].as_u64(), wu["clone"].as_u64(), wu["gen"].as_u64()) {
+                (Some(r), Some(c), Some(g)) => Some(format!("{r}/{c}/{g}")),
+                _ => None,
+            };
+            UnitDetail {
+                number: u["number"].as_u64(),
+                project: a["project"].as_u64(),
+                prcg,
+                gpu: u["gpus"].as_array().is_some_and(|g| !g.is_empty()),
+                cpus: u["cpus"].as_u64().unwrap_or(0),
+                state: u["state"].as_str().unwrap_or_default().to_string(),
+                pause_reason: u["pause_reason"].as_str().map(str::to_string),
+                progress: u["wu_progress"].as_f64(),
+                eta_s: u["eta"].as_str().and_then(parse_eta),
+                ppd: u["ppd"].as_f64().unwrap_or(0.0),
+                credit: a["credit"].as_f64(),
+                run_time_s: u["run_time"].as_f64(),
+                deadline_s: a["deadline"].as_f64(),
+                timeout_s: a["timeout"].as_f64(),
+            }
+        })
+        .collect();
+    all.sort_by_key(|u| (u.state != "RUN", !u.gpu));
+    let gpu_cfg = |id: &str| groups.iter().any(|g| g["gpus"][id]["enabled"].as_bool().unwrap_or(false));
+    let gpus = info["gpus"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(id, g)| FoldingGpu {
+                    id: id.clone(),
+                    description: g["description"].as_str().unwrap_or(id).to_string(),
+                    supported: g["supported"].as_bool().unwrap_or(false),
+                    enabled: gpu_cfg(id),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let user = state["config"]["user"].as_str().unwrap_or_default().to_string();
+    let team = state["config"]["team"].as_u64();
+    let passkey_set = state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty());
+    let details = FoldingDetails {
+        connected: true,
+        version: info["version"].as_str().unwrap_or_default().to_string(),
+        folding,
+        cpus: groups.iter().filter_map(|g| g["cpus"].as_u64()).sum(),
+        cpus_total: info["cpus"].as_u64().unwrap_or(0),
+        gpus,
+        units: all,
+        ppd,
+        units_done,
+        points_done,
+        user: user.clone(),
+        team,
+        passkey_set,
+        web_control: WEB_CONTROL,
+    };
     ClientView {
         version: info["version"].as_str().unwrap_or_default().to_string(),
         folding,
@@ -366,9 +498,10 @@ fn summarize(state: &Value) -> ClientView {
         units: unit_views,
         units_running: running.len(),
         units_done,
-        user: state["config"]["user"].as_str().unwrap_or_default().to_string(),
-        team: state["config"]["team"].as_u64(),
-        passkey_set: state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty()),
+        user,
+        team,
+        passkey_set,
+        details,
     }
 }
 
@@ -645,7 +778,26 @@ pub struct FoldingAtHome {
     error: Option<String>,
 }
 
+/// Reads the client's details for the API, from any thread.
+#[derive(Clone)]
+pub struct FoldingHandle(Arc<Shared>);
+
+impl FoldingHandle {
+    pub fn details(&self) -> FoldingDetails {
+        let g = self.0.lock();
+        if g.connected {
+            g.view.details.clone()
+        } else {
+            FoldingDetails { web_control: WEB_CONTROL, ..Default::default() }
+        }
+    }
+}
+
 impl FoldingAtHome {
+    pub fn handle(&self) -> FoldingHandle {
+        FoldingHandle(Arc::clone(&self.shared))
+    }
+
     /// Talks to the client on this machine; remembers what it started in
     /// HashHeater's data folder.
     pub fn new() -> Self {
@@ -949,6 +1101,13 @@ mod tests {
         let got: Vec<(bool, Option<f64>)> = v.units.iter().map(|u| (u.gpu, u.progress)).collect();
         assert_eq!(got, [(true, Some(0.412)), (false, Some(0.15))], "GPU first, then the CPU unit");
         assert_eq!(v.units[1].eta_s, Some(190.0 * 60.0));
+        let d = &v.details;
+        assert_eq!((d.cpus, d.cpus_total, d.gpus.len()), (15, 16, 1));
+        assert!(d.gpus[0].enabled && d.gpus[0].supported);
+        assert_eq!(d.units[0].project, Some(18201));
+        assert_eq!(d.units[0].prcg.as_deref(), Some("3/41/17"));
+        assert!(d.units[0].gpu && !d.units[1].gpu);
+        assert_eq!(d.redacted().user, "");
     }
 
     fn apply(state: &mut Value, line: &str) {
