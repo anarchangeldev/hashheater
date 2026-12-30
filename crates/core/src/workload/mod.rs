@@ -170,6 +170,10 @@ pub trait Workload: Send {
     fn adjustable(&self) -> bool {
         true
     }
+    /// A fix the UI can offer while unavailable (start the client…).
+    fn action(&self) -> Option<crate::sensors::ProviderAction> {
+        None
+    }
 }
 
 /// Placeholder for a mode whose workload isn't built in (yet).
@@ -309,6 +313,9 @@ pub struct ModeInfo {
     /// What this mode's workload reports, also while another mode runs
     /// (e.g. Folding@home points while off).
     pub stats: Vec<WorkStat>,
+    /// What the UI can offer while unavailable (start or install the client).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::sensors::ProviderAction>,
 }
 
 /// Workload part of the snapshot. Mirrors `ui/src/lib/types.ts`.
@@ -731,6 +738,9 @@ impl WorkloadManager {
                     workload: self.slot(m).filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
                     blocked: self.blocked_for(m).cloned(),
                     stats: self.slot(m).map(|w| w.stats()).unwrap_or_default(),
+                    action: (!self.mode_availability(m).is_available())
+                        .then(|| self.slot(m).and_then(|w| w.action()))
+                        .flatten(),
                 })
                 .collect(),
             stats: cur.map(|w| w.stats()).unwrap_or_default(),

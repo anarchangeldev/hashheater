@@ -462,7 +462,20 @@ async fn start_provider(
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             }
         }
-        _ => (StatusCode::NOT_FOUND, "this sensor source can't be started from here").into_response(),
+        "fah" => {
+            let Some(path) = hashheater_core::workload::folding::find_installed() else {
+                return (StatusCode::NOT_FOUND, "Folding@home is not installed").into_response();
+            };
+            match tokio::task::spawn_blocking(move || hashheater_core::workload::folding::launch(&path)).await {
+                Ok(Ok(())) => {
+                    tracing::info!("started the Folding@home client");
+                    StatusCode::ACCEPTED.into_response()
+                }
+                Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+        _ => (StatusCode::NOT_FOUND, "this program can't be started from here").into_response(),
     }
 }
 

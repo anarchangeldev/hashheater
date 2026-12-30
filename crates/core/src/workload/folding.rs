@@ -45,6 +45,37 @@ pub const DOWNLOAD_URL: &str = "https://foldingathome.org/start-folding/";
 /// Older clients have another config model (no resource groups).
 const MIN_VERSION: (u32, u32) = (8, 3);
 
+/// Where the official client is installed (Windows), if it is.
+pub fn find_installed() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let base = std::env::var_os("ProgramFiles")?;
+    let exe = PathBuf::from(base).join("FAHClient").join("FAHClient.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// Start the client in the background like its Start-menu shortcut does,
+/// without opening the web page. It is not a child of HashHeater: it keeps
+/// running (paused) when HashHeater closes.
+pub fn launch(exe: &std::path::Path) -> anyhow::Result<()> {
+    let dir = exe.parent().ok_or_else(|| anyhow::anyhow!("bad client path"))?;
+    let hide = dir.join("HideConsole.exe");
+    let mut cmd = if hide.is_file() {
+        let mut c = std::process::Command::new(hide);
+        c.arg(exe);
+        c
+    } else {
+        std::process::Command::new(exe)
+    };
+    cmd.current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn()?;
+    Ok(())
+}
+
 /// Folding@home identity, saved in the config file.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -723,6 +754,21 @@ impl Workload for FoldingAtHome {
 
     fn adjustable(&self) -> bool {
         false
+    }
+    fn action(&self) -> Option<crate::sensors::ProviderAction> {
+        if self.connected {
+            return None;
+        }
+        Some(match find_installed() {
+            Some(_) => crate::sensors::ProviderAction::Start {
+                label: "Start Folding@home".into(),
+                note: Some("Starts the client paused in the background; HashHeater folds only in Science mode.".into()),
+            },
+            None => crate::sensors::ProviderAction::Install {
+                label: "Download Folding@home".into(),
+                url: DOWNLOAD_URL.into(),
+            },
+        })
     }
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError, getConfig, getToken, putConfig, type CoreConfig, type FoldingSettings } from './api'
+  import { ApiError, getConfig, getToken, putConfig, startProvider, type CoreConfig, type FoldingSettings } from './api'
   import type { Snapshot } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
@@ -13,6 +13,23 @@
   const ready = $derived(info?.availability.state === 'available')
   const active = $derived(w?.mode === 'science')
   const stats = $derived(info?.stats ?? [])
+
+  // Client installed but not running: start it from here.
+  let starting = $state(false)
+  let startMsg = $state<{ ok: boolean; text: string } | null>(null)
+  async function startClient() {
+    starting = true
+    startMsg = null
+    try {
+      if (!getToken()) throw new ApiError(401, 'open HashHeater on this machine to start it')
+      await startProvider('fah')
+      startMsg = { ok: true, text: 'Started — HashHeater finds it within a few seconds.' }
+    } catch (e) {
+      startMsg = { ok: false, text: e instanceof ApiError ? e.message : String(e) }
+    } finally {
+      starting = false
+    }
+  }
 
   const fmt = (id: string, v: number) => {
     if (id === 'ppd') return v >= 1e6 ? `${(v / 1e6).toFixed(2)} M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)} k` : v.toFixed(0)
@@ -86,8 +103,14 @@
       {/if}
     {:else if info.availability.state === 'unavailable'}
       <p class="warn">⚠ {info.availability.reason}</p>
-      {#if info.availability.hint}<p class="muted small">{info.availability.hint}</p>{/if}
-      <p><a href={DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">Download Folding@home ↗</a></p>
+      {#if info.action?.kind === 'start'}
+        <p><button class="start" disabled={starting} onclick={startClient}>{starting ? 'Starting…' : info.action.label}</button></p>
+        {#if info.action.note}<p class="muted small">{info.action.note}</p>{/if}
+        {#if startMsg}<p class={startMsg.ok ? 'muted small' : 'warn small'}>{startMsg.text}</p>{/if}
+      {:else}
+        {#if info.availability.hint}<p class="muted small">{info.availability.hint}</p>{/if}
+        <p><a href={DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">Download Folding@home ↗</a></p>
+      {/if}
     {/if}
 
     <details>
@@ -118,6 +141,8 @@
 <style>
   .science { display: grid; gap: 8px; }
   .science p { margin: 0; }
+  button.start { font: inherit; font-weight: 600; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
+  button.start:disabled { opacity: 0.6; cursor: default; }
   .small { font-size: 0.8rem; }
   .warn { color: var(--warn); }
   .ok { color: var(--ok); }

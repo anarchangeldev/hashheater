@@ -119,6 +119,8 @@ export interface WorkloadStatus {
     blocked?: { code: string; message: string } | null
     /** What this mode's workload reports, also while it is off; missing from older cores. */
     stats?: { id: string; label: string; value: number; unit: string }[]
+    /** Start or install the client; missing from older cores. */
+    action?: ProviderAction
   }[]
   /** What the running workload achieves (hashrate, points…); missing from older cores. */
   stats?: { id: string; label: string; value: number; unit: string }[]
