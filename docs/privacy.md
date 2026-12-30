@@ -18,7 +18,13 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
 
 Visible: Folding@home user, team and work units (project, run/clone/gen),
 mining profiles, pools, workers and earnings, temperatures, power, heat,
-room geometry, settings.
+room geometry, settings, the room's name and whether a machine is away,
+the other machines counted in the room (name and heat), and the last 📍
+room temperature correction (temperature, age, which machine). Machines
+with the same room name take over each other's heat and corrections; a
+machine on the LAN could claim the room name, so heat it reports is capped
+and corrections are range-checked and rate-limited (pairing will tighten
+this).
 
 Other machines can never change mining, presence or Folding@home settings.
 

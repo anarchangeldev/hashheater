@@ -86,6 +86,9 @@ pub struct Engine {
     science: Option<FoldingHandle>,
     /// The fleet's other machines right now (empty while the fleet is off).
     members: Option<MembersFn>,
+    /// The last 📍 correction, shared with the room's other machines.
+    correction: Option<Correction>,
+    last_remote: Option<Instant>,
 }
 
 /// Reads the fleet's current members.
@@ -95,16 +98,21 @@ pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
 /// network, so it is capped).
 const MAX_PEER_HEAT_W: f64 = 5000.0;
 
-/// Other machines in the same room: online, the same room name (case and
-/// spaces aside), not away, both real or both simulated. Nobody counts
-/// while this machine is away or its room has no name.
-pub fn room_peers(
-    members: &[crate::fleet::Member],
+/// Room names match ignoring case (any language) and surrounding spaces.
+pub fn same_room_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    !a.is_empty() && a.to_lowercase() == b.to_lowercase()
+}
+
+/// Snapshots of the other machines in the same room: online, the same room
+/// name, not away, both real or both simulated. Nobody while this machine
+/// is away or its room has no name.
+fn same_room<'a>(
+    members: &'a [crate::fleet::Member],
     room: &hashheater_core::config::RoomConfig,
     demo: bool,
-) -> Vec<RoomPeer> {
-    let name = room.name.trim();
-    if room.away || name.is_empty() {
+) -> Vec<(&'a crate::fleet::Member, &'a serde_json::Value)> {
+    if room.away || room.name.trim().is_empty() {
         return Vec::new();
     }
     members
@@ -116,16 +124,82 @@ pub fn room_peers(
             if r.get("away").and_then(|v| v.as_bool()) == Some(true) {
                 return None;
             }
-            if !r.get("name")?.as_str()?.trim().eq_ignore_ascii_case(name) {
+            if !same_room_name(r.get("name")?.as_str()?, &room.name) {
                 return None;
             }
             if s.get("demo").and_then(|v| v.as_bool()).unwrap_or(false) != demo {
                 return None;
             }
+            Some((m, s))
+        })
+        .collect()
+}
+
+/// Heat of the other machines in the same room (see [`same_room`]).
+pub fn room_peers(
+    members: &[crate::fleet::Member],
+    room: &hashheater_core::config::RoomConfig,
+    demo: bool,
+) -> Vec<RoomPeer> {
+    same_room(members, room, demo)
+        .into_iter()
+        .filter_map(|(m, s)| {
             let w = s.get("heat")?.get("heat_w")?.get("value")?.as_f64()?;
             (w.is_finite() && w >= 0.0).then(|| RoomPeer { name: m.name.clone(), heat_w: w.min(MAX_PEER_HEAT_W) })
         })
         .collect()
+}
+
+/// Corrections older than this are not taken over (a machine that comes
+/// online later must not learn today's sensor against an old temperature).
+const CORRECTION_MAX_AGE: Duration = Duration::from_secs(20 * 60);
+/// At most one correction from another machine per this long.
+const REMOTE_CORRECTION_EVERY: Duration = Duration::from_secs(60);
+
+/// A correction, here or taken over from another machine in the room.
+#[derive(Debug, Clone)]
+struct Correction {
+    id: String,
+    origin: Option<String>,
+    temp_c: f64,
+    at: Instant,
+}
+
+/// A correction another machine in the same room publishes: valid, recent,
+/// newer than `since` and not the one we already have. The newest wins.
+fn remote_correction(
+    members: &[crate::fleet::Member],
+    room: &hashheater_core::config::RoomConfig,
+    demo: bool,
+    now: Instant,
+    since: Instant,
+    have: Option<&Correction>,
+) -> Option<Correction> {
+    same_room(members, room, demo)
+        .into_iter()
+        .filter_map(|(m, s)| {
+            let c = s.get("room")?.get("correction")?;
+            let id = c.get("id")?.as_str()?;
+            let temp = c.get("temp_c")?.as_f64()?;
+            let age = c.get("age_s")?.as_f64()?;
+            if id.is_empty() || id.len() > 64 || !temp.is_finite() || !(-30.0..=50.0).contains(&temp) {
+                return None;
+            }
+            if !age.is_finite() || age < 0.0 || age > CORRECTION_MAX_AGE.as_secs_f64() {
+                return None;
+            }
+            let at = now.checked_sub(Duration::from_secs_f64(age))?;
+            if at < since || have.is_some_and(|h| h.id == id || at <= h.at + Duration::from_secs(1)) {
+                return None;
+            }
+            let origin = c.get("origin").and_then(|o| o.as_str()).filter(|o| o.len() <= 100).unwrap_or(&m.name);
+            Some(Correction { id: id.to_string(), origin: Some(origin.to_string()), temp_c: temp, at })
+        })
+        .max_by_key(|c| c.at)
+}
+
+fn new_correction_id() -> String {
+    format!("{:016x}", rand::random::<u64>())
 }
 
 impl Engine {
@@ -161,6 +235,8 @@ impl Engine {
                 mining,
                 science,
                 members: None,
+                correction: None,
+                last_remote: None,
             },
             rx,
         )
@@ -212,6 +288,8 @@ impl Engine {
 
     fn run(mut self) {
         let mut room_c = self.resume_room_estimate();
+        // Corrections made before this start are not taken over.
+        let started = Instant::now();
         let mut last_activity = self.activity.get();
         let mut last_tick = Instant::now();
         let mut last_record = Instant::now() - RECORD_EVERY;
@@ -239,24 +317,40 @@ impl Engine {
             // No room thermometer yet: advance the model's own estimate.
             let activity = self.activity.get();
             let mut thermal = config.room.thermal(activity);
-            let peers = match &self.members {
-                Some(f) => room_peers(&f(), &config.room, self.demo),
-                None => Vec::new(),
-            };
+            let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
+            let peers = room_peers(&members, &config.room, self.demo);
             thermal.add("fleet", peers.iter().map(|p| p.heat_w).sum());
             let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
             let heat_w = pc_heat.value + thermal.extra_heat_w;
             let base = thermal.base_c;
             let current = room_c.unwrap_or(base);
             let ts = unix_now();
+            let remote = if self.last_remote.is_some_and(|t| now - t < REMOTE_CORRECTION_EVERY) {
+                None
+            } else {
+                remote_correction(&members, &config.room, self.demo, now, started, self.correction.as_ref())
+            };
             let next = match self.observation.take() {
                 Some(observed) => {
                     // Keep the error: calibration will learn from these later.
-                    self.log_observation(ts as i64, current, observed);
+                    self.log_observation(ts as i64, current, observed, None);
                     self.calibrate_room_sensor(&devices, observed);
+                    self.correction =
+                        Some(Correction { id: new_correction_id(), origin: None, temp_c: observed, at: now });
                     observed
                 }
-                None => thermal.model.temperature_after(current, base, heat_w, dt),
+                None => match remote {
+                    // Another machine in this room was corrected: the room is the same.
+                    Some(c) => {
+                        let observed = c.temp_c;
+                        self.log_observation(ts as i64, current, observed, c.origin.as_deref());
+                        self.calibrate_room_sensor(&devices, observed);
+                        self.last_remote = Some(now);
+                        self.correction = Some(c);
+                        observed
+                    }
+                    None => thermal.model.temperature_after(current, base, heat_w, dt),
+                },
             };
             room_c = Some(next);
 
@@ -276,6 +370,14 @@ impl Engine {
             if let Some(w) = workload {
                 snap.workload = w;
             }
+            snap.room.correction = self.correction.as_ref().filter(|c| now - c.at < CORRECTION_MAX_AGE).map(|c| {
+                hashheater_core::snapshot::SharedCorrection {
+                    id: c.id.clone(),
+                    origin: c.origin.clone(),
+                    temp_c: c.temp_c,
+                    age_s: (now - c.at).as_secs_f64(),
+                }
+            });
 
             if now - last_record >= RECORD_EVERY {
                 last_record = now;
@@ -380,10 +482,13 @@ impl Engine {
         }
     }
 
-    fn log_observation(&mut self, ts: i64, estimated: f64, observed: f64) {
+    fn log_observation(&mut self, ts: i64, estimated: f64, observed: f64, from: Option<&str>) {
         let Some(store) = self.store.as_mut() else { return };
-        let data = serde_json::json!({ "estimated_c": estimated, "observed_c": observed });
-        let msg = format!("Room set to {observed:.1} °C (model said {estimated:.1} °C)");
+        let data = serde_json::json!({ "estimated_c": estimated, "observed_c": observed, "from": from });
+        let msg = match from {
+            Some(m) => format!("Room set to {observed:.1} °C, corrected on {m} (model said {estimated:.1} °C)"),
+            None => format!("Room set to {observed:.1} °C (model said {estimated:.1} °C)"),
+        };
         if let Err(e) = store.log_event(ts, Level::Info, "room.observed", &msg, Some(&data)) {
             tracing::warn!("logging observation failed: {e}");
         }
@@ -475,5 +580,30 @@ mod tests {
         // Away or unnamed: nobody counts.
         assert!(room_peers(&members, &RoomConfig { away: true, ..room.clone() }, false).is_empty());
         assert!(room_peers(&members, &RoomConfig::default(), false).is_empty());
+    }
+
+    #[test]
+    fn a_correction_on_one_machine_counts_for_the_room() {
+        let room = RoomConfig { name: "Obývák".into(), ..Default::default() };
+        let corr = |id: &str, t: f64, age: f64| serde_json::json!({ "name": "OBÝVÁK", "correction": { "id": id, "temp_c": t, "age_s": age } });
+        let start = Instant::now();
+        std::thread::sleep(Duration::from_millis(50));
+        let now = start + Duration::from_secs(600);
+        let members = vec![
+            member("mac", true, snap(corr("a", 21.5, 120.0), 20.0, false)),
+            member("laptop", true, snap(corr("b", 22.0, 30.0), 20.0, false)),
+            member("bad", true, snap(corr("c", f64::NAN, 1.0), 20.0, false)),
+            member("crazy", true, snap(corr("d", 90.0, 1.0), 20.0, false)),
+        ];
+        // The newest valid one wins, and it says where it came from.
+        let c = remote_correction(&members, &room, false, now, start, None).unwrap();
+        assert_eq!((c.id.as_str(), c.temp_c, c.origin.as_deref()), ("b", 22.0, Some("laptop")));
+        // Already applied (or passed back to us): nothing new.
+        let again = remote_correction(&members, &room, false, now, start, Some(&c));
+        assert!(again.is_none(), "{again:?}");
+        // Made before this machine started, or too old: ignored.
+        assert!(remote_correction(&members, &room, false, now, now - Duration::from_secs(10), None).is_none());
+        let old = vec![member("mac", true, snap(corr("e", 21.0, 3600.0), 20.0, false))];
+        assert!(remote_correction(&old, &room, false, now + Duration::from_secs(7200), start, None).is_none());
     }
 }

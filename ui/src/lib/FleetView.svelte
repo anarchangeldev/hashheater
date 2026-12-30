@@ -25,13 +25,18 @@
   const rooms = $derived.by(() => {
     if (!view?.members) return []
     const by = new Map<string, { m: Member; i: number }[]>()
+    const names = new Map<string, string>()
     view.members.forEach((m, i) => {
-      const key = m.snapshot?.room.away ? AWAY : (m.snapshot?.room.name?.trim() ?? '')
+      // Same room name whatever the case (like the core): shown as first seen.
+      const shown = m.snapshot?.room.name?.trim() ?? ''
+      const key = m.snapshot?.room.away ? AWAY : shown.toLocaleLowerCase()
+      if (!names.has(key)) names.set(key, key === AWAY ? AWAY : shown)
       by.set(key, [...(by.get(key) ?? []), { m, i }])
     })
     return [...by.entries()]
       .sort(([a], [b]) => (a === AWAY ? 1 : b === AWAY ? -1 : a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
-      .map(([name, members]) => {
+      .map(([key, members]) => {
+        const name = names.get(key) ?? key
         const online = members.filter(({ m }) => m.online && m.snapshot)
         const temps = name === AWAY ? [] : online.map(({ m }) => m.snapshot!.room.current_c)
         return {

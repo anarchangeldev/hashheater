@@ -16,6 +16,10 @@ pub struct RoomState {
     /// Other machines of the fleet in the same room, whose heat is counted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<RoomPeer>,
+    /// The last 📍 correction, recent ones only, so other machines in the
+    /// same room can take it over (filled in by the engine).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correction: Option<SharedCorrection>,
     pub width_m: f64,
     pub length_m: f64,
     pub height_m: f64,
@@ -34,6 +38,19 @@ pub struct RoomState {
     /// Room temperature estimated from a built-in sensor, if one is set up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensor_estimate: Option<SensorEstimate>,
+}
+
+/// A room temperature correction, shared with the room's other machines.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SharedCorrection {
+    /// Stays the same when other machines pass it on, so it's applied once.
+    pub id: String,
+    /// The machine it was made on; `None` = this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    pub temp_c: f64,
+    /// Seconds since it was made (clocks of machines may differ).
+    pub age_s: f64,
 }
 
 /// Another machine heating the same room.
@@ -141,6 +158,7 @@ impl Snapshot {
                 name: r.name.trim().to_string(),
                 away: r.away,
                 peers: peers.to_vec(),
+                correction: None,
                 width_m: r.geometry.width_m,
                 length_m: r.geometry.length_m,
                 height_m: r.geometry.height_m,

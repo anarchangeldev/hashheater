@@ -349,7 +349,7 @@
   .panel h4 { margin: 0 0 0.5rem; display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
   .inline { display: inline-flex; align-items: center; gap: 0.25rem; }
   input.t { width: 4.5rem; }
-  .legend { margin-bottom: 0.6rem; display: flex; gap: 0.4rem; align-items: center; justify-content: center; flex-wrap: wrap; color: var(--muted, #999); margin: 0; }
+  .legend { display: flex; gap: 0.4rem; align-items: center; justify-content: center; flex-wrap: wrap; color: var(--muted, #999); margin: 0 0 0.6rem; }
   .sw { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 3px; opacity: 0.7; margin-left: 0.5rem; }
   .sw.outdoor { background: #3b8bd4; }
   .sw.unheated { background: #1d9e75; }

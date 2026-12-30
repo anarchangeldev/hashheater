@@ -282,7 +282,7 @@
     <div class="row">
       <label>Name <span><input maxlength="40" placeholder="e.g. Office" bind:value={settings.room_name} /></span></label>
     </div>
-    <p class="muted small">Other HashHeaters in your fleet see the name. Machines with the same room name are grouped together and count each other's heat (set people and the cat on one of them only).</p>
+    <p class="muted small">Other HashHeaters in your fleet see the name. Machines with the same room name are grouped together, count each other's heat and share 📍 corrections. People and the cat stay on each machine, so set them on every machine in the room.</p>
     <label class="inline-check"><input type="checkbox" bind:checked={settings.room_away} /> This machine isn't in a heated room right now (e.g. a laptop at work)</label>
     <div class="row">
       <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
