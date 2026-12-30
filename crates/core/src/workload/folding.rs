@@ -160,10 +160,18 @@ pub enum FoldDevices {
 /// deletes named groups missing from `config.groups`. The client merges
 /// these keys into each group's config, so its other settings stay.
 fn resource_config(state: &Value, devices: FoldDevices) -> Option<Value> {
+    // Nothing set = no group folds on anything (a user folding only in a
+    // named group must not get the default group switched on too).
     let unset = |state: &Value| {
-        let g = &state["groups"][""]["config"];
-        g["cpus"].as_u64().unwrap_or(0) == 0
-            && !g["gpus"].as_object().is_some_and(|m| m.values().any(|v| v["enabled"].as_bool().unwrap_or(false)))
+        state["groups"].as_object().is_none_or(|gs| {
+            gs.values().all(|g| {
+                let c = &g["config"];
+                c["cpus"].as_u64().unwrap_or(0) == 0
+                    && !c["gpus"]
+                        .as_object()
+                        .is_some_and(|m| m.values().any(|v| v["enabled"].as_bool().unwrap_or(false)))
+            })
+        })
     };
     let (want_cpu, want_gpu) = match devices {
         FoldDevices::Client if !unset(state) => return None,
@@ -1189,6 +1197,9 @@ mod tests {
             (json!(15), json!(true)),
             "nothing set: everything"
         );
+        let mut named = nothing.clone();
+        named["groups"]["night"] = json!({"config": {"cpus": 8, "gpus": {}}});
+        assert_eq!(resource_config(&named, FoldDevices::Client), None, "folding in a named group counts as set");
         let gpu = resource_config(&s, FoldDevices::Gpu).unwrap();
         assert_eq!(gpu["groups"][""]["cpus"], 0);
         assert_eq!(gpu["groups"][""]["gpus"]["gpu:01:00:00"]["enabled"], true);
