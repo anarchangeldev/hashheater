@@ -122,6 +122,8 @@ export interface MiningConfig {
   selected: string | null
   auto: { min_minutes: number; min_gain_pct: number; subtract_power: boolean }
   prices: { enabled: boolean; refresh_min: number }
+  /** A second miner on the processor (CPU-only profiles). */
+  cpu_lane: { enabled: boolean; switching: 'manual' | 'auto'; selected: string | null }
 }
 export interface MiningEstimate {
   source: string
@@ -143,6 +145,8 @@ export interface MiningState {
   last_switch: { ts: number; from: string | null; to: string; reason: string } | null
   prices: { enabled: boolean; age_s: number | null; btc_price: number | null; error: string | null }
   currency: string
+  /** The processor's miner, when the CPU lane is on. */
+  cpu_lane?: MiningState
 }
 export const getMiningState = async (): Promise<MiningState> =>
   (await call('GET', '/api/workload/mining/status')).json()

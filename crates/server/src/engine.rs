@@ -8,7 +8,7 @@ use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
 use hashheater_core::workload::folding::FoldingAtHome;
-use hashheater_core::workload::miner::{MinerWorkload, MiningContext, MiningHandle};
+use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -90,7 +90,7 @@ impl Engine {
         let (tx, rx) = watch::channel(None);
         let workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
         let mining_cfg = config.clone();
-        let miner = MinerWorkload::new(Box::new(move || mining_context(&mining_cfg)));
+        let miner = MiningWorkload::new(Box::new(move || mining_context(&mining_cfg)));
         let mining = miner.handle();
         let mut manager = WorkloadManager::for_hub(&hub, &workload_cfg).with_workload(Mode::Mining, Box::new(miner));
         if hub.sim_load().is_none() {

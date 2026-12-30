@@ -452,6 +452,45 @@ pub struct MiningConfig {
     pub selected: Option<String>,
     pub auto: AutoSwitch,
     pub prices: PriceFeedConfig,
+    /// A second miner on the processor next to the graphics card's.
+    pub cpu_lane: CpuLane,
+}
+
+/// Mining on the CPU and the GPU at once: CPU-only profiles run in their
+/// own lane, everything else in the main one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CpuLane {
+    pub enabled: bool,
+    pub switching: Switching,
+    /// Profile id for manual switching (`None` = the first ready one).
+    pub selected: Option<String>,
+}
+
+/// Which of the two miners a view of the settings is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Main,
+    Cpu,
+}
+
+impl MiningConfig {
+    /// The settings one lane sees: its profiles and its choice.
+    pub fn lane(&self, lane: Lane) -> MiningConfig {
+        let cpu_only = |p: &MinerProfile| p.heats() == [DeviceKind::Cpu];
+        let mut c = self.clone();
+        match (lane, self.cpu_lane.enabled) {
+            (Lane::Main, false) => {}
+            (Lane::Main, true) => c.profiles.retain(|p| !cpu_only(p)),
+            (Lane::Cpu, false) => c.profiles.clear(),
+            (Lane::Cpu, true) => {
+                c.profiles.retain(cpu_only);
+                c.switching = self.cpu_lane.switching;
+                c.selected = self.cpu_lane.selected.clone();
+            }
+        }
+        c
+    }
 }
 
 /// What the file may hold: the current layout, or the single miner of
@@ -464,6 +503,7 @@ struct MiningConfigFile {
     selected: Option<String>,
     auto: AutoSwitch,
     prices: PriceFeedConfig,
+    cpu_lane: CpuLane,
     #[serde(flatten)]
     legacy: MinerProfile,
 }
@@ -476,7 +516,14 @@ impl From<MiningConfigFile> for MiningConfig {
             p.id = "miner-1".into();
             profiles.push(p);
         }
-        MiningConfig { profiles, switching: f.switching, selected: f.selected, auto: f.auto, prices: f.prices }
+        MiningConfig {
+            profiles,
+            switching: f.switching,
+            selected: f.selected,
+            auto: f.auto,
+            prices: f.prices,
+            cpu_lane: f.cpu_lane,
+        }
     }
 }
 
@@ -549,6 +596,9 @@ pub struct MiningState {
     pub last_switch: Option<SwitchInfo>,
     pub prices: PriceStatus,
     pub currency: String,
+    /// The processor's miner, when the CPU lane is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_lane: Option<Box<MiningState>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1289,6 +1339,187 @@ impl Drop for MinerWorkload {
     }
 }
 
+/// Mining mode: the main miner and, when the CPU lane is on, a second one
+/// on the processor. Each lane picks its own profile.
+pub struct MiningWorkload {
+    source: MiningSource,
+    ctx: Arc<Mutex<MiningContext>>,
+    main: MinerWorkload,
+    cpu: MinerWorkload,
+    lease: Option<Instant>,
+    /// A lane that failed to start is tried again only after this.
+    retry_at: [Option<Instant>; 2],
+}
+
+/// How long a lane that failed to start waits before the next try.
+const LANE_RETRY: Duration = Duration::from_secs(60);
+
+impl MiningWorkload {
+    pub fn new(source: MiningSource) -> Self {
+        let ctx = Arc::new(Mutex::new(source()));
+        let lane = |l: Lane| {
+            let c = Arc::clone(&ctx);
+            MinerWorkload::new(Box::new(move || {
+                let c = c.lock().unwrap_or_else(|e| e.into_inner());
+                MiningContext { mining: c.mining.lane(l), ..c.clone() }
+            }))
+        };
+        let (main, cpu) = (lane(Lane::Main), lane(Lane::Cpu));
+        Self { source, ctx, main, cpu, lease: None, retry_at: [None; 2] }
+    }
+
+    /// Live profitability and switching state (the CPU lane inside), for the API.
+    pub fn handle(&self) -> MiningHandle {
+        self.main.handle()
+    }
+
+    fn lanes(&self) -> [&MinerWorkload; 2] {
+        [&self.main, &self.cpu]
+    }
+
+    fn ready(w: &MinerWorkload) -> bool {
+        w.availability() == Availability::Available
+    }
+
+    fn start_lane(&mut self, i: usize, lease: Instant) -> anyhow::Result<()> {
+        let w = if i == 0 { &mut self.main } else { &mut self.cpu };
+        let r = w.start(1.0, lease);
+        self.retry_at[i] = r.is_err().then(|| Instant::now() + LANE_RETRY);
+        r
+    }
+}
+
+impl Workload for MiningWorkload {
+    fn kind(&self) -> WorkloadKind {
+        if self.lanes().iter().any(|w| w.kind() == WorkloadKind::Miner) {
+            WorkloadKind::Miner
+        } else {
+            WorkloadKind::NotBuilt
+        }
+    }
+
+    fn label(&self) -> String {
+        let ready: Vec<String> = self.lanes().iter().filter(|w| Self::ready(w)).map(|w| w.label()).collect();
+        if ready.is_empty() {
+            self.main.label()
+        } else {
+            ready.join(" + ")
+        }
+    }
+
+    fn availability(&self) -> Availability {
+        if self.lanes().iter().any(|w| Self::ready(w)) {
+            Availability::Available
+        } else {
+            self.main.availability()
+        }
+    }
+
+    fn heats(&self) -> &'static [DeviceKind] {
+        let (g, c) = (Self::ready(&self.main), Self::ready(&self.cpu));
+        match (g, c) {
+            (true, true) if self.main.heats() == [DeviceKind::Gpu] => &[DeviceKind::Gpu, DeviceKind::Cpu],
+            (false, true) => self.cpu.heats(),
+            _ => self.main.heats(),
+        }
+    }
+
+    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+        self.lease = Some(lease);
+        let mut first_err = None;
+        let mut any = false;
+        for i in 0..2 {
+            if !Self::ready(self.lanes()[i]) {
+                continue;
+            }
+            match self.start_lane(i, lease) {
+                Ok(()) => any = true,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match (any, first_err) {
+            (true, _) => Ok(()),
+            (false, Some(e)) => Err(e),
+            (false, None) => self.main.start(1.0, lease),
+        }
+    }
+
+    fn set_intensity(&mut self, _intensity: f64) {}
+
+    fn renew(&mut self, until: Instant) {
+        self.lease = Some(until);
+        self.main.renew(until);
+        self.cpu.renew(until);
+    }
+
+    fn stop(&mut self) {
+        self.lease = None;
+        self.retry_at = [None; 2];
+        self.main.stop();
+        self.cpu.stop();
+    }
+
+    fn running(&self) -> bool {
+        self.lanes().iter().any(|w| w.running())
+    }
+
+    fn started(&self) -> bool {
+        self.lanes().iter().any(|w| w.started())
+    }
+
+    fn effective(&self) -> f64 {
+        if self.running() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    fn poll(&mut self) {
+        *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = (self.source)();
+        self.main.poll();
+        self.cpu.poll();
+        let now = Instant::now();
+        // Mining is on: start a lane that became ready, or whose profile
+        // changed and so was stopped, while the other one keeps running.
+        if let Some(lease) = self.lease.filter(|l| now < *l) {
+            if self.started() {
+                for i in 0..2 {
+                    let w = self.lanes()[i];
+                    if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
+                        let _ = self.start_lane(i, lease);
+                    }
+                }
+            }
+        }
+        let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
+        let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
+        self.main.handle().lock().unwrap_or_else(|e| e.into_inner()).cpu_lane = cpu_state;
+    }
+
+    fn take_events(&mut self) -> Vec<WorkloadEvent> {
+        let mut e = self.main.take_events();
+        e.extend(self.cpu.take_events());
+        e
+    }
+
+    fn stats(&self) -> Vec<WorkStat> {
+        let mut out = self.main.stats();
+        out.extend(self.cpu.stats().into_iter().map(|s| WorkStat {
+            id: format!("cpu_{}", s.id),
+            label: format!("CPU {}", s.label.to_lowercase()),
+            ..s
+        }));
+        out
+    }
+
+    fn adjustable(&self) -> bool {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,6 +1612,27 @@ mod tests {
         assert!(matches!(w.availability(), Availability::Unavailable { reason, .. } if reason.contains("not found")));
         assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
         assert!(!w.started());
+    }
+
+    #[test]
+    fn the_cpu_lane_takes_the_cpu_only_profiles() {
+        let gpu = MinerProfile { id: "gpu".into(), ..cfg(MinerKind::SrbMiner) };
+        let cpu = MinerProfile { id: "cpu".into(), ..cfg(MinerKind::Xmrig) };
+        let both = MinerProfile { id: "both".into(), custom_heats: CustomHeats::Both, ..cfg(MinerKind::Custom) };
+        let mut m = MiningConfig {
+            profiles: vec![gpu, cpu, both],
+            selected: Some("gpu".into()),
+            cpu_lane: CpuLane { enabled: false, switching: Switching::Auto, selected: Some("cpu".into()) },
+            ..Default::default()
+        };
+        let ids = |c: &MiningConfig| c.profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&m.lane(Lane::Main)), ["gpu", "cpu", "both"], "lane off: one miner, as before");
+        assert!(m.lane(Lane::Cpu).profiles.is_empty());
+        m.cpu_lane.enabled = true;
+        assert_eq!(ids(&m.lane(Lane::Main)), ["gpu", "both"]);
+        let c = m.lane(Lane::Cpu);
+        assert_eq!(ids(&c), ["cpu"]);
+        assert_eq!((c.switching, c.selected.as_deref()), (Switching::Auto, Some("cpu")));
     }
 
     #[test]

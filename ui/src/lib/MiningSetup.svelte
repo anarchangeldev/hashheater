@@ -285,11 +285,22 @@
     }
   }
 
-  const runThis = (id: string) =>
+  const runThis = (id: string, lane: 'main' | 'cpu') =>
     save((c) => {
-      c.switching = 'manual'
-      c.selected = id
+      if (lane === 'cpu') {
+        c.cpu_lane.switching = 'manual'
+        c.cpu_lane.selected = id
+      } else {
+        c.switching = 'manual'
+        c.selected = id
+      }
     })
+  /** Both lanes' profiles, for the table. */
+  const rows = $derived([
+    ...(ms?.profiles ?? []).map((p) => ({ ...p, lane: 'main' as const, lms: ms! })),
+    ...(ms?.cpu_lane?.profiles ?? []).map((p) => ({ ...p, lane: 'cpu' as const, lms: ms!.cpu_lane! })),
+  ])
+  const cpuOnly = (p: MinerProfile) => p.miner === 'xmrig' || (p.miner === 'custom' && p.custom_heats === 'cpu')
 
   const cur = $derived(ms?.currency ?? 'CZK')
   const money = (v: number | null | undefined) =>
@@ -301,7 +312,7 @@
     return `${(h / u[1]).toPrecision(4)} ${u[0]}`
   }
   const when = (ts: number) => new Date(ts * 1000).toLocaleString()
-  const nameOf = (id: string | null) => ms?.profiles.find((p) => p.id === id)?.name ?? id ?? '—'
+  const nameOf = (id: string | null) => rows.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
 
 {#if live && cfg}
@@ -312,19 +323,20 @@
       <p class="muted small">
         {ms.switching === 'auto' ? 'Automatic' : 'Manual'} ·
         {mining && w?.state === 'running' ? 'mining' : 'would run'}: <b>{nameOf(ms.active)}</b>
+        {#if ms.cpu_lane} · on the CPU ({ms.cpu_lane.switching === 'auto' ? 'automatic' : 'manual'}): <b>{nameOf(ms.cpu_lane.active)}</b>{/if}
         {#if ms.last_switch} · last switch {when(ms.last_switch.ts)} ({ms.last_switch.reason}){/if}
       </p>
       {#if mining && w?.state === 'failed'}<p class="warn">{w.stopped?.reason}</p>{/if}
-      {#if ms.profiles.length}
+      {#if rows.length}
         <table>
           <thead>
             <tr><th>Profile</th><th>Hashrate</th><th>Power</th><th>Earns / day</th><th>Electricity</th><th>Profit / day</th><th></th></tr>
           </thead>
           <tbody>
-            {#each ms.profiles as p (p.id)}
-              <tr class={{ active: p.id === ms.active }}>
+            {#each rows as p (p.id)}
+              <tr class={{ active: p.id === p.lms.active }}>
                 <td>
-                  {p.name}
+                  {p.name}{#if p.lane === 'cpu'}<span class="est">CPU</span>{/if}
                   {#if !p.ready}<div class="warn small">{p.reason}</div>{:else if p.estimate.note}<div class="muted small">{p.estimate.note}</div>{/if}
                 </td>
                 <td class="num">{hr(p.estimate.hashrate_hs)}{#if p.estimate.hashrate_measured}<span class="est">measured</span>{/if}</td>
@@ -333,8 +345,8 @@
                 <td class="num">{money(p.estimate.power_cost_day)}</td>
                 <td class={['num', { ok: (p.estimate.profit_day ?? 0) > 0, warn: (p.estimate.profit_day ?? 0) < 0 }]}>{money(p.estimate.profit_day)}</td>
                 <td>
-                  {#if !remote && !(ms.switching === 'manual' && p.id === ms.active)}
-                    <button class="ghost small" disabled={busy} onclick={() => runThis(p.id)}>Run this</button>
+                  {#if !remote && !(p.lms.switching === 'manual' && p.id === p.lms.active)}
+                    <button class="ghost small" disabled={busy} onclick={() => runThis(p.id, p.lane)}>Run this</button>
                   {/if}
                 </td>
               </tr>
@@ -369,6 +381,24 @@
               <label><span>Only for a gain of at least</span><input type="number" min="0" max="100" bind:value={cfg.auto.min_gain_pct} /> <span class="muted">%</span></label>
               <label class="row"><input type="checkbox" bind:checked={cfg.auto.subtract_power} /> Rank by profit after electricity (off: by earnings alone — the heat is wanted anyway)</label>
             </div>
+          {/if}
+        </fieldset>
+        <fieldset>
+          <legend>Processor too</legend>
+          <label class="row"><input type="checkbox" bind:checked={cfg.cpu_lane.enabled} /> Run a CPU profile next to the graphics card's</label>
+          <p class="muted small">
+            CPU-only profiles (XMRig, or a custom miner set to the processor) then run in their own lane, at the same time as
+            the main profile. Off: one miner at a time.
+          </p>
+          {#if cfg.cpu_lane.enabled}
+            <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="manual" /> By hand:
+              <select bind:value={cfg.cpu_lane.selected}>
+                <option value={null}>first ready</option>
+                {#each cfg.profiles.filter(cpuOnly) as p (p.id)}<option value={p.id}>{p.name || p.id}</option>{/each}
+              </select>
+            </label>
+            <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="auto" /> Automatically: the most profitable CPU profile</label>
+            {#if !cfg.profiles.some(cpuOnly)}<p class="warn small">No CPU profile yet: add “Monero on the CPU” below.</p>{/if}
           {/if}
         </fieldset>
         <fieldset>
