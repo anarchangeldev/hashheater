@@ -29,6 +29,8 @@ export type Construction = 'light' | 'medium' | 'heavy'
 
 export interface Settings {
   room: { width_m: number; length_m: number; height_m: number }
+  /** What the room is called; the fleet groups machines by it. */
+  room_name: string
   insulation: Insulation
   construction: Construction
   /** Room temperature without the PC running. */
@@ -48,6 +50,7 @@ export interface Settings {
 
 export const DEFAULTS: Settings = {
   room: { width_m: 3.5, length_m: 5, height_m: 3 },
+  room_name: '',
   insulation: 'average',
   construction: 'medium',
   base_c: 20,

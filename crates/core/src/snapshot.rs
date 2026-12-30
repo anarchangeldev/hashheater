@@ -7,6 +7,9 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoomState {
+    /// The room's name; empty when it isn't named.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub width_m: f64,
     pub length_m: f64,
     pub height_m: f64,
@@ -119,6 +122,7 @@ impl Snapshot {
             providers,
             heat,
             room: RoomState {
+                name: r.name.trim().to_string(),
                 width_m: r.geometry.width_m,
                 length_m: r.geometry.length_m,
                 height_m: r.geometry.height_m,

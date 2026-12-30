@@ -62,6 +62,8 @@ export interface RoomForecast {
 }
 
 export interface Room {
+  /** The room's name; missing when it isn't named. */
+  name?: string
   width_m: number
   length_m: number
   height_m: number

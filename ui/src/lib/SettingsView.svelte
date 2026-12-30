@@ -209,6 +209,10 @@
   <section class="card" id="set-room">
     <h3>🏠 Room</h3>
     <div class="row">
+      <label>Name <span><input maxlength="40" placeholder="e.g. Office" bind:value={settings.room_name} /></span></label>
+    </div>
+    <p class="muted small">Other HashHeaters in your fleet see the name and group the machines in the same room together.</p>
+    <div class="row">
       <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
       <label>Length <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
       <label>Height <span><input type="number" min="1.5" max="10" step="0.1" bind:value={settings.room.height_m} /> m</span></label>

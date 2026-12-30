@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomConfig {
+    /// What the room is called ("Office"). Shown to the fleet, which groups
+    /// machines in the same room together. Empty = not named.
+    pub name: String,
     pub geometry: RoomGeometry,
     pub insulation: Insulation,
     pub construction: Construction,
@@ -42,6 +45,7 @@ pub struct Presence {
 impl Default for RoomConfig {
     fn default() -> Self {
         Self {
+            name: String::new(),
             geometry: RoomGeometry { width_m: 3.5, length_m: 5.0, height_m: 3.0 },
             insulation: Insulation::Average,
             construction: Construction::Medium,
@@ -217,6 +221,10 @@ impl Config {
             if !(v.is_finite() && (lo..=hi).contains(&v)) {
                 return Err(format!("{name} must be between {lo} and {hi}"));
             }
+        }
+        let n = &self.room.name;
+        if n.chars().count() > 40 || n.chars().any(char::is_control) {
+            return Err("the room name can be at most 40 characters, without control characters".into());
         }
         if self.room.boundaries.len() > 50 {
             return Err("at most 50 boundaries".into());

@@ -53,6 +53,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 // Mirrors crates/core/src/config.rs.
 export interface CoreConfig {
   room: {
+    name?: string
     geometry: { width_m: number; length_m: number; height_m: number }
     insulation: Insulation
     construction: Construction
@@ -270,6 +271,7 @@ export const observeRoom = async (temp_c: number): Promise<void> => {
 export function fromCore(c: CoreConfig): Settings {
   return {
     room: { ...c.room.geometry },
+    room_name: c.room.name ?? '',
     insulation: c.room.insulation,
     construction: c.room.construction,
     base_c: c.room.base_c,
@@ -288,6 +290,9 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
   return {
     ...base,
     room: {
+      // Keep what this page doesn't edit (people/cat heat, presence…).
+      ...base.room,
+      name: s.room_name.trim(),
       geometry: { ...s.room },
       insulation: s.insulation,
       construction: s.construction,

@@ -20,6 +20,28 @@
 
   let { live }: { live: boolean } = $props()
 
+  /** Machines grouped by the room they say they're in; named rooms first. */
+  const rooms = $derived.by(() => {
+    if (!view?.members) return []
+    const by = new Map<string, { m: Member; i: number }[]>()
+    view.members.forEach((m, i) => {
+      const key = m.snapshot?.room.name?.trim() ?? ''
+      by.set(key, [...(by.get(key) ?? []), { m, i }])
+    })
+    return [...by.entries()]
+      .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+      .map(([name, members]) => {
+        const online = members.filter(({ m }) => m.online && m.snapshot)
+        const temps = online.map(({ m }) => m.snapshot!.room.current_c)
+        return {
+          name,
+          members,
+          heat_w: online.reduce((s, { m }) => s + heat(m), 0),
+          temp_c: name && temps.length ? temps.reduce((a, b) => a + b, 0) / temps.length : null,
+        }
+      })
+  })
+
   interface Member {
     name: string
     address: string
@@ -219,8 +241,17 @@
     </section>
     {#if message}<p class="err small">{message}</p>{/if}
 
+    {#each rooms as room (room.name)}
+    {#if rooms.length > 1 || room.name}
+      <h3 class="room-head">
+        🏠 {room.name || 'Rooms without a name'}
+        <span class="muted small num">
+          {Math.round(room.heat_w)} W{#if room.temp_c != null} · {room.temp_c.toFixed(1)} °C{/if} · {room.members.length} machine{room.members.length === 1 ? '' : 's'}
+        </span>
+      </h3>
+    {/if}
     <section class="grid">
-      {#each view.members as m, i (m.name)}
+      {#each room.members as { m, i } (m.name)}
         <article class={['card', 'member', { offline: !m.online && !connecting(m) }]}>
           <div class="head">
             <span class={['dot', { on: m.online }]}></span>
@@ -263,11 +294,13 @@
         </article>
       {/each}
     </section>
+    {/each}
   {/if}
 </div>
 
 <style>
   .fleet { padding-top: 16px; }
+  .room-head { margin: 20px 0 10px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
   .empty { max-width: 640px; }
   code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
   .small { font-size: 0.8rem; }
