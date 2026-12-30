@@ -457,11 +457,15 @@ async fn science_status(State(st): State<AppState>) -> Response {
     Json(d).into_response()
 }
 
-async fn mining_status(State(st): State<AppState>) -> Response {
-    match st.mining.lock() {
-        Ok(m) => Json(m.clone()).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+async fn mining_status(State(st): State<AppState>, peer: Peer) -> Response {
+    let Ok(mut m) = st.mining.lock().map(|m| m.clone()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if !is_local(&peer) {
+        // What you play and your pool balance stay on this machine.
+        m.redact_for_network();
     }
+    Json(m).into_response()
 }
 
 async fn get_mining(State(st): State<AppState>, peer: Peer) -> Response {

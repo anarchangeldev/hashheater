@@ -96,6 +96,7 @@ export type Revenue =
   | { source: 'none' }
   | { source: 'nicehash'; algorithm: string }
   | { source: 'zpool'; algorithm: string }
+  | { source: 'kryptex'; coin: string; price_id: string; miner_fee_pct: number }
   | { source: 'fixed'; per_day: number }
   | { source: 'script'; command: string; args: string[] }
 export interface MinerProfile {
@@ -125,9 +126,35 @@ export interface MiningConfig {
   switching: 'manual' | 'auto'
   selected: string | null
   auto: { min_minutes: number; min_gain_pct: number; subtract_power: boolean }
-  prices: { enabled: boolean; refresh_min: number }
+  prices: { enabled: boolean; refresh_min: number; account_stats?: boolean }
   /** A second miner on the processor (CPU-only profiles). */
   cpu_lane: { enabled: boolean; switching: 'manual' | 'auto'; selected: string | null }
+  /** Pause while a game runs. */
+  gaming?: GamePause
+}
+export interface GamePause {
+  enabled: boolean
+  detect_libraries: boolean
+  programs: string[]
+  ignore: string[]
+  resume_after_s: number
+}
+export interface KryptexWorker {
+  worker: string
+  online: boolean
+  hashrate_30m: number | null
+  hashrate_24h: number | null
+  valid: number
+  stale: number
+  invalid: number
+  last_share: number | null
+}
+export interface KryptexAccount {
+  workers: KryptexWorker[]
+  unpaid: number | null
+  paid: number | null
+  reward_week: number | null
+  reward_month: number | null
 }
 export interface MiningEstimate {
   source: string
@@ -135,6 +162,8 @@ export interface MiningEstimate {
   hashrate_measured: boolean
   power_w: number | null
   revenue_btc_day: number | null
+  /** Coins per day (Kryptex pools). */
+  coins_day?: number | null
   revenue_day: number | null
   power_cost_day: number | null
   profit_day: number | null
@@ -145,12 +174,24 @@ export interface MiningState {
   switching: 'manual' | 'auto'
   active: string | null
   running: string | null
-  profiles: { id: string; name: string; ready: boolean; reason: string | null; estimate: MiningEstimate }[]
+  profiles: {
+    id: string
+    name: string
+    ready: boolean
+    reason: string | null
+    estimate: MiningEstimate
+    /** Kryptex account stats (only on this machine, when turned on). */
+    account?: KryptexAccount
+  }[]
   last_switch: { ts: number; from: string | null; to: string; reason: string } | null
   prices: { enabled: boolean; age_s: number | null; btc_price: number | null; error: string | null }
   currency: string
   /** The processor's miner, when the CPU lane is on. */
   cpu_lane?: MiningState
+  /** Waiting for a game to close (the game's name only on this machine). */
+  paused?: { game: string | null; resume_in_s: number | null }
+  /** A miner quit and is started again. */
+  restart?: { reason: string; in_s: number; attempt: number }
 }
 /** Mirrors FoldingDetails in crates/core/src/workload/folding.rs. */
 export interface FoldingUnit {

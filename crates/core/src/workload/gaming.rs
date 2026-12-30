@@ -1,0 +1,339 @@
+//! Pause mining while a game runs, so games get the whole graphics card.
+//!
+//! A background thread looks at the running programs every few seconds
+//! (names and paths only, never their windows or input) and reports the
+//! first one that looks like a game: anything started from a game library
+//! folder (Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot) or
+//! named in the user's own list. Nothing is changed on the system: HashHeater
+//! only stops its own miner, and starts it again once the game has been
+//! closed for a while.
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Saved settings (`workload.mining.gaming`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamePause {
+    /// Pause mining while a game runs (on by default).
+    pub enabled: bool,
+    /// Also look in the usual game library folders.
+    pub detect_libraries: bool,
+    /// Program names that count as games too, e.g. `cs2.exe`, `blender`.
+    pub programs: Vec<String>,
+    /// Program names that never count (a launcher that lives in a games folder).
+    pub ignore: Vec<String>,
+    /// Start mining again this long after the last game closed, s.
+    pub resume_after_s: f64,
+}
+
+impl Default for GamePause {
+    fn default() -> Self {
+        Self { enabled: true, detect_libraries: true, programs: Vec::new(), ignore: Vec::new(), resume_after_s: 60.0 }
+    }
+}
+
+impl GamePause {
+    pub fn validate(&self) -> Result<(), String> {
+        for list in [&self.programs, &self.ignore] {
+            if list.len() > 64 || list.iter().any(|p| p.is_empty() || p.len() > 120 || p.chars().any(char::is_control))
+            {
+                return Err("game lists: at most 64 program names of up to 120 characters".into());
+            }
+        }
+        if !(self.resume_after_s.is_finite() && (0.0..=3600.0).contains(&self.resume_after_s)) {
+            return Err("resume after a game must be 0–3600 s".into());
+        }
+        Ok(())
+    }
+}
+
+/// Folders game libraries install into (lower case, `/` separators).
+const LIBRARIES: [&str; 8] = [
+    "/steamapps/common/",
+    "/epic games/",
+    "/gog galaxy/games/",
+    "/gog games/",
+    "/xboxgames/",
+    "/ea games/",
+    "/ubisoft game launcher/games/",
+    "/riot games/",
+];
+
+/// Launchers, helpers and anti-cheat services that live in those folders
+/// but are not games.
+const NOT_GAMES: [&str; 18] = [
+    "epicgameslauncher",
+    "epicwebhelper",
+    "epiconlineservices",
+    "eosoverlayrenderer",
+    "unrealcefsubprocess",
+    "crashreportclient",
+    "riotclientservices",
+    "riotclientux",
+    "riotclientuxrender",
+    "riotclientcrashhandler",
+    "vgc",
+    "vgtray",
+    "battle.net",
+    "agent",
+    "blizzard update agent",
+    "uplay",
+    "upc",
+    "easteamproxy",
+];
+
+fn stem(name: &str) -> String {
+    let n = name.trim().to_ascii_lowercase();
+    n.strip_suffix(".exe").map(str::to_string).unwrap_or(n)
+}
+
+/// Is this program a game by these rules? Returns its name if so.
+pub fn is_game(name: &str, exe: Option<&Path>, cfg: &GamePause) -> Option<String> {
+    let s = stem(name);
+    if s.is_empty() || cfg.ignore.iter().any(|i| stem(i) == s) {
+        return None;
+    }
+    if cfg.programs.iter().any(|p| stem(p) == s) {
+        return Some(name.to_string());
+    }
+    if !cfg.detect_libraries || NOT_GAMES.contains(&s.as_str()) {
+        return None;
+    }
+    let path = exe?.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    // Riot's and Blizzard's launchers and Epic's own folder are not games.
+    if path.contains("/riot client/") || path.contains("/epic games/launcher/") {
+        return None;
+    }
+    LIBRARIES.iter().any(|l| path.contains(l)).then(|| name.to_string())
+}
+
+#[derive(Default)]
+struct WatchState {
+    cfg: Option<GamePause>,
+    game: Option<String>,
+    running: bool,
+}
+
+/// Background watcher. `want` hands it the settings (never blocks).
+pub struct GameWatch {
+    state: Arc<Mutex<WatchState>>,
+    alive: Arc<AtomicBool>,
+}
+
+const SCAN_EVERY: Duration = Duration::from_secs(4);
+
+impl GameWatch {
+    pub fn new() -> Self {
+        Self { state: Arc::default(), alive: Arc::new(AtomicBool::new(true)) }
+    }
+
+    /// Watch with these settings; `None` (or disabled) stops watching.
+    pub fn want(&self, cfg: Option<&GamePause>) {
+        let cfg = cfg.filter(|c| c.enabled).cloned();
+        let spawn = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if cfg.is_none() {
+                s.game = None;
+            }
+            s.cfg = cfg;
+            let spawn = s.cfg.is_some() && !s.running;
+            if spawn {
+                s.running = true;
+            }
+            spawn
+        };
+        if spawn {
+            let (state, alive) = (Arc::clone(&self.state), Arc::clone(&self.alive));
+            let _ = std::thread::Builder::new().name("game-watch".into()).spawn(move || watch_loop(state, alive));
+        }
+    }
+
+    /// The game running right now, if any.
+    pub fn game(&self) -> Option<String> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).game.clone()
+    }
+
+    #[cfg(test)]
+    fn set_game(&self, g: Option<&str>) {
+        self.state.lock().unwrap().game = g.map(str::to_string);
+    }
+}
+
+impl Default for GameWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for GameWatch {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut sys = System::new();
+    let mut last = Instant::now() - SCAN_EVERY;
+    loop {
+        let cfg = {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            match (&s.cfg, alive.load(Ordering::Relaxed)) {
+                (Some(c), true) => c.clone(),
+                _ => {
+                    s.running = false;
+                    s.game = None;
+                    return;
+                }
+            }
+        };
+        if last.elapsed() >= SCAN_EVERY {
+            last = Instant::now();
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+            );
+            let game = sys.processes().values().find_map(|p| is_game(&p.name().to_string_lossy(), p.exe(), &cfg));
+            state.lock().unwrap_or_else(|e| e.into_inner()).game = game;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Pause / resume decisions with the resume delay.
+#[derive(Debug, Default)]
+pub struct PauseGate {
+    paused_for: Option<String>,
+    /// When the last game was seen closing.
+    clear_since: Option<Instant>,
+}
+
+/// What changed, for the event log.
+#[derive(Debug, PartialEq)]
+pub enum GateChange {
+    Paused(String),
+    Resumed,
+}
+
+impl PauseGate {
+    /// Feed the current game (or none); returns a change if there is one.
+    pub fn update(&mut self, game: Option<String>, resume_after: Duration, now: Instant) -> Option<GateChange> {
+        match (game, &self.paused_for) {
+            (Some(g), None) => {
+                self.paused_for = Some(g.clone());
+                self.clear_since = None;
+                Some(GateChange::Paused(g))
+            }
+            (Some(g), Some(_)) => {
+                self.paused_for = Some(g);
+                self.clear_since = None;
+                None
+            }
+            (None, Some(_)) => {
+                let since = *self.clear_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= resume_after {
+                    self.paused_for = None;
+                    self.clear_since = None;
+                    Some(GateChange::Resumed)
+                } else {
+                    None
+                }
+            }
+            (None, None) => None,
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused_for.is_some()
+    }
+
+    /// Seconds until mining resumes (the game is closed, the delay runs).
+    pub fn resume_in(&self, resume_after: Duration, now: Instant) -> Option<f64> {
+        let since = self.clear_since?;
+        Some(resume_after.saturating_sub(now.saturating_duration_since(since)).as_secs_f64())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn exe(p: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(p))
+    }
+
+    #[test]
+    fn finds_games_in_libraries_and_the_users_list() {
+        let c = GamePause::default();
+        let g = |name: &str, path: &str| is_game(name, exe(path).as_deref(), &c);
+        assert!(g(
+            "cs2.exe",
+            r"D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+        )
+        .is_some());
+        assert!(
+            g("Witcher3.exe", r"C:\Program Files (x86)\GOG Galaxy\Games\The Witcher 3\bin\x64\witcher3.exe").is_some()
+        );
+        assert!(g(
+            "FortniteClient-Win64-Shipping.exe",
+            r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\x.exe"
+        )
+        .is_some());
+        assert!(
+            g("VALORANT-Win64-Shipping.exe", r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\x.exe").is_some()
+        );
+        // Launchers, helpers and ordinary programs are not games.
+        assert!(g("EpicGamesLauncher.exe", r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\x.exe")
+            .is_none());
+        assert!(g("RiotClientServices.exe", r"C:\Riot Games\Riot Client\RiotClientServices.exe").is_none());
+        assert!(
+            g("steamwebhelper.exe", r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe").is_none()
+        );
+        assert!(g("SRBMiner-MULTI.exe", r"C:\Miners\SRBMiner-Multi-4-0-0\SRBMiner-MULTI.exe").is_none());
+        assert!(g("chrome.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe").is_none());
+        // The user's lists.
+        let c = GamePause { programs: vec!["Blender.exe".into()], ignore: vec!["cs2".into()], ..Default::default() };
+        assert!(is_game("blender.exe", exe(r"C:\Program Files\Blender\blender.exe").as_deref(), &c).is_some());
+        assert!(is_game("cs2.exe", exe(r"D:\steamapps\common\cs2\cs2.exe").as_deref(), &c).is_none());
+        let off = GamePause { detect_libraries: false, ..Default::default() };
+        assert!(is_game("cs2.exe", exe(r"D:\steamapps\common\cs2\cs2.exe").as_deref(), &off).is_none());
+    }
+
+    #[test]
+    fn gate_pauses_at_once_and_resumes_after_the_delay() {
+        let mut g = PauseGate::default();
+        let t0 = Instant::now();
+        let d = Duration::from_secs(60);
+        assert_eq!(g.update(None, d, t0), None);
+        assert_eq!(g.update(Some("cs2.exe".into()), d, t0), Some(GateChange::Paused("cs2.exe".into())));
+        assert!(g.paused());
+        assert_eq!(g.update(Some("cs2.exe".into()), d, t0 + Duration::from_secs(5)), None);
+        // Closed: waits a minute; a game coming back cancels the countdown.
+        assert_eq!(g.update(None, d, t0 + Duration::from_secs(10)), None);
+        assert!((g.resume_in(d, t0 + Duration::from_secs(40)).unwrap() - 30.0).abs() < 1e-6);
+        assert_eq!(g.update(Some("x".into()), d, t0 + Duration::from_secs(50)), None);
+        assert_eq!(g.update(None, d, t0 + Duration::from_secs(60)), None);
+        assert_eq!(g.update(None, d, t0 + Duration::from_secs(121)), Some(GateChange::Resumed));
+        assert!(!g.paused());
+    }
+
+    #[test]
+    fn watcher_runs_and_stops() {
+        let w = GameWatch::new();
+        w.want(Some(&GamePause::default()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(w.state.lock().unwrap().running);
+        w.set_game(Some("x"));
+        w.want(None);
+        assert_eq!(w.game(), None);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!w.state.lock().unwrap().running);
+        assert!(GamePause::default().validate().is_ok());
+    }
+}
