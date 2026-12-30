@@ -46,6 +46,11 @@
   ]
   const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
   const modeInfo = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)
+  /** Nothing behind the mode in this build (older cores, --sim). */
+  const notBuilt = (m: WorkloadMode) => {
+    const a = availability(m)
+    return a?.state === 'unavailable' && a.reason === 'not built yet'
+  }
   const blockedFor = (m: WorkloadMode) => {
     if (w?.mode === m) return null
     const info = modeInfo(m)
@@ -180,7 +185,7 @@
             title={modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
             onclick={() => send({ mode: m.mode })}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if availability(m.mode)?.state === 'unavailable'}<small>{modeInfo(m.mode)?.workload ? 'set up' : 'soon'}</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'soon' : 'set up'}</small>{/if}
           </button>
         {/each}
       </div>
@@ -287,7 +292,7 @@
     <section class="card note">
       <h3>What the heat load does — honestly</h3>
       <ul>
-        <li><b>It burns electricity on purpose.</b> Your CPU does pointless maths; every watt it draws ends up as heat in the room — exactly like a space heater, watt for watt. It does no useful work (that's what Science and Mining modes will add later).</li>
+        <li><b>It burns electricity on purpose.</b> Your CPU does pointless maths; every watt it draws ends up as heat in the room — exactly like a space heater, watt for watt. It does no useful work: for that, pick Science (Folding@home) or Mining, which turn the same watts into protein research or crypto.</li>
         <li><b>It costs money.</b> Heat from electricity costs the same per kWh whether it comes from a PC or a heater. A heat pump or gas is usually cheaper.</li>
         <li><b>Your fans will spin up</b> and the PC gets warm — that's the point. It runs at the lowest priority, so your own programs still get the CPU first.</li>
         <li><b>It stops on its own</b> when HashHeater closes or crashes, when a part reaches its limit (and resumes only {w.limits.rearm_drop_c.toFixed(0)} °C below it), and when sensors go silent for {w.limits.stale_after_s.toFixed(0)} s. After a restart it stays off unless you chose “resume the last mode” — and even then only after a fresh temperature check.</li>

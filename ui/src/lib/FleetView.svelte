@@ -99,6 +99,9 @@
   }
 
   const heat = (m: Member) => m.snapshot?.heat?.heat_w?.value ?? 0
+  /** Found on the network but not polled yet (just after a restart). */
+  const connecting = (m: { online: boolean; last_seen: number | null; error?: string | null }) =>
+    !m.online && m.last_seen == null && !m.error
   const ago = (ts: number | null) => {
     if (!ts) return 'never'
     const s = Math.max(0, Date.now() / 1000 - ts)
@@ -204,7 +207,7 @@
 
     <section class="grid">
       {#each view.members as m, i (m.name)}
-        <article class={['card', 'member', { offline: !m.online }]}>
+        <article class={['card', 'member', { offline: !m.online && !connecting(m) }]}>
           <div class="head">
             <span class={['dot', { on: m.online }]}></span>
             <b>{m.name}</b>
@@ -227,8 +230,8 @@
             {#if m.snapshot.demo}<div class="small warn">simulated</div>{/if}
           {/if}
           <div class="muted small foot">
-            {m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{m.version ? ` · ${m.version}` : ''}
-            {#if !m.online && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
+            {#if connecting(m)}connecting…{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{/if}{m.version ? ` · ${m.version}` : ''}
+            {#if !m.online && !connecting(m) && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
           </div>
         </article>
       {/each}
