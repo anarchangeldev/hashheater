@@ -576,11 +576,24 @@ impl MiningConfig {
 
     /// The copy other machines may see.
     pub fn redacted(&self) -> MiningConfig {
-        MiningConfig { profiles: self.profiles.iter().map(MinerProfile::redacted).collect(), ..self.clone() }
+        let hide = |v: &[String]| v.iter().map(|_| REDACTED.to_string()).collect();
+        let gaming = super::gaming::GamePause {
+            programs: hide(&self.gaming.programs),
+            ignore: hide(&self.gaming.ignore),
+            ..self.gaming.clone()
+        };
+        MiningConfig { profiles: self.profiles.iter().map(MinerProfile::redacted).collect(), gaming, ..self.clone() }
     }
 
     /// Profiles sent back with [`REDACTED`] secrets keep the real ones (by id).
     pub fn keep_secrets_from(&mut self, current: &MiningConfig) {
+        // Game lists sent back hidden keep the real ones.
+        if self.gaming.programs.iter().any(|g| g == REDACTED) {
+            self.gaming.programs = current.gaming.programs.clone();
+        }
+        if self.gaming.ignore.iter().any(|g| g == REDACTED) {
+            self.gaming.ignore = current.gaming.ignore.clone();
+        }
         for p in &mut self.profiles {
             match current.profile(&p.id) {
                 Some(c) => p.keep_secrets_from(c),
@@ -1600,10 +1613,14 @@ impl MiningWorkload {
     /// Restart lanes that quit, pause for games; called from `poll`.
     fn supervise(&mut self, now: Instant) {
         let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
-        self.games.want(Some(&gaming));
+        // Look at running programs only while Mining is on.
+        self.games.want(if self.on { Some(&gaming) } else { None });
         let resume_after = Duration::from_secs_f64(gaming.resume_after_s.clamp(0.0, 3600.0));
         let game = if gaming.enabled { self.games.game() } else { None };
-        match self.gate.update(game, resume_after, now) {
+        // Until the watcher has looked once, "no game" means "don't know yet".
+        let known = !gaming.enabled || !self.on || self.games.scanned();
+        let change = if known { self.gate.update(game, resume_after, now) } else { None };
+        match change {
             Some(super::gaming::GateChange::Paused(g)) => {
                 let was = self.started();
                 self.main.stop();
@@ -1697,6 +1714,19 @@ impl Workload for MiningWorkload {
 
     fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
         self.lease = Some(lease);
+        // The watcher only runs while Mining is on: look once now, so no
+        // miner starts during a game.
+        if !self.gate.paused() {
+            let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
+            if let Some(g) = super::gaming::scan_once(&gaming) {
+                let resume_after = Duration::from_secs_f64(gaming.resume_after_s.clamp(0.0, 3600.0));
+                if let Some(super::gaming::GateChange::Paused(g)) =
+                    self.gate.update(Some(g), resume_after, Instant::now())
+                {
+                    self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
+                }
+            }
+        }
         if self.gate.paused() {
             // A game runs: Mining is on, the miners wait.
             self.on = true;
@@ -1775,8 +1805,8 @@ impl Workload for MiningWorkload {
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
         let now = Instant::now();
         let resume_after = self.ctx.lock().map(|c| c.mining.gaming.resume_after_s).unwrap_or(60.0);
-        let paused = self.gate.paused().then(|| GamePaused {
-            game: self.games.game(),
+        let paused = (self.on && self.gate.paused()).then(|| GamePaused {
+            game: self.games.game().or_else(|| self.gate.game().map(str::to_string)),
             resume_in_s: self.gate.resume_in(Duration::from_secs_f64(resume_after.clamp(0.0, 3600.0)), now),
         });
         let restart = (0..2).find_map(|i| {
@@ -2152,15 +2182,11 @@ mod tests {
         let long = "sleep 30";
         let mut w = shell_mining(long, gaming.clone());
         w.poll();
+        // The game already runs: Mining turns on, but no miner starts.
         w.start(1.0, Instant::now() + Duration::from_secs(60)).unwrap();
-        assert!(w.running());
-        let t = Instant::now();
-        while w.lanes()[0].started() {
-            assert!(t.elapsed() < Duration::from_secs(10), "not paused");
-            std::thread::sleep(Duration::from_millis(100));
-            w.renew(Instant::now() + Duration::from_secs(60));
-            w.poll();
-        }
+        assert!(!w.lanes()[0].started(), "no miner during a game");
+        w.renew(Instant::now() + Duration::from_secs(60));
+        w.poll();
         assert!(w.started() && !w.running(), "on, waiting for the game");
         let st = w.handle().lock().unwrap().clone();
         assert_eq!(st.paused.unwrap().game.as_deref(), Some(name.as_str()));

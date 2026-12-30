@@ -639,6 +639,13 @@ async fn events(State(st): State<AppState>, peer: Peer, Query(q): Query<EventsQu
             if !local {
                 ev.retain(|e| !private_event(&e.kind));
                 for e in &mut ev {
+                    // Which game runs is this machine's business.
+                    if e.kind == "workload.mining.pause" {
+                        e.message = "Mining paused: a game is running".into();
+                        e.data = None;
+                    }
+                }
+                for e in &mut ev {
                     // The other room events carry who is home too.
                     if let Some(d) = e.data.as_mut().and_then(|d| d.as_object_mut()) {
                         d.remove("people");
@@ -973,6 +980,15 @@ mod tests {
             c.workload.folding.team = Some(424242);
             c.room.presence.people = 3;
             c.room.presence.cat = true;
+            c.workload.mining.gaming.programs = vec!["secret-game.exe".into()];
+            c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
+        }
+        {
+            let mut m = state.mining.lock().unwrap();
+            m.paused = Some(hashheater_core::workload::miner::GamePaused {
+                game: Some("secret-game.exe".into()),
+                resume_in_s: None,
+            });
         }
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
@@ -1008,7 +1024,7 @@ mod tests {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
             let (_, body) = call(app.clone(), r).await;
             let flat = body.replace(' ', "");
-            for bad in ["0123456789abcdef", "\"people\":3", "\"cat\":true"] {
+            for bad in ["0123456789abcdef", "\"people\":3", "\"cat\":true", "secret-game", "hidden-launcher"] {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
         }

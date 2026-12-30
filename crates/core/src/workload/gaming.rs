@@ -111,11 +111,28 @@ pub fn is_game(name: &str, exe: Option<&Path>, cfg: &GamePause) -> Option<String
     LIBRARIES.iter().any(|l| path.contains(l)).then(|| name.to_string())
 }
 
+/// One scan right now (for the start of Mining: no miner during a game).
+pub fn scan_once(cfg: &GamePause) -> Option<String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    if !cfg.enabled {
+        return None;
+    }
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    sys.processes().values().find_map(|p| is_game(&p.name().to_string_lossy(), p.exe(), cfg))
+}
+
 #[derive(Default)]
 struct WatchState {
     cfg: Option<GamePause>,
     game: Option<String>,
     running: bool,
+    /// The watcher has looked at least once since it started.
+    scanned: bool,
 }
 
 /// Background watcher. `want` hands it the settings (never blocks).
@@ -138,6 +155,7 @@ impl GameWatch {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if cfg.is_none() {
                 s.game = None;
+                s.scanned = false;
             }
             s.cfg = cfg;
             let spawn = s.cfg.is_some() && !s.running;
@@ -150,6 +168,11 @@ impl GameWatch {
             let (state, alive) = (Arc::clone(&self.state), Arc::clone(&self.alive));
             let _ = std::thread::Builder::new().name("game-watch".into()).spawn(move || watch_loop(state, alive));
         }
+    }
+
+    /// The watcher has a result (it looked at least once since it started).
+    pub fn scanned(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).scanned
     }
 
     /// The game running right now, if any.
@@ -187,6 +210,7 @@ fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
                 _ => {
                     s.running = false;
                     s.game = None;
+                    s.scanned = false;
                     return;
                 }
             }
@@ -199,7 +223,9 @@ fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
                 ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
             );
             let game = sys.processes().values().find_map(|p| is_game(&p.name().to_string_lossy(), p.exe(), &cfg));
-            state.lock().unwrap_or_else(|e| e.into_inner()).game = game;
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.game = game;
+            s.scanned = true;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -221,6 +247,11 @@ pub enum GateChange {
 }
 
 impl PauseGate {
+    /// The game mining paused for.
+    pub fn game(&self) -> Option<&str> {
+        self.paused_for.as_deref()
+    }
+
     /// Feed the current game (or none); returns a change if there is one.
     pub fn update(&mut self, game: Option<String>, resume_after: Duration, now: Instant) -> Option<GateChange> {
         match (game, &self.paused_for) {
@@ -261,6 +292,15 @@ impl PauseGate {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn scan_once_finds_a_running_program() {
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_string_lossy().to_string();
+        let cfg = GamePause { programs: vec![name.clone()], detect_libraries: false, ..Default::default() };
+        assert_eq!(scan_once(&cfg).as_deref(), Some(name.as_str()));
+    }
+
     use super::*;
     use std::path::PathBuf;
 
