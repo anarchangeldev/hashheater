@@ -38,6 +38,47 @@ pub struct RoomConfig {
     pub presence: Presence,
 }
 
+/// What describes a room, without who is in it: what machines in the same
+/// room can copy from each other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomDescription {
+    pub name: String,
+    pub geometry: RoomGeometry,
+    pub insulation: Insulation,
+    pub construction: Construction,
+    pub boundaries: Vec<Boundary>,
+    pub surroundings: Surroundings,
+}
+
+impl RoomDescription {
+    pub fn of(r: &RoomConfig) -> Self {
+        Self {
+            name: r.name.clone(),
+            geometry: r.geometry,
+            insulation: r.insulation,
+            construction: r.construction,
+            boundaries: r.boundaries.clone(),
+            surroundings: r.surroundings,
+        }
+    }
+
+    /// Checked like a saved config (it may come from another machine).
+    pub fn validate(&self) -> Result<(), String> {
+        let mut c = Config::default();
+        self.apply_to(&mut c.room);
+        c.validate()
+    }
+
+    pub fn apply_to(&self, r: &mut RoomConfig) {
+        r.name = self.name.clone();
+        r.geometry = self.geometry;
+        r.insulation = self.insulation;
+        r.construction = self.construction;
+        r.boundaries = self.boundaries.clone();
+        r.surroundings = self.surroundings;
+    }
+}
+
 /// People and pets in the room — sensitive, so local only: never in
 /// /metrics, never shared with other machines.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

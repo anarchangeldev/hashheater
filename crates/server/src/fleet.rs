@@ -78,6 +78,32 @@ impl Fleet {
         self.members().iter().any(|m| m.online)
     }
 
+    /// Read another machine's room description (`GET /api/room` there).
+    /// Pull only: nothing is ever written to the other machine.
+    pub fn fetch_room(&self, name: &str) -> anyhow::Result<hashheater_core::config::RoomDescription> {
+        let (ip, port) = {
+            let peers = self.peers.read().map_err(|_| anyhow::anyhow!("fleet unavailable"))?;
+            let p = peers.get(name).ok_or_else(|| anyhow::anyhow!("no machine called {name} in the fleet"))?;
+            (*p.addrs.first().ok_or_else(|| anyhow::anyhow!("{name} has no address yet"))?, p.port)
+        };
+        let host = match ip {
+            IpAddr::V4(v4) => format!("{v4}:{port}"),
+            IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        };
+        let agent: ureq::Agent =
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(4))).build().into();
+        let body = agent
+            .get(format!("http://{host}/api/room"))
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_to_string()?;
+        let room: hashheater_core::config::RoomDescription = serde_json::from_str(&body)?;
+        room.validate().map_err(|e| anyhow::anyhow!("{name}'s room isn't valid here: {e}"))?;
+        Ok(room)
+    }
+
     /// Drop a member from the list now (it comes back if it announces itself again).
     pub fn forget(&self, name: &str) -> bool {
         self.peers.write().map(|mut m| m.remove(name).is_some()).unwrap_or(false)

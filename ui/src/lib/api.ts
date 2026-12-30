@@ -250,6 +250,21 @@ export interface FleetStatus {
 /** `approve`: networks the user left ticked (omit = all found here). */
 export const setFleet = async (enabled: boolean, approve?: string[]): Promise<FleetStatus> =>
   (await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })).json()
+/** A room as other machines can copy it (no people, no cat). Mirrors core RoomDescription. */
+export interface RoomDescription {
+  name: string
+  geometry: { width_m: number; length_m: number; height_m: number }
+  insulation: Insulation
+  construction: Construction
+  boundaries: Boundary[]
+  surroundings: Surroundings
+}
+/** Another fleet machine's room, fetched by this machine. */
+export const getFleetRoom = async (member: string): Promise<RoomDescription> =>
+  (await call('GET', `/api/fleet/room/${encodeURIComponent(member)}`)).json()
+/** Fleet members as the Fleet page sees them (this machine first). */
+export const getFleetMembers = async (): Promise<{ name: string; online: boolean; snapshot?: { room?: { name?: string; away?: boolean; width_m: number; length_m: number; height_m: number; detailed?: boolean } } }[]> =>
+  ((await (await fetch('/api/fleet')).json()) as { members?: [] }).members ?? []
 export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }

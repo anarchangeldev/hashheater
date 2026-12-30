@@ -1,10 +1,50 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
+  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig, type RoomDescription } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
 
   import RoomBox from './RoomBox.svelte'
   import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
+
+  // Rooms of the other fleet machines: see them, copy one to this machine.
+  type FleetRoom = { machine: string; online: boolean; name: string; away: boolean; size: string; detailed: boolean }
+  let fleetRooms = $state<FleetRoom[]>([])
+  let copying = $state<{ machine: string; room: RoomDescription } | null>(null)
+  let copyMsg = $state('')
+  async function loadFleetRooms() {
+    try {
+      const ms = await getFleetMembers()
+      fleetRooms = ms.slice(1).flatMap((m) => {
+        const r = m.snapshot?.room
+        if (!r) return []
+        return [{ machine: m.name, online: m.online, name: r.name ?? '', away: r.away ?? false, size: `${r.width_m} × ${r.length_m} × ${r.height_m} m`, detailed: r.detailed ?? false }]
+      })
+    } catch {
+      fleetRooms = []
+    }
+  }
+  async function startCopy(machine: string) {
+    copyMsg = ''
+    try {
+      copying = { machine, room: await getFleetRoom(machine) }
+    } catch (e) {
+      copyMsg = `Couldn't read ${machine}'s room: ${e instanceof Error ? e.message : e}`
+    }
+  }
+  function useCopy() {
+    if (!copying) return
+    const r = copying.room
+    settings.room_name = r.name
+    settings.room = { ...r.geometry }
+    settings.insulation = r.insulation
+    settings.construction = r.construction
+    settings.boundaries = r.boundaries.map((b) => ({ ...b }))
+    settings.surroundings = { ...r.surroundings }
+    copyMsg = `Copied the room from ${copying.machine}.`
+    copying = null
+    changed()
+  }
+  const sameRoom = (n: string) => n.trim() !== '' && n.trim().toLocaleLowerCase() === settings.room_name.trim().toLocaleLowerCase()
 
   // Room scan import (RoomPlan JSON). Parsed here in the page; nothing is uploaded.
   let scan = $state<ScanResult | null>(null)
@@ -209,6 +249,7 @@
 
   onMount(() => {
     if (live) loadFromCore()
+    if (live) loadFleetRooms()
     // #settings/walls opens the page at that section.
     const sub = location.hash.split('/')[1]
     if (sub) setTimeout(() => jump(sub), 50)
@@ -284,6 +325,26 @@
     </div>
     <p class="muted small">Other HashHeaters in your fleet see the name. Machines with the same room name are grouped together, count each other's heat and share 📍 corrections. People and the cat stay on each machine, so set them on every machine in the room.</p>
     <label class="inline-check"><input type="checkbox" bind:checked={settings.room_away} /> This machine isn't in a heated room right now (e.g. a laptop at work)</label>
+    {#if fleetRooms.length}
+      <h4>Rooms in your fleet</h4>
+      <ul class="fleet-rooms">
+        {#each fleetRooms as r (r.machine)}
+          <li>
+            <span><b>{r.away ? '🧳 away' : r.name || 'no name'}</b> <span class="muted small">on {r.machine} · {r.size}{r.detailed ? ' · walls described' : ''}{r.online ? '' : ' · offline'}</span></span>
+            {#if sameRoom(r.name)}<span class="badge">same room</span>{/if}
+            {#if r.online && !r.away}<button class="ghost" onclick={() => startCopy(r.machine)}>Copy to this machine</button>{/if}
+          </li>
+        {/each}
+      </ul>
+      {#if copying}
+        <div class="scan-preview">
+          <b>{copying.machine}: {copying.room.name || 'no name'}, {copying.room.geometry.width_m} × {copying.room.geometry.length_m} × {copying.room.geometry.height_m} m, {copying.room.boundaries.length} surface{copying.room.boundaries.length === 1 ? '' : 's'}</b>
+          <span class="muted small">Replaces this machine's room name, size, insulation, walls and surroundings with {copying.machine}'s. Who is in the room and the sensor calibration stay as they are here.</span>
+          <div><button onclick={useCopy}>Copy it</button> <button class="ghost" onclick={() => (copying = null)}>Cancel</button></div>
+        </div>
+      {/if}
+      {#if copyMsg}<p class="small muted">{copyMsg}</p>{/if}
+    {/if}
     <div class="row">
       <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
       <label>Length <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
@@ -552,6 +613,9 @@
 </div>
 
 <style>
+  .fleet-rooms { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+  .fleet-rooms li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .fleet-rooms .badge { font-size: 0.75rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
   .scan { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
   label.filebtn { display: inline-block; min-width: 0; color: var(--text); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
   .filebtn:hover { border-color: var(--ember); }

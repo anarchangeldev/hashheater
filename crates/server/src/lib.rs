@@ -115,6 +115,8 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/snapshot", get(snapshot))
         .route("/api/ws", get(ws))
         .route("/api/config", get(get_config).put(put_config))
+        .route("/api/room", get(room_description))
+        .route("/api/fleet/room/{name}", get(fleet_room))
         .route("/api/room/observe", post(observe_room))
         .route("/api/room/activity", post(set_activity))
         .route("/api/fleet", get(fleet_view).put(set_fleet))
@@ -379,6 +381,33 @@ async fn set_fleet(
             }
             Json(status).into_response()
         }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// This machine's room description, without who is in it. Readable by the
+/// fleet, so machines in the same room can copy it.
+async fn room_description(State(st): State<AppState>) -> Response {
+    let Ok(c) = st.config.read() else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    Json(hashheater_core::config::RoomDescription::of(&c.room)).into_response()
+}
+
+/// Another fleet machine's room description, fetched by this machine (for
+/// this machine's own UI only; it never relays for the network).
+async fn fleet_room(
+    State(st): State<AppState>,
+    peer: Peer,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(f) = st.fleet.fleet() else {
+        return (StatusCode::NOT_FOUND, "the fleet is off").into_response();
+    };
+    match tokio::task::spawn_blocking(move || f.fetch_room(&name)).await {
+        Ok(Ok(room)) => Json(room).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1015,6 +1044,7 @@ mod tests {
         let routes = [
             "/api/snapshot",
             "/api/config",
+            "/api/room",
             "/api/fleet",
             "/api/workload",
             "/api/workload/mining",
