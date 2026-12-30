@@ -116,6 +116,13 @@ pub fn team_stats_url(team: u32) -> String {
     format!("https://stats.foldingathome.org/team/{team}")
 }
 
+/// A client in no team joins the HashHeater team, unless the user picked a
+/// team in HashHeater (0 = stay in none). A client in another team is left
+/// alone, so nobody's points are taken.
+fn auto_join_team(settings: &FoldingConfig, client_team: Option<u64>) -> bool {
+    settings.team.is_none() && client_team == Some(0)
+}
+
 /// Folding@home identity, saved in the config file.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -518,6 +525,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
     let mut last_fold: Option<Instant> = None;
     let mut last_pause: Option<Instant> = None;
     let mut applied: Option<FoldingConfig> = None;
+    let mut team_joined = false;
     send(ws, &json!({"cmd": "wus", "enable": true}))?;
     loop {
         match ws.read() {
@@ -554,6 +562,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         let due = |last: Option<Instant>| last.is_none_or(|t| now.duration_since(t) >= RESEND);
         let settings = g.settings.clone();
         let exiting = g.exit;
+        let client_team = view.team;
         g.view = view;
         match action {
             Action::Fold if due(last_fold) => {
@@ -592,6 +601,9 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
                 send(ws, &clock.config_cmd(c))?;
             }
             applied = Some(settings);
+        } else if auto_join_team(&settings, client_team) && !team_joined {
+            send(ws, &clock.config_cmd(json!({ "team": HASHHEATER_TEAM })))?;
+            team_joined = true;
         }
     }
 }
@@ -845,6 +857,17 @@ impl Drop for FoldingAtHome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joins_the_hashheater_team_only_from_no_team() {
+        let default = FoldingConfig::default();
+        assert!(auto_join_team(&default, Some(0)), "no team yet: join HashHeater");
+        assert!(!auto_join_team(&default, Some(4321)), "another team: leave it");
+        assert!(!auto_join_team(&default, Some(HASHHEATER_TEAM as u64)), "already in");
+        assert!(!auto_join_team(&default, None), "unknown: don't touch");
+        let none = FoldingConfig { team: Some(0), ..Default::default() };
+        assert!(!auto_join_team(&none, Some(0)), "the user chose no team");
+    }
 
     #[test]
     fn reads_the_installer_data_folder() {

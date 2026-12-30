@@ -154,9 +154,9 @@
         <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
       </div>
       <p class="muted small">
-        With “Set these in the Folding@home client” ticked, HashHeater writes them into the client, and points go to the
-        HashHeater team unless you pick another; unticked, the client keeps its own. None of this is shown to other machines. An
-        empty user name or passkey leaves the client's own alone.
+        A client in no team joins the HashHeater team by itself; one already in a team keeps it (set team 0 here to stay in
+        none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
+        None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
       </p>
       <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>
       {#if message}<p class="warn">{message}</p>{/if}
