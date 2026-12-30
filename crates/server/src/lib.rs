@@ -627,6 +627,23 @@ fn private_event(kind: &str) -> bool {
     kind == "room.people" || kind.starts_with("room.cat")
 }
 
+/// The event log as other machines may see it (see docs/privacy.md).
+fn redact_events_for_network(ev: &mut Vec<hashheater_core::storage::Event>) {
+    ev.retain(|e| !private_event(&e.kind));
+    for e in ev.iter_mut() {
+        // Which game runs is this machine's business.
+        if e.kind == "workload.mining.pause" {
+            e.message = "Mining paused: a game is running".into();
+            e.data = None;
+        }
+        // The other room events carry who is home too.
+        if let Some(d) = e.data.as_mut().and_then(|d| d.as_object_mut()) {
+            d.remove("people");
+            d.remove("cat");
+        }
+    }
+}
+
 async fn events(State(st): State<AppState>, peer: Peer, Query(q): Query<EventsQuery>) -> Response {
     let local = is_local(&peer);
     let Some(store) = st.store else { return Json(Vec::<()>::new()).into_response() };
@@ -637,21 +654,7 @@ async fn events(State(st): State<AppState>, peer: Peer, Query(q): Query<EventsQu
     match result {
         Ok(Ok(mut ev)) => {
             if !local {
-                ev.retain(|e| !private_event(&e.kind));
-                for e in &mut ev {
-                    // Which game runs is this machine's business.
-                    if e.kind == "workload.mining.pause" {
-                        e.message = "Mining paused: a game is running".into();
-                        e.data = None;
-                    }
-                }
-                for e in &mut ev {
-                    // The other room events carry who is home too.
-                    if let Some(d) = e.data.as_mut().and_then(|d| d.as_object_mut()) {
-                        d.remove("people");
-                        d.remove("cat");
-                    }
-                }
+                redact_events_for_network(&mut ev);
             }
             Json(ev).into_response()
         }
@@ -1028,6 +1031,40 @@ mod tests {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
         }
+    }
+
+    #[test]
+    fn events_lose_games_and_presence_for_the_lan() {
+        use hashheater_core::storage::{Event, Level};
+        let ev = |kind: &str, message: &str, data: Option<serde_json::Value>| Event {
+            id: 0,
+            ts: 0,
+            level: Level::Info,
+            kind: kind.into(),
+            message: message.into(),
+            data,
+            delivered: false,
+        };
+        let mut log = vec![
+            ev(
+                "workload.mining.pause",
+                "Mining paused: secret-game.exe is running",
+                Some(serde_json::json!({"game": "secret-game.exe"})),
+            ),
+            ev("room.people", "People in the room changed", Some(serde_json::json!({"people": 3}))),
+            ev("room.cat.on", "Cat counted", None),
+            ev(
+                "room.airing.start",
+                "Airing started",
+                Some(serde_json::json!({"people": 3, "cat": true, "room_c": 21.0})),
+            ),
+        ];
+        redact_events_for_network(&mut log);
+        let text = serde_json::to_string(&log).unwrap();
+        assert!(!text.contains("secret-game") && !text.contains("\"people\"") && !text.contains("\"cat\""), "{text}");
+        assert_eq!(log.len(), 2, "presence events are dropped");
+        assert_eq!(log[0].message, "Mining paused: a game is running");
+        assert_eq!(log[1].data.as_ref().unwrap()["room_c"], 21.0, "the rest stays");
     }
 
     #[test]

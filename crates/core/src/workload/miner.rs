@@ -1954,6 +1954,36 @@ mod tests {
     }
 
     #[test]
+    fn mining_status_hides_games_and_accounts_for_the_network() {
+        let account = || profit::KryptexAccount {
+            workers: vec![],
+            unpaid: Some(1.5),
+            paid: None,
+            reward_week: None,
+            reward_month: None,
+        };
+        let profile = || ProfileState {
+            id: "k".into(),
+            name: "Kryptex".into(),
+            ready: true,
+            reason: None,
+            estimate: Default::default(),
+            account: Some(account()),
+        };
+        let cpu = MiningState { profiles: vec![profile()], ..Default::default() };
+        let mut st = MiningState {
+            profiles: vec![profile()],
+            paused: Some(GamePaused { game: Some("secret-game.exe".into()), resume_in_s: None }),
+            cpu_lane: Some(Box::new(cpu)),
+            ..Default::default()
+        };
+        st.redact_for_network();
+        let text = serde_json::to_string(&st).unwrap();
+        assert!(!text.contains("secret-game") && !text.contains("unpaid"), "{text}");
+        assert!(st.paused.is_some(), "that mining waits may be seen");
+    }
+
+    #[test]
     fn the_cpu_lane_takes_the_cpu_only_profiles() {
         let gpu = MinerProfile { id: "gpu".into(), ..cfg(MinerKind::SrbMiner) };
         let cpu = MinerProfile { id: "cpu".into(), ..cfg(MinerKind::Xmrig) };
