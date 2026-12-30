@@ -442,9 +442,9 @@ impl WorkloadManager {
                 (Mode::Heat, heat),
                 (
                     Mode::Science,
-                    Box::new(NotBuilt::new("not built yet", "Folding@home and BOINC come in a later version")),
+                    Box::new(NotBuilt::new("not available here", "Science needs Folding@home on this machine")),
                 ),
-                (Mode::Mining, Box::new(NotBuilt::new("not built yet", "Miners come in a later version"))),
+                (Mode::Mining, Box::new(NotBuilt::new("not available here", "Mining isn't available on this machine"))),
             ],
             mode: Mode::Off,
             intensity: (cfg.intensity_pct / 100.0).clamp(0.0, 1.0),

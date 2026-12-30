@@ -65,7 +65,7 @@
   /** Nothing behind the mode in this build (older cores, --sim). */
   const notBuilt = (m: WorkloadMode) => {
     const a = availability(m)
-    return a?.state === 'unavailable' && a.reason === 'not built yet'
+    return a?.state === 'unavailable' && (a.reason === 'not built yet' || a.reason === 'not available here')
   }
   const blockedFor = (m: WorkloadMode) => {
     if (w?.mode === m) return null
@@ -233,7 +233,7 @@
             title={modeInfo(m.mode)?.action?.kind === 'start' ? `${modeInfo(m.mode)?.action?.label} and switch to ${m.label}` : modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
             onclick={() => pickMode(m.mode)}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'soon' : modeInfo(m.mode)?.action?.kind === 'start' ? 'start' : 'set up'}</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'n/a' : modeInfo(m.mode)?.action?.kind === 'start' ? 'start' : 'set up'}</small>{/if}
           </button>
         {/each}
       </div>
