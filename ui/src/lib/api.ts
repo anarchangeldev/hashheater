@@ -83,7 +83,10 @@ export interface FoldingSettings {
   passkey: string
   /** Write user, team and passkey into the Folding@home client. */
   set_on_client: boolean
+  /** What folds while Science is on. */
+  devices?: FoldDevices
 }
+export type FoldDevices = 'auto' | 'gpu' | 'cpu' | 'client'
 /** Mirrors crates/core/src/workload/miner.rs. Wallet, password and binary
  *  read "(hidden)" when this dashboard runs on another machine. */
 export type MinerKind = 'none' | 'srb_miner' | 'one_zero_miner' | 'lol_miner' | 'xmrig' | 'custom'

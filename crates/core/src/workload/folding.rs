@@ -136,6 +136,65 @@ pub struct FoldingConfig {
     pub passkey: String,
     /// Write user, team and passkey into the client.
     pub set_on_client: bool,
+    /// What folds while Science is on.
+    pub devices: FoldDevices,
+}
+
+/// Which parts of the machine fold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoldDevices {
+    /// Everything the client can use: the CPU and every supported GPU.
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+    /// Leave it as set in the Folding@home web control.
+    Client,
+}
+
+/// The client config that makes its groups fold on `devices`, or `None` if
+/// they already do (or `devices` leaves it to the client). Every group is
+/// listed: the client deletes named groups missing from `config.groups`.
+fn resource_config(state: &Value, devices: FoldDevices) -> Option<Value> {
+    let (want_cpu, want_gpu) = match devices {
+        FoldDevices::Client => return None,
+        FoldDevices::Auto => (true, true),
+        FoldDevices::Gpu => (false, true),
+        FoldDevices::Cpu => (true, false),
+    };
+    let groups = state["groups"].as_object()?;
+    let info = &state["info"];
+    let total = info["cpus"].as_u64().unwrap_or(1).max(1);
+    let supported: Vec<&str> = info["gpus"]
+        .as_object()
+        .map(|m| {
+            m.iter().filter(|(_, g)| g["supported"].as_bool().unwrap_or(false)).map(|(id, _)| id.as_str()).collect()
+        })
+        .unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    let mut changed = false;
+    for (name, g) in groups {
+        let cfg = &g["config"];
+        let cpus_now = cfg["cpus"].as_u64().unwrap_or(0);
+        // Keep the user's thread count; when turning the CPU on, all but one.
+        let cpus = match (want_cpu, cpus_now) {
+            (false, _) => 0,
+            (true, 0) => total.saturating_sub(1).max(1),
+            (true, n) => n,
+        };
+        let mut gpus = cfg["gpus"].as_object().cloned().unwrap_or_default();
+        for id in &supported {
+            let entry = gpus.entry(id.to_string()).or_insert_with(|| json!({}));
+            if let Some(e) = entry.as_object_mut() {
+                e.insert("enabled".into(), json!(want_gpu));
+            }
+        }
+        let gpus = Value::Object(gpus);
+        changed |= cpus != cpus_now || gpus != cfg["gpus"];
+        out.insert(name.clone(), json!({ "cpus": cpus, "gpus": gpus }));
+    }
+    changed.then(|| json!({ "groups": out }))
 }
 
 impl std::fmt::Debug for FoldingConfig {
@@ -145,6 +204,7 @@ impl std::fmt::Debug for FoldingConfig {
             .field("team", &self.team)
             .field("passkey", &if self.passkey.is_empty() { "" } else { "<redacted>" })
             .field("set_on_client", &self.set_on_client)
+            .field("devices", &self.devices)
             .finish()
     }
 }
@@ -675,6 +735,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
     let mut last_pause: Option<Instant> = None;
     let mut applied: Option<FoldingConfig> = None;
     let mut team_joined = false;
+    let mut last_resources: Option<(Value, Instant)> = None;
     send(ws, &json!({"cmd": "wus", "enable": true}))?;
     loop {
         match ws.read() {
@@ -713,6 +774,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         let exiting = g.exit;
         let client_team = view.team;
         let science_on = g.started;
+        let resources = if science_on && !exiting { resource_config(&state, g.settings.devices) } else { None };
         g.view = view;
         match action {
             Action::Fold if due(last_fold) => {
@@ -754,6 +816,14 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         } else if science_on && auto_join_team(&settings, client_team) && !team_joined {
             send(ws, &clock.config_cmd(json!({ "team": HASHHEATER_TEAM })))?;
             team_joined = true;
+        }
+        // CPU / GPU choice: while Science is on, at most every RESEND.
+        if let Some(r) = resources {
+            let again = last_resources.as_ref().is_none_or(|(v, t)| *v != r || now.duration_since(*t) >= RESEND);
+            if again {
+                send(ws, &clock.config_cmd(r.clone()))?;
+                last_resources = Some((r, now));
+            }
         }
     }
 }
@@ -1089,6 +1159,28 @@ mod tests {
     }
 
     #[test]
+    fn folds_on_the_chosen_devices() {
+        let s = initial(); // 15 CPU threads and the GPU folding
+        assert_eq!(resource_config(&s, FoldDevices::Auto), None, "already folding on both");
+        assert_eq!(resource_config(&s, FoldDevices::Client), None);
+        let gpu = resource_config(&s, FoldDevices::Gpu).unwrap();
+        assert_eq!(gpu["groups"][""]["cpus"], 0);
+        assert_eq!(gpu["groups"][""]["gpus"]["gpu:01:00:00"]["enabled"], true);
+        let cpu = resource_config(&s, FoldDevices::Cpu).unwrap();
+        assert_eq!(cpu["groups"][""]["cpus"], 15, "keeps the user's thread count");
+        assert_eq!(cpu["groups"][""]["gpus"]["gpu:01:00:00"]["enabled"], false);
+        // Back from GPU-only: the CPU gets all threads but one.
+        let mut off = s.clone();
+        off["groups"][""]["config"]["cpus"] = json!(0);
+        assert_eq!(resource_config(&off, FoldDevices::Auto).unwrap()["groups"][""]["cpus"], 15);
+        // A named group is always listed (the client deletes missing ones).
+        let mut two = s.clone();
+        two["groups"]["night"] = json!({"config": {"cpus": 0, "gpus": {}}});
+        let c = resource_config(&two, FoldDevices::Auto).unwrap();
+        assert!(c["groups"]["night"].is_object() && c["groups"][""].is_object());
+    }
+
+    #[test]
     fn sees_every_running_unit() {
         let v = summarize(&initial());
         let got: Vec<(bool, Option<f64>)> = v.units.iter().map(|u| (u.gpu, u.progress)).collect();
@@ -1239,6 +1331,7 @@ mod tests {
             team: Some(1234),
             passkey: "0123456789ABCDEF0123456789abcdef".into(),
             set_on_client: true,
+            devices: FoldDevices::Auto,
         };
         c.validate().unwrap();
         let dbg = format!("{c:?}");

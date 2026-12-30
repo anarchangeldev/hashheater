@@ -8,6 +8,7 @@
     startProvider,
     type CoreConfig,
     type FoldingDetails,
+    type FoldDevices,
     type FoldingSettings,
     type FoldingUnit,
   } from './api'
@@ -118,6 +119,25 @@
     if (client.team && client.team !== HASHHEATER_TEAM) form.team = client.team
   })
 
+  // ---- what folds ----
+  const devices = $derived<FoldDevices>(core?.workload?.folding?.devices ?? 'auto')
+  const hasGpu = $derived(fd?.gpus.some((g) => g.supported) ?? false)
+  let devMsg = $state('')
+  async function setDevices(d: FoldDevices) {
+    if (!core?.workload) return
+    devMsg = ''
+    if (!getToken()) {
+      devMsg = 'Add the API token in Settings first.'
+      return
+    }
+    try {
+      core = await putConfig({ ...core, workload: { ...core.workload, folding: { ...(core.workload.folding ?? form), devices: d } } })
+      devMsg = d === 'client' ? 'Saved.' : 'Saved — the client follows within a few seconds while Science is on.'
+    } catch (e) {
+      devMsg = e instanceof ApiError ? e.message : String(e)
+    }
+  }
+
   async function save() {
     if (!core?.workload) return
     message = ''
@@ -227,6 +247,15 @@
         <h3>Client</h3>
         <ul class="kv">
           <li><span>Version</span><b>{fd.version || '—'}</b></li>
+          <li>
+            <span>Fold on</span>
+            <select value={devices} disabled={!core} onchange={(e) => setDevices(e.currentTarget.value as FoldDevices)}>
+              <option value="auto">everything this machine has{hasGpu ? ' (CPU + GPU)' : ' (CPU)'}</option>
+              {#if hasGpu}<option value="gpu">graphics card only</option>{/if}
+              <option value="cpu">processor only</option>
+              <option value="client">as set in the Folding@home web control</option>
+            </select>
+          </li>
           <li><span>Folding</span><b>{fd.folding ? 'on' : 'paused'}</b></li>
           <li><span>CPU threads</span><b class="num">{fd.cpus} / {fd.cpus_total}</b></li>
           {#each fd.gpus as g (g.id)}
@@ -236,7 +265,8 @@
           {/each}
           <li><span>Units done</span><b class="num">{fd.units_done ?? '—'}</b></li>
         </ul>
-        <p class="muted small">Threads and GPUs are set in the Folding@home web control.</p>
+        {#if devMsg}<p class="muted small">{devMsg}</p>{/if}
+        <p class="muted small">HashHeater sets this when Science turns on; the thread count stays as you set it in the web control (turning the CPU back on uses all threads but one).</p>
       </section>
 
       <section class="card">
@@ -327,6 +357,7 @@
   .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
   .kv li span { color: var(--muted); }
   .kv li b { text-align: right; font-weight: 500; }
+  .kv select { font: inherit; font-size: 0.85rem; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
   details { margin-top: 4px; }
   summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   .fields { display: grid; gap: 6px; margin: 10px 0; max-width: 460px; }
