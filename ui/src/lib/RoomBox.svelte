@@ -2,7 +2,7 @@
   // The room as a box you can click: each wall, the floor and the ceiling
   // show what's behind them; windows and doors sit on their wall.
   import { settings, type Boundary, type BoundaryKind } from './settings.svelte'
-  import { KIND_LABEL, PRESETS, SPOTS, isOpening, onSpot, resolveAreas, spotArea, spotKey, spotLabel, type Spot } from './room'
+  import { KIND_LABEL, PRESETS, SPOTS, isOpening, onSpot, resolveAreas, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
 
   let { changed }: { changed: () => void } = $props()
 
@@ -156,6 +156,13 @@
     ]
     changed()
   }
+  /** Turn your view of the room; the walls keep what's behind them. */
+  function turn(steps: number) {
+    const t = turnRoom(settings.room, settings.boundaries, steps)
+    settings.room = t.geometry
+    settings.boundaries = t.boundaries
+    changed()
+  }
   function remove(i: number) {
     settings.boundaries = settings.boundaries.filter((_, j) => j !== i)
     changed()
@@ -196,6 +203,11 @@
     Front wall — behind you as you look in{openingCount(FRONT) ? ` · ${openingCount(FRONT)} window${openingCount(FRONT) === 1 ? '' : 's'}/door${openingCount(FRONT) === 1 ? '' : 's'}` : ''}
   </button>
 
+  <div class="turn">
+    <button class="ghost" title="Look at the wall that's now on your left" onclick={() => turn(-1)}>↺ Turn left</button>
+    <span class="muted small">Turn until you see the room the way you picture it</span>
+    <button class="ghost" title="Look at the wall that's now on your right" onclick={() => turn(1)}>Turn right ↻</button>
+  </div>
   <div class="chips" role="tablist" aria-label="Sides of the room">
     {#each SPOTS as s (spotKey(s))}
       <button role="tab" aria-selected={spotKey(s) === spotKey(picked)} class={['chip', kindOf(s) ?? 'none', { on: spotKey(s) === spotKey(picked) }]} onclick={() => (picked = s)}>
@@ -324,6 +336,8 @@
   .opening { fill-opacity: 0.9; stroke: #fff; stroke-width: 1; }
   .lbl { font-size: 11px; fill: var(--muted, #999); pointer-events: none; }
   .lbl.on { fill: var(--text, #eee); font-weight: 600; }
+  .turn { display: flex; gap: 0.6rem; align-items: center; justify-content: center; flex-wrap: wrap; }
+  .turn button { font: inherit; font-size: 0.85rem; background: none; border: 1px solid var(--line); color: var(--text); border-radius: 999px; padding: 0.2rem 0.7rem; cursor: pointer; }
   .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; justify-content: center; }
   .chip { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.85rem; background: transparent; border: 1px solid var(--line); fill: none; }
   .chip.on { border-color: var(--accent, #ff8a3d); }

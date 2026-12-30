@@ -132,6 +132,30 @@ export const PRESETS: Preset[] = [
 
 export const KIND_LABEL: Record<BoundaryKind, string> = { outdoor: 'outdoors', unheated: 'unheated space', heated: 'heated room' }
 
+/** Where each wall goes when you turn to your right by 90°: you now face the old right wall. */
+const TURN_RIGHT: Record<Side, Side> = { right: 'back', back: 'left', left: 'front', front: 'right' }
+
+/**
+ * Turn the view of the room by 90° steps to the right (negative: left).
+ * Walls move to their new sides; width and length swap on odd steps.
+ */
+export function turnRoom(g: Geometry, bs: Boundary[], steps: number): { geometry: Geometry; boundaries: Boundary[] } {
+  const n = ((steps % 4) + 4) % 4
+  const turn = (s: Side | null | undefined): Side | null | undefined => {
+    if (!s) return s
+    let out = s
+    for (let i = 0; i < n; i++) out = TURN_RIGHT[out]
+    return out
+  }
+  return {
+    geometry: n % 2 ? { width_m: g.length_m, length_m: g.width_m, height_m: g.height_m } : { ...g },
+    boundaries: bs.map((b) => (faceOf(b) === 'wall' && b.side ? { ...b, side: turn(b.side) } : { ...b })),
+  }
+}
+
+/** Steps to the right that bring `side` to the front. */
+export const stepsToFront = (side: Side): number => ({ front: 0, left: 1, back: 2, right: 3 })[side]
+
 // ---- Room scan import: Apple RoomPlan's CapturedRoom JSON ----
 // Files are untrusted: only numbers are read, and only from walls, doors,
 // windows and openings. Names, ids, furniture and the 3D model are dropped.
@@ -284,6 +308,19 @@ export function parseRoomPlan(text: string): ScanResult {
         area_m2: round(w.w * w.h, 0.1),
         u_value: 1.5,
       }))
+  // Look at the room from its door: the first door's wall becomes the front
+  // (behind you), so the wall opposite the door is the back.
+  const doorSide = box ? openings.find((o) => /door/i.test(o.name))?.side : null
+  if (doorSide) {
+    const t = turnRoom(geometry, [...wallSurfaces, ...openings], stepsToFront(doorSide))
+    return {
+      geometry: t.geometry,
+      openings: t.boundaries.slice(wallSurfaces.length),
+      walls: t.boundaries.slice(0, wallSurfaces.length),
+      box,
+      counts: { walls: walls.length, doors: doors.length, windows: windows.length, openings: holes.length },
+    }
+  }
   return {
     geometry,
     openings,
