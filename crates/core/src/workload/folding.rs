@@ -144,13 +144,14 @@ pub struct FoldingConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FoldDevices {
-    /// Everything the client can use: the CPU and every supported GPU.
+    /// As set in the Folding@home web control; if nothing is set there
+    /// (no CPU threads, no GPU), everything that can fold.
     #[default]
+    Client,
+    /// Everything the client can use: the CPU and every supported GPU.
     Auto,
     Gpu,
     Cpu,
-    /// Leave it as set in the Folding@home web control.
-    Client,
 }
 
 /// The client config that makes the default group fold on `devices`, or
@@ -159,9 +160,14 @@ pub enum FoldDevices {
 /// deletes named groups missing from `config.groups`. The client merges
 /// these keys into each group's config, so its other settings stay.
 fn resource_config(state: &Value, devices: FoldDevices) -> Option<Value> {
+    let unset = |state: &Value| {
+        let g = &state["groups"][""]["config"];
+        g["cpus"].as_u64().unwrap_or(0) == 0
+            && !g["gpus"].as_object().is_some_and(|m| m.values().any(|v| v["enabled"].as_bool().unwrap_or(false)))
+    };
     let (want_cpu, want_gpu) = match devices {
-        FoldDevices::Client => return None,
-        FoldDevices::Auto => (true, true),
+        FoldDevices::Client if !unset(state) => return None,
+        FoldDevices::Client | FoldDevices::Auto => (true, true),
         FoldDevices::Gpu => (false, true),
         FoldDevices::Cpu => (true, false),
     };
@@ -1173,7 +1179,16 @@ mod tests {
     fn folds_on_the_chosen_devices() {
         let s = initial(); // 15 CPU threads and the GPU folding
         assert_eq!(resource_config(&s, FoldDevices::Auto), None, "already folding on both");
-        assert_eq!(resource_config(&s, FoldDevices::Client), None);
+        assert_eq!(resource_config(&s, FoldDevices::Client), None, "the client's own choice");
+        let mut nothing = s.clone();
+        nothing["groups"][""]["config"]["cpus"] = json!(0);
+        nothing["groups"][""]["config"]["gpus"]["gpu:01:00:00"]["enabled"] = json!(false);
+        let c = resource_config(&nothing, FoldDevices::Client).unwrap();
+        assert_eq!(
+            (c["groups"][""]["cpus"].clone(), c["groups"][""]["gpus"]["gpu:01:00:00"]["enabled"].clone()),
+            (json!(15), json!(true)),
+            "nothing set: everything"
+        );
         let gpu = resource_config(&s, FoldDevices::Gpu).unwrap();
         assert_eq!(gpu["groups"][""]["cpus"], 0);
         assert_eq!(gpu["groups"][""]["gpus"]["gpu:01:00:00"]["enabled"], true);
@@ -1349,7 +1364,7 @@ mod tests {
             team: Some(1234),
             passkey: "0123456789ABCDEF0123456789abcdef".into(),
             set_on_client: true,
-            devices: FoldDevices::Auto,
+            devices: FoldDevices::Client,
         };
         c.validate().unwrap();
         let dbg = format!("{c:?}");

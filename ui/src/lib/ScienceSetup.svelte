@@ -120,7 +120,7 @@
   })
 
   // ---- what folds ----
-  const devices = $derived<FoldDevices>(core?.workload?.folding?.devices ?? 'auto')
+  const devices = $derived<FoldDevices>(core?.workload?.folding?.devices ?? 'client')
   const hasGpu = $derived(fd?.gpus.some((g) => g.supported) ?? false)
   let devMsg = $state('')
   async function setDevices(d: FoldDevices) {
@@ -250,10 +250,10 @@
           <li>
             <span>Fold on</span>
             <select value={devices} disabled={!core} onchange={(e) => setDevices(e.currentTarget.value as FoldDevices)}>
+              <option value="client">as set in the Folding@home web control</option>
               <option value="auto">everything this machine has{hasGpu ? ' (CPU + GPU)' : ' (CPU)'}</option>
               {#if hasGpu}<option value="gpu">graphics card only</option>{/if}
               <option value="cpu">processor only</option>
-              <option value="client">as set in the Folding@home web control</option>
             </select>
           </li>
           <li><span>Folding</span><b>{fd.folding ? 'on' : 'paused'}</b></li>
@@ -266,7 +266,7 @@
           <li><span>Units done</span><b class="num">{fd.units_done ?? '—'}</b></li>
         </ul>
         {#if devMsg}<p class="muted small">{devMsg}</p>{/if}
-        <p class="muted small">HashHeater sets this when Science turns on; the thread count stays as you set it in the web control (turning the CPU back on uses all threads but one).</p>
+        <p class="muted small">HashHeater sets this when Science turns on. “As set in the web control” leaves the client alone — unless nothing is set there, then everything folds. The thread count stays as you set it (turning the CPU back on uses all threads but one).</p>
       </section>
 
       <section class="card">
