@@ -21,7 +21,7 @@
   ]
 
   const fromHash = (): Tab => {
-    const h = location.hash.slice(1) as Tab
+    const h = location.hash.slice(1).split('/')[0] as Tab
     return TABS.some((t) => t.id === h && t.ready) ? h : 'heater'
   }
   let tab = $state<Tab>(fromHash())

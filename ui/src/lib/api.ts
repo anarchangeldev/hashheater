@@ -149,6 +149,41 @@ export interface MiningState {
   /** The processor's miner, when the CPU lane is on. */
   cpu_lane?: MiningState
 }
+/** Mirrors FoldingDetails in crates/core/src/workload/folding.rs. */
+export interface FoldingUnit {
+  number: number | null
+  project: number | null
+  prcg: string | null
+  gpu: boolean
+  cpus: number
+  state: string
+  pause_reason: string | null
+  progress: number | null
+  eta_s: number | null
+  ppd: number
+  credit: number | null
+  run_time_s: number | null
+  deadline_s: number | null
+  timeout_s: number | null
+}
+export interface FoldingDetails {
+  connected: boolean
+  version: string
+  folding: boolean
+  cpus: number
+  cpus_total: number
+  gpus: { id: string; description: string; supported: boolean; enabled: boolean }[]
+  units: FoldingUnit[]
+  ppd: number
+  units_done: number | null
+  points_done: number | null
+  user: string
+  team: number | null
+  passkey_set: boolean
+  web_control: string
+}
+export const getScienceStatus = async (): Promise<FoldingDetails> =>
+  (await call('GET', '/api/workload/science/status')).json()
 export const getMiningState = async (): Promise<MiningState> =>
   (await call('GET', '/api/workload/mining/status')).json()
 export const MINING_HIDDEN = '(hidden)'

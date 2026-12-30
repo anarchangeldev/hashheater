@@ -39,6 +39,21 @@
     dragging = null
   }
 
+  type Sub = 'overview' | 'heat' | 'science' | 'mining'
+  const SUBS: { id: Sub; label: string }[] = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'heat', label: '🔥 Heat' },
+    { id: 'science', label: '🧬 Science' },
+    { id: 'mining', label: '⛏️ Mining' },
+  ]
+  const subFromHash = (): Sub | null => {
+    const s = location.hash.slice(1).split('/')[1]
+    return SUBS.some((x) => x.id === s) ? (s as Sub) : null
+  }
+  let picked = $state<Sub | null>(subFromHash())
+  /** Without a choice: the running mode's page. */
+  const sub = $derived<Sub>(picked ?? (w?.mode === 'science' ? 'science' : w?.mode === 'mining' ? 'mining' : 'overview'))
+
   const MODES: { mode: WorkloadMode; label: string; icon: string }[] = [
     { mode: 'off', label: 'Off', icon: '⏻' },
     { mode: 'heat', label: 'Heat', icon: '🔥' },
@@ -133,6 +148,8 @@
   ]
 </script>
 
+<svelte:window onhashchange={() => (picked = subFromHash())} />
+
 <div class="workload">
   {#if !live}
     <section class="card empty">
@@ -194,7 +211,7 @@
         <div class="blocked" role="status">⚠ {curBlocked.message}</div>
       {/if}
 
-      {#if w.stats?.length}
+      {#if w.stats?.length && sub !== w.mode}
         <ul class="stats">
           {#each w.stats as st (st.id)}
             <li><span class="muted small">{st.label}</span><b class="num">{fmtWorkStat(st.id, st.value, st.unit).value} <small>{fmtWorkStat(st.id, st.value, st.unit).unit}</small></b></li>
@@ -237,7 +254,17 @@
       {#if message}<p class="warn">{message}</p>{/if}
     </section>
 
-    <ScienceSetup {snap} {live} />
+    <nav class="subs" aria-label="Workload pages">
+      {#each SUBS as s (s.id)}
+        <a class={['sub', { active: sub === s.id }]} href="#workload/{s.id}">{s.label}{#if s.id !== 'overview' && w.mode === s.id}<span class="live-dot" title="running"></span>{/if}</a>
+      {/each}
+    </nav>
+
+    {#if sub === 'science'}
+      <ScienceSetup {snap} {live} />
+    {:else if sub === 'mining'}
+      <MiningSetup {snap} {live} />
+    {:else if sub === 'overview'}
     <div class="grid">
       <section class="card">
         <h3>Status</h3>
@@ -286,9 +313,7 @@
         {/if}
       </section>
     </div>
-
-    <MiningSetup {snap} {live} />
-
+    {:else}
     <section class="card note">
       <h3>What the heat load does — honestly</h3>
       <ul>
@@ -299,6 +324,7 @@
         <li><b>It never touches your hardware settings:</b> no overclocking, no raised power limits, firmware throttling stays on.</li>
       </ul>
     </section>
+    {/if}
   {/if}
 </div>
 
@@ -333,6 +359,11 @@
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
   .dot.on { background: var(--ember); box-shadow: 0 0 10px var(--ember); }
   .modes { display: flex; gap: 10px; flex-wrap: wrap; }
+  .subs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 0 4px; }
+  .sub { color: var(--muted); text-decoration: none; padding: 8px 14px; border-bottom: 2px solid transparent; margin-bottom: -1px; display: flex; align-items: center; gap: 6px; }
+  .sub:hover { color: var(--text); }
+  .sub.active { color: var(--text); border-bottom-color: var(--ember); }
+  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ember); box-shadow: 0 0 6px var(--ember); }
   .stats { list-style: none; padding: 0; margin: 14px 0 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }

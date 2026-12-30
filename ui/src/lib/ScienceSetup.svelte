@@ -1,5 +1,16 @@
 <script lang="ts">
-  import { ApiError, getConfig, getToken, putConfig, startProvider, type CoreConfig, type FoldingSettings } from './api'
+  import {
+    ApiError,
+    getConfig,
+    getScienceStatus,
+    getToken,
+    putConfig,
+    startProvider,
+    type CoreConfig,
+    type FoldingDetails,
+    type FoldingSettings,
+    type FoldingUnit,
+  } from './api'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
 
@@ -8,6 +19,8 @@
   const DOWNLOAD_URL = 'https://foldingathome.org/start-folding/'
   /** Mirrors HASHHEATER_TEAM in crates/core/src/workload/folding.rs. */
   const HASHHEATER_TEAM = 1068802
+  const teamUrl = (t: number) => `https://stats.foldingathome.org/team/${t}`
+  const projectUrl = (p: number) => `https://stats.foldingathome.org/project/${p}`
   let editTeam = $state(false)
   let teamOpen = $state(false)
 
@@ -18,6 +31,44 @@
   const ready = $derived(info?.availability.state === 'available')
   const active = $derived(w?.mode === 'science')
   const stats = $derived(info?.stats ?? [])
+
+  // ---- client details (units, resources) ----
+  let fd = $state<FoldingDetails | null>(null)
+  async function refresh() {
+    try {
+      fd = await getScienceStatus()
+    } catch {
+      fd = null
+    }
+  }
+  $effect(() => {
+    if (!live || !shown) return
+    refresh()
+    const t = setInterval(refresh, 5000)
+    return () => clearInterval(t)
+  })
+
+  const dur = (s: number | null) => {
+    if (s == null) return '—'
+    const m = Math.round(s / 60)
+    if (m < 60) return `${m} min`
+    const h = Math.floor(m / 60)
+    return h < 48 ? `${h} h ${m % 60} min` : `${Math.round(h / 24)} d`
+  }
+  const big = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(2)} M` : v >= 1e4 ? `${(v / 1e3).toFixed(1)} k` : v.toFixed(0))
+  const STATE: Record<string, string> = {
+    RUN: 'folding',
+    DOWNLOAD: 'downloading',
+    UPLOAD: 'uploading',
+    CORE: 'getting the core',
+    ASSIGN: 'getting work',
+    WAIT: 'waiting',
+    PAUSE: 'paused',
+    DONE: 'done',
+    CLEAN: 'cleaning up',
+    DUMP: 'dropped',
+  }
+  const stateText = (u: FoldingUnit) => (u.pause_reason ? `paused: ${u.pause_reason}` : (STATE[u.state] ?? u.state.toLowerCase()))
 
   // Client installed but not running: start it from here.
   let starting = $state(false)
@@ -35,7 +86,6 @@
       starting = false
     }
   }
-
 
   // ---- identity ----
   let core = $state<CoreConfig | null>(null)
@@ -97,9 +147,21 @@
   }
 </script>
 
-{#if shown && info}
+{#if !shown || !info}
+  <section class="card">
+    <h3>🧬 Science</h3>
+    <p class="muted">Science needs Folding@home on this machine (not available with simulated hardware).</p>
+    <p><a href={DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">Download Folding@home ↗</a></p>
+  </section>
+{:else}
   <section class="card science">
-    <h3>🧬 Science — Folding@home</h3>
+    <div class="head">
+      <h3>🧬 Folding@home</h3>
+      <div class="links">
+        {#if fd?.connected}<a class="btn" href={fd.web_control} target="_blank" rel="noopener noreferrer">Open Folding@home web control ↗</a>{/if}
+        <a class="btn ghostlink" href={teamUrl(client?.team || HASHHEATER_TEAM)} target="_blank" rel="noopener noreferrer">Team stats ↗</a>
+      </div>
+    </div>
     {#if ready}
       <p class="ok">
         ✓ {info.workload} found{#if active && w?.running} — folding{:else if active} — waiting for the guard{:else} — paused until you pick Science{/if}.
@@ -109,6 +171,7 @@
           {#each stats as st (st.id)}
             <li><span class="muted small">{st.label}</span><b class="num">{fmtWorkStat(st.id, st.value, st.unit).value} <small>{fmtWorkStat(st.id, st.value, st.unit).unit}</small></b></li>
           {/each}
+          {#if fd?.points_done}<li><span class="muted small">Points earned (log)</span><b class="num">{big(fd.points_done)}</b></li>{/if}
         </ul>
       {/if}
     {:else if info.availability.state === 'unavailable'}
@@ -122,71 +185,148 @@
         <p><a href={DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">Download Folding@home ↗</a></p>
       {/if}
     {/if}
-
-    {#if client?.team === HASHHEATER_TEAM}
-      <p class="small">🔥 Folding for team HashHeater · <a href="https://stats.foldingathome.org/team/{HASHHEATER_TEAM}" target="_blank" rel="noopener noreferrer">leaderboard ↗</a> · <button class="linkish" onclick={() => { teamOpen = true; editTeam = true }}>change</button></p>
-    {/if}
-    <details bind:open={teamOpen}>
-      <summary>Who gets the points</summary>
-      {#if client}
-        <p class="muted small">
-          The client now credits: <b>{client.user || 'Anonymous'}</b>, team {client.team === HASHHEATER_TEAM ? 'HashHeater' : (client.team ?? 0)},
-          passkey {client.passkey_set ? 'set' : 'not set'}.
-        </p>
-      {/if}
-      <div class="fields">
-        <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={form.user} /></label>
-        <div class="team">
-          <span>Team</span>
-          {#if editTeam}
-            <input type="number" min="0" step="1" placeholder="{HASHHEATER_TEAM} (HashHeater)" bind:value={form.team} />
-            <span class="muted small">Empty = HashHeater, 0 = no team.</span>
-          {:else}
-            <span>
-              {#if form.team == null || form.team === HASHHEATER_TEAM}🔥 HashHeater{:else if form.team === 0}no team{:else}team {form.team}{/if}
-              {#if (form.team ?? HASHHEATER_TEAM) !== 0}
-                · <a href="https://stats.foldingathome.org/team/{form.team ?? HASHHEATER_TEAM}" target="_blank" rel="noopener noreferrer">leaderboard ↗</a>
-              {/if}
-              · <button class="linkish" onclick={() => (editTeam = true)}>change</button>
-            </span>
-          {/if}
-        </div>
-        <label>
-          <span>Passkey</span>
-          <input type="password" autocomplete="off" maxlength="32" placeholder="32 characters, optional" bind:value={form.passkey} />
-        </label>
-        <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
-      </div>
-      <p class="muted small">
-        The first time you turn Science on, a client in no team joins the HashHeater team; one already in a team keeps it (set
-        team 0 here to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
-        None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
-      </p>
-      <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>
-      {#if message}<p class="warn">{message}</p>{/if}
-    </details>
-    <p class="muted small">
-      HashHeater only tells the client to fold or pause. Turning Science off — or HashHeater closing, crashing or the guard
-      tripping — pauses it; the current work unit continues later.
-    </p>
   </section>
+
+  {#if fd?.connected}
+    <section class="card">
+      <h3>Work units</h3>
+      {#if fd.units.length}
+        <table>
+          <thead>
+            <tr><th>Project</th><th>On</th><th>State</th><th class="prog">Progress</th><th class="r">PPD</th><th class="r">ETA</th><th class="r">Credit</th><th class="r">Running for</th></tr>
+          </thead>
+          <tbody>
+            {#each fd.units as u, i (u.number ?? i)}
+              <tr class={{ run: u.state === 'RUN' && !u.pause_reason }}>
+                <td>
+                  {#if u.project}<a href={projectUrl(u.project)} target="_blank" rel="noopener noreferrer">{u.project}</a>{:else}—{/if}
+                  {#if u.prcg}<div class="muted small">RCG {u.prcg}</div>{/if}
+                </td>
+                <td><span class="dev">{u.gpu ? 'GPU' : 'CPU'}</span>{#if !u.gpu && u.cpus}<div class="muted small">{u.cpus} threads</div>{/if}</td>
+                <td>{stateText(u)}</td>
+                <td class="prog">
+                  <span class="bar"><span style:width="{Math.min(100, (u.progress ?? 0) * 100)}%"></span></span>
+                  <span class="num small">{u.progress != null ? `${(u.progress * 100).toFixed(1)} %` : '—'}</span>
+                </td>
+                <td class="r num">{u.ppd ? big(u.ppd) : '—'}</td>
+                <td class="r num">{dur(u.eta_s)}</td>
+                <td class="r num">{u.credit != null ? big(u.credit) : '—'}</td>
+                <td class="r num">{dur(u.run_time_s)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        <p class="muted small">Project numbers open what the unit researches. Credit is the base points; finishing early adds a bonus (with a passkey).</p>
+      {:else}
+        <p class="muted">No work units right now{#if active} — the client is asking for work{/if}.</p>
+      {/if}
+    </section>
+
+    <div class="grid">
+      <section class="card">
+        <h3>Client</h3>
+        <ul class="kv">
+          <li><span>Version</span><b>{fd.version || '—'}</b></li>
+          <li><span>Folding</span><b>{fd.folding ? 'on' : 'paused'}</b></li>
+          <li><span>CPU threads</span><b class="num">{fd.cpus} / {fd.cpus_total}</b></li>
+          {#each fd.gpus as g (g.id)}
+            <li><span>GPU</span><b>{g.description} · {g.supported ? (g.enabled ? 'folding' : 'off') : 'not supported'}</b></li>
+          {:else}
+            <li><span>GPU</span><b class="muted">none found</b></li>
+          {/each}
+          <li><span>Units done</span><b class="num">{fd.units_done ?? '—'}</b></li>
+        </ul>
+        <p class="muted small">Threads and GPUs are set in the Folding@home web control.</p>
+      </section>
+
+      <section class="card">
+        <h3>Who gets the points</h3>
+        {#if client?.team === HASHHEATER_TEAM}
+          <p class="small">🔥 Folding for team HashHeater · <a href={teamUrl(HASHHEATER_TEAM)} target="_blank" rel="noopener noreferrer">leaderboard ↗</a> · <button class="linkish" onclick={() => { teamOpen = true; editTeam = true }}>change</button></p>
+        {/if}
+        {#if client}
+          <p class="muted small">
+            The client now credits: <b>{client.user || 'Anonymous'}</b>, team {client.team === HASHHEATER_TEAM ? 'HashHeater' : (client.team ?? 0)},
+            passkey {client.passkey_set ? 'set' : 'not set'}.
+          </p>
+        {/if}
+        <details bind:open={teamOpen}>
+          <summary>Change</summary>
+          <div class="fields">
+            <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={form.user} /></label>
+            <div class="team">
+              <span>Team</span>
+              {#if editTeam}
+                <input type="number" min="0" step="1" placeholder="{HASHHEATER_TEAM} (HashHeater)" bind:value={form.team} />
+                <span class="muted small">Empty = HashHeater, 0 = no team.</span>
+              {:else}
+                <span>
+                  {#if form.team == null || form.team === HASHHEATER_TEAM}🔥 HashHeater{:else if form.team === 0}no team{:else}team {form.team}{/if}
+                  · <button class="linkish" onclick={() => (editTeam = true)}>change</button>
+                </span>
+              {/if}
+            </div>
+            <label>
+              <span>Passkey</span>
+              <input type="password" autocomplete="off" maxlength="32" placeholder="32 characters, optional" bind:value={form.passkey} />
+            </label>
+            <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
+          </div>
+          <p class="muted small">
+            The first time you turn Science on, a client in no team joins the HashHeater team; one already in a team keeps it (set
+            team 0 here to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
+            None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
+          </p>
+          <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>
+          {#if message}<p class="warn">{message}</p>{/if}
+        </details>
+      </section>
+    </div>
+  {/if}
+
+  <p class="muted small foot">
+    HashHeater only tells the client to fold or pause. Turning Science off — or HashHeater closing, crashing or the guard
+    tripping — pauses it; the current work unit continues later.
+  </p>
 {/if}
 
 <style>
   .science { display: grid; gap: 8px; }
   .science p { margin: 0; }
+  .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .head h3 { margin: 0; }
+  .links { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  a.btn { font-size: 0.85rem; text-decoration: none; border-radius: 999px; padding: 6px 14px; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; }
+  a.btn.ghostlink { background: none; border: 1px solid var(--line); color: var(--muted); font-weight: 400; }
+  a.btn.ghostlink:hover { color: var(--text); }
   button.start { font: inherit; font-weight: 600; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
   button.start:disabled { opacity: 0.6; cursor: default; }
   .small { font-size: 0.8rem; }
+  .foot { margin: 0 4px; }
   .team { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; font-size: 0.9rem; }
   .team .muted { grid-column: 2; }
-  button.linkish { font: inherit; background: none; border: none; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; }
+  button.linkish { font: inherit; background: none; border: none; padding: 0; margin: 0; color: var(--muted); text-decoration: underline; cursor: pointer; }
   .warn { color: var(--warn); }
   .ok { color: var(--ok); }
   a { color: var(--ember-2); }
   .stats { list-style: none; padding: 0; margin: 6px 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 7px 8px; border-bottom: 1px dashed var(--panel-2); vertical-align: top; }
+  .r { text-align: right; }
+  tr.run td:first-child { box-shadow: inset 2px 0 0 var(--ember); }
+  .prog { min-width: 150px; }
+  td.prog { display: flex; align-items: center; gap: 8px; }
+  .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; min-width: 70px; }
+  .bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--ember-2)); }
+  .dev { font-size: 0.7rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+  .kv { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
+  .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
+  .kv li span { color: var(--muted); }
+  .kv li b { text-align: right; font-weight: 500; }
   details { margin-top: 4px; }
   summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   .fields { display: grid; gap: 6px; margin: 10px 0; max-width: 460px; }
