@@ -121,6 +121,8 @@ export interface WorkloadStatus {
     stats?: { id: string; label: string; value: number; unit: string }[]
     /** Start or install the client; missing from older cores. */
     action?: ProviderAction
+    /** Who the client credits points to (this machine only). */
+    client?: { user: string; team: number | null; passkey_set: boolean }
   }[]
   /** What the running workload achieves (hashrate, points…); missing from older cores. */
   stats?: { id: string; label: string; value: number; unit: string }[]

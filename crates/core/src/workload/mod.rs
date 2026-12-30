@@ -57,6 +57,15 @@ pub enum WorkloadKind {
     NotBuilt,
 }
 
+/// Who a science client credits its points to, as the client reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ClientIdentity {
+    pub user: String,
+    pub team: Option<u64>,
+    /// Whether the client has a passkey (never the passkey itself).
+    pub passkey_set: bool,
+}
+
 /// One figure of what the work achieved (hashrate, points per day…).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkStat {
@@ -172,6 +181,10 @@ pub trait Workload: Send {
     }
     /// A fix the UI can offer while unavailable (start the client…).
     fn action(&self) -> Option<crate::sensors::ProviderAction> {
+        None
+    }
+    /// Who the client credits its work to (science clients).
+    fn identity(&self) -> Option<ClientIdentity> {
         None
     }
 }
@@ -316,6 +329,9 @@ pub struct ModeInfo {
     /// What the UI can offer while unavailable (start or install the client).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<crate::sensors::ProviderAction>,
+    /// Who the client credits its points to (this machine only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<ClientIdentity>,
 }
 
 /// Workload part of the snapshot. Mirrors `ui/src/lib/types.ts`.
@@ -741,6 +757,7 @@ impl WorkloadManager {
                     action: (!self.mode_availability(m).is_available())
                         .then(|| self.slot(m).and_then(|w| w.action()))
                         .flatten(),
+                    client: self.slot(m).and_then(|w| w.identity()),
                 })
                 .collect(),
             stats: cur.map(|w| w.stats()).unwrap_or_default(),

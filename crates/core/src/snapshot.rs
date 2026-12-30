@@ -80,6 +80,9 @@ impl Snapshot {
         s.room.activity.cat = false;
         s.room.heat_sources.retain(|h| h.source != "people" && h.source != "cat");
         s.room.other_heat_w = s.room.heat_sources.iter().map(|h| h.watts).sum();
+        for m in &mut s.workload.modes {
+            m.client = None; // who folds is this machine's business
+        }
         s
     }
 
@@ -150,5 +153,23 @@ mod tests {
         assert!(!r.room.activity.cat);
         assert_eq!(r.room.heat_sources.len(), 1, "only the space heater stays");
         assert!((r.room.other_heat_w - 2000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn folding_identity_is_redacted_for_the_network() {
+        use crate::config::{Config, RoomActivity};
+        use crate::workload::{ClientIdentity, Mode, ModeInfo};
+        let mut s = Snapshot::build(0.0, false, vec![], vec![], &Config::default(), 20.0, RoomActivity::default());
+        s.workload.modes.push(ModeInfo {
+            mode: Mode::Science,
+            availability: crate::sensors::Availability::Available,
+            workload: Some("Folding@home".into()),
+            blocked: None,
+            stats: vec![],
+            action: None,
+            client: Some(ClientIdentity { user: "someone".into(), team: Some(1), passkey_set: true }),
+        });
+        assert!(s.workload.modes[0].client.is_some());
+        assert!(s.redacted_for_network().workload.modes.iter().all(|m| m.client.is_none()));
     }
 }

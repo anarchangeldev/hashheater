@@ -988,13 +988,19 @@ mod tests {
     #[test]
     fn lease_expiry_kills_the_miner() {
         let mut w = MinerWorkload::new(Box::new(|| cfg(MinerKind::Xmrig)));
-        w.launch(long_running(), Instant::now() + Duration::from_millis(700), 1, "/", MinerKind::Xmrig).unwrap();
+        // Generous times: this runs next to the CPU heat-load tests, which
+        // keep every core busy, so sleeps can overshoot by a lot.
+        w.launch(long_running(), Instant::now() + Duration::from_millis(2000), 1, "/", MinerKind::Xmrig).unwrap();
         assert!(w.running());
-        std::thread::sleep(Duration::from_millis(400));
-        w.renew(Instant::now() + Duration::from_millis(700));
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(w.running(), "renewed");
-        std::thread::sleep(Duration::from_millis(1200));
+        std::thread::sleep(Duration::from_millis(300));
+        w.renew(Instant::now() + Duration::from_millis(2500));
+        std::thread::sleep(Duration::from_millis(300));
+        let why = {
+            let s = lock(&w.shared);
+            format!("{:?} / tail {:?}", s.exited, s.tail)
+        };
+        assert!(w.running(), "renewed: {why}");
+        std::thread::sleep(Duration::from_millis(3500));
         assert!(!w.running() && !w.started(), "watchdog killed it");
         // A lease kill is not a crash: the next start may go ahead.
         assert!(lock(&w.shared).exited.as_deref().is_some_and(|e| e.starts_with("lease")));

@@ -107,13 +107,22 @@ pub fn launch(exe: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The HashHeater team on Folding@home: everyone heating with HashHeater
+/// adds up there unless they pick another team.
+pub const HASHHEATER_TEAM: u32 = 1068802;
+
+/// The team's page in the official statistics.
+pub fn team_stats_url(team: u32) -> String {
+    format!("https://stats.foldingathome.org/team/{team}")
+}
+
 /// Folding@home identity, saved in the config file.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FoldingConfig {
     /// Folding@home user name; empty = leave the client's as it is.
     pub user: String,
-    /// Team number; `None` = leave the client's as it is.
+    /// Team number; `None` = the HashHeater team, `Some(0)` = no team.
     pub team: Option<u32>,
     /// Passkey (32 hex characters) — a secret: never logged, never sent to
     /// other machines; empty = leave the client's as it is.
@@ -149,15 +158,18 @@ impl FoldingConfig {
         Ok(())
     }
 
+    /// The team points go to: the chosen one, else HashHeater's.
+    pub fn effective_team(&self) -> u32 {
+        self.team.unwrap_or(HASHHEATER_TEAM)
+    }
+
     /// The `config` part of a config command, or `None` if nothing to set.
     fn client_config(&self) -> Option<Value> {
         let mut c = serde_json::Map::new();
         if !self.user.trim().is_empty() {
             c.insert("user".into(), json!(self.user.trim()));
         }
-        if let Some(t) = self.team {
-            c.insert("team".into(), json!(t));
-        }
+        c.insert("team".into(), json!(self.effective_team()));
         if !self.passkey.is_empty() {
             c.insert("passkey".into(), json!(self.passkey.to_ascii_lowercase()));
         }
@@ -264,6 +276,7 @@ pub struct ClientView {
     /// The client's user and team (not the passkey).
     pub user: String,
     pub team: Option<u64>,
+    pub passkey_set: bool,
 }
 
 fn parse_version(v: &str) -> Option<(u32, u32)> {
@@ -325,6 +338,7 @@ fn summarize(state: &Value) -> ClientView {
         units_done,
         user: state["config"]["user"].as_str().unwrap_or_default().to_string(),
         team: state["config"]["team"].as_u64(),
+        passkey_set: state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty()),
     }
 }
 
@@ -786,6 +800,13 @@ impl Workload for FoldingAtHome {
     fn adjustable(&self) -> bool {
         false
     }
+    fn identity(&self) -> Option<super::ClientIdentity> {
+        self.connected.then(|| super::ClientIdentity {
+            user: self.view.user.clone(),
+            team: self.view.team,
+            passkey_set: self.view.passkey_set,
+        })
+    }
     fn action(&self) -> Option<crate::sensors::ProviderAction> {
         if self.connected {
             return None;
@@ -1001,7 +1022,10 @@ mod tests {
         );
         assert!(FoldingConfig { passkey: "short".into(), ..Default::default() }.validate().is_err());
         assert!(FoldingConfig { user: "a\nb".into(), ..Default::default() }.validate().is_err());
-        assert_eq!(FoldingConfig::default().client_config(), None, "nothing to set: leave the client alone");
+        // No team chosen: the HashHeater team; 0 means no team at all.
+        assert_eq!(FoldingConfig::default().client_config(), Some(json!({"team": HASHHEATER_TEAM})));
+        let none = FoldingConfig { team: Some(0), ..Default::default() };
+        assert_eq!(none.client_config(), Some(json!({"team": 0})));
     }
 
     #[test]

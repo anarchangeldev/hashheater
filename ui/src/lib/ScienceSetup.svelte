@@ -6,6 +6,9 @@
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
   const DOWNLOAD_URL = 'https://foldingathome.org/start-folding/'
+  /** Mirrors HASHHEATER_TEAM in crates/core/src/workload/folding.rs. */
+  const HASHHEATER_TEAM = 1068802
+  let editTeam = $state(false)
 
   const w = $derived(live ? (snap?.workload ?? null) : null)
   const info = $derived(w?.modes.find((m) => m.mode === 'science') ?? null)
@@ -52,6 +55,18 @@
     if (live && shown && !core) load()
   })
 
+  // What the client itself has; fills an empty form once.
+  const client = $derived(info?.client ?? null)
+  let prefilled = false
+  $effect(() => {
+    if (prefilled || !core || !client) return
+    prefilled = true
+    const empty = !form.user && !form.passkey && form.team == null
+    if (!empty) return
+    if (client.user && client.user !== 'Anonymous') form.user = client.user
+    if (client.team && client.team !== HASHHEATER_TEAM) form.team = client.team
+  })
+
   async function save() {
     if (!core?.workload) return
     message = ''
@@ -62,7 +77,7 @@
     }
     const team = form.team == null || String(form.team) === '' ? null : Number(form.team)
     if (team != null && !(Number.isInteger(team) && team >= 0)) {
-      message = 'The team is a whole number (leave it empty for none).'
+      message = 'The team is a whole number (empty for HashHeater, 0 for none).'
       return
     }
     busy = true
@@ -109,9 +124,29 @@
 
     <details>
       <summary>Who gets the points</summary>
+      {#if client}
+        <p class="muted small">
+          The client now credits: <b>{client.user || 'Anonymous'}</b>, team {client.team === HASHHEATER_TEAM ? 'HashHeater' : (client.team ?? 0)},
+          passkey {client.passkey_set ? 'set' : 'not set'}.
+        </p>
+      {/if}
       <div class="fields">
         <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={form.user} /></label>
-        <label><span>Team</span><input type="number" min="0" step="1" placeholder="none" bind:value={form.team} /></label>
+        <div class="team">
+          <span>Team</span>
+          {#if editTeam}
+            <input type="number" min="0" step="1" placeholder="{HASHHEATER_TEAM} (HashHeater)" bind:value={form.team} />
+            <span class="muted small">Empty = HashHeater, 0 = no team.</span>
+          {:else}
+            <span>
+              {#if form.team == null || form.team === HASHHEATER_TEAM}🔥 HashHeater{:else if form.team === 0}no team{:else}team {form.team}{/if}
+              {#if (form.team ?? HASHHEATER_TEAM) !== 0}
+                · <a href="https://stats.foldingathome.org/team/{form.team ?? HASHHEATER_TEAM}" target="_blank" rel="noopener noreferrer">leaderboard ↗</a>
+              {/if}
+              · <button class="linkish" onclick={() => (editTeam = true)}>change</button>
+            </span>
+          {/if}
+        </div>
         <label>
           <span>Passkey</span>
           <input type="password" autocomplete="off" maxlength="32" placeholder="32 characters, optional" bind:value={form.passkey} />
@@ -119,8 +154,8 @@
         <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
       </div>
       <p class="muted small">
-        The passkey is a secret: it stays in this machine's config and is never shown to other machines. Empty fields leave the
-        client's own settings alone.
+        Points go to the HashHeater team unless you pick another. The passkey is a secret: it stays in this machine's config and is
+        never shown to other machines. An empty user name or passkey leaves the client's own alone.
       </p>
       <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>
       {#if message}<p class="warn">{message}</p>{/if}
@@ -138,6 +173,9 @@
   button.start { font: inherit; font-weight: 600; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
   button.start:disabled { opacity: 0.6; cursor: default; }
   .small { font-size: 0.8rem; }
+  .team { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; font-size: 0.9rem; }
+  .team .muted { grid-column: 2; }
+  button.linkish { font: inherit; background: none; border: none; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; }
   .warn { color: var(--warn); }
   .ok { color: var(--ok); }
   a { color: var(--ember-2); }
