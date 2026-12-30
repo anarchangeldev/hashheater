@@ -180,6 +180,33 @@
     }
   }
 
+  // Pick up changes made elsewhere (another window, the TUI, the API) while
+  // this page is open, unless you are editing here right now.
+  let lastEdit = 0
+  async function refresh() {
+    if (!live || !core || document.hidden || saveState === 'saving' || Date.now() - lastEdit < 15000) return
+    const el = document.activeElement
+    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return
+    try {
+      const fresh = await getConfig()
+      if (JSON.stringify(fresh) !== JSON.stringify(core)) {
+        core = fresh
+        Object.assign(settings, fromCore(fresh))
+        saveSettings()
+      }
+    } catch {
+      // offline for a moment: keep what's shown
+    }
+  }
+  onMount(() => {
+    const every = setInterval(refresh, 10000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(every)
+      window.removeEventListener('focus', refresh)
+    }
+  })
+
   onMount(() => {
     if (live) loadFromCore()
     // #settings/walls opens the page at that section.
@@ -201,7 +228,9 @@
     }
     saveState = 'saving'
     try {
-      core = await putConfig(toCore(settings, core))
+      // Start from the core's latest, so parts this page doesn't edit stay as they are now.
+      const fresh = await getConfig().catch(() => core!)
+      core = await putConfig(toCore(settings, fresh))
       saveState = 'saved'
       clearTimeout(flash)
       flash = setTimeout(() => (saveState = 'idle'), 1500)
@@ -216,6 +245,7 @@
   }
 
   function changed() {
+    lastEdit = Date.now()
     saveSettings()
     clearTimeout(timer)
     timer = setTimeout(push, 400)
