@@ -90,8 +90,9 @@ impl Fleet {
             IpAddr::V4(v4) => format!("{v4}:{port}"),
             IpAddr::V6(v6) => format!("[{v6}]:{port}"),
         };
+        // The address comes from the LAN: follow no redirects anywhere else.
         let agent: ureq::Agent =
-            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(4))).build().into();
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(4))).max_redirects(0).build().into();
         let body = agent
             .get(format!("http://{host}/api/room"))
             .call()?

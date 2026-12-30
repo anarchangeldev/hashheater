@@ -258,6 +258,7 @@ export interface RoomDescription {
   construction: Construction
   boundaries: Boundary[]
   surroundings: Surroundings
+  base_c?: number
 }
 /** Another fleet machine's room, fetched by this machine. */
 export const getFleetRoom = async (member: string): Promise<RoomDescription> =>

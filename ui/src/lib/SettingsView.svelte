@@ -40,6 +40,7 @@
     settings.construction = r.construction
     settings.boundaries = r.boundaries.map((b) => ({ ...b }))
     settings.surroundings = { ...r.surroundings }
+    if (r.base_c != null) settings.base_c = r.base_c
     copyMsg = `Copied the room from ${copying.machine}.`
     copying = null
     changed()
