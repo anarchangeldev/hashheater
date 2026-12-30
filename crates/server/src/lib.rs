@@ -188,7 +188,10 @@ fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
     c.workload.mining = c.workload.mining.redacted();
     c.room.presence = Default::default();
     let mut v = full_config_json(&c);
+    // Who folds (user, team, passkey) is this machine's business.
     v["workload"]["folding"]["passkey"] = serde_json::json!("");
+    v["workload"]["folding"]["user"] = serde_json::json!("");
+    v["workload"]["folding"]["team"] = serde_json::Value::Null;
     v
 }
 
@@ -220,9 +223,9 @@ async fn put_config(
         // The heat load intensity is set through /api/workload.
         new.workload.intensity_pct = current.workload.intensity_pct;
         new.workload.last_mode = current.workload.last_mode;
-        // Other machines never see the passkey, so they send it back empty.
-        if !is_local(&peer) && new.workload.folding.passkey.is_empty() {
-            new.workload.folding.passkey = current.workload.folding.passkey.clone();
+        // Other machines don't see who folds, so they can't change it.
+        if !is_local(&peer) {
+            new.workload.folding = current.workload.folding.clone();
         }
         // Other machines see nobody home, so they can't change who is.
         if !is_local(&peer) {
@@ -706,6 +709,8 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef";
         let state = state_with_snapshot();
         state.config.write().unwrap().workload.folding.passkey = key.into();
+        state.config.write().unwrap().workload.folding.user = "folder-me".into();
+        state.config.write().unwrap().workload.folding.team = Some(5);
         state.config.write().unwrap().room.presence.people = 2;
         state.config.write().unwrap().room.presence.cat = true;
         let app = router(state.clone(), UiSource::None);
@@ -720,11 +725,12 @@ mod tests {
         assert!(!body.contains(key), "LAN peers never see the passkey");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["room"]["presence"], serde_json::json!({"people": 0, "cat": false}), "nor who is home");
+        assert!(!body.contains("folder-me") && v["workload"]["folding"]["team"].is_null(), "nor who folds");
         let (_, body) = call(app.clone(), get("127.0.0.1:50000")).await;
         assert!(body.contains(key), "this machine does");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["room"]["presence"]["people"], 2);
-        // A LAN peer saves settings back with the passkey blank: it is kept.
+        // A LAN peer saves settings back with who folds blanked: it is kept.
         let mut cfg = state.config.read().unwrap().clone();
         cfg.workload.folding.passkey.clear();
         cfg.room.presence = Default::default();
@@ -739,7 +745,7 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert!(!body.contains(key));
         let saved = state.config.read().unwrap().workload.folding.clone();
-        assert_eq!((saved.user.as_str(), saved.passkey.as_str()), ("someone", key));
+        assert_eq!((saved.user.as_str(), saved.team, saved.passkey.as_str()), ("folder-me", Some(5), key));
         let p = state.config.read().unwrap().room.presence;
         assert_eq!((p.people, p.cat), (2, true), "a LAN save doesn't clear who is home");
     }

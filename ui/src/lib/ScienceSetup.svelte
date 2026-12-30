@@ -154,8 +154,9 @@
         <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
       </div>
       <p class="muted small">
-        Points go to the HashHeater team unless you pick another. The passkey is a secret: it stays in this machine's config and is
-        never shown to other machines. An empty user name or passkey leaves the client's own alone.
+        With “Set these in the Folding@home client” ticked, HashHeater writes them into the client, and points go to the
+        HashHeater team unless you pick another; unticked, the client keeps its own. None of this is shown to other machines. An
+        empty user name or passkey leaves the client's own alone.
       </p>
       <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>
       {#if message}<p class="warn">{message}</p>{/if}
