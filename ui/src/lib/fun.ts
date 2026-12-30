@@ -26,11 +26,11 @@ export function fmtDuration(s: number): string {
 /** One workload figure (points per day, hashrate, ETA…) ready to show. */
 export function fmtWorkStat(id: string, value: number, unit: string): { value: string; unit: string } {
   const big = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(2)} M` : v >= 1e4 ? `${(v / 1e3).toFixed(1)} k` : v.toFixed(0))
-  if (id === 'eta') {
+  if (id === 'eta' || id.startsWith('eta_')) {
     const h = Math.floor(value / 60)
     return h >= 1 ? { value: `${h} h ${Math.round(value % 60)}`, unit: 'min' } : { value: value.toFixed(0), unit: 'min' }
   }
-  if (id === 'progress') return { value: value.toFixed(1), unit }
+  if (id === 'progress' || id.startsWith('progress_')) return { value: value.toFixed(1), unit }
   if (id === 'ppd') return { value: big(value), unit }
   if (Number.isInteger(value) || /^(wus?|units|accepted|rejected|shares)/.test(id)) return { value: big(Math.round(value)), unit }
   return { value: value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2), unit }

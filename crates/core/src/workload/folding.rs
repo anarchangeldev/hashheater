@@ -277,6 +277,8 @@ pub struct ClientView {
     pub progress: Option<f64>,
     /// Its remaining time, s.
     pub eta_s: Option<f64>,
+    /// Every running unit (GPU ones first).
+    pub units: Vec<UnitView>,
     pub units_running: usize,
     /// Credited units in the client's log.
     pub units_done: Option<usize>,
@@ -284,6 +286,16 @@ pub struct ClientView {
     pub user: String,
     pub team: Option<u64>,
     pub passkey_set: bool,
+}
+
+/// One running work unit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitView {
+    /// Folds on a graphics card (else on the CPU).
+    pub gpu: bool,
+    pub ppd: f64,
+    pub progress: Option<f64>,
+    pub eta_s: Option<f64>,
 }
 
 fn parse_version(v: &str) -> Option<(u32, u32)> {
@@ -333,6 +345,16 @@ fn summarize(state: &Value) -> ClientView {
     let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
     let main =
         running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
+    let mut unit_views: Vec<UnitView> = running
+        .iter()
+        .map(|u| UnitView {
+            gpu: u["gpus"].as_array().is_some_and(|g| !g.is_empty()),
+            ppd: u["ppd"].as_f64().unwrap_or(0.0),
+            progress: u["wu_progress"].as_f64(),
+            eta_s: u["eta"].as_str().and_then(parse_eta),
+        })
+        .collect();
+    unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
     let units_done = state["wus"].as_array().map(|w| w.iter().filter(|u| u["result"] == "credited").count());
     ClientView {
         version: info["version"].as_str().unwrap_or_default().to_string(),
@@ -341,6 +363,7 @@ fn summarize(state: &Value) -> ClientView {
         ppd,
         progress: main.and_then(|u| u["wu_progress"].as_f64()),
         eta_s: main.and_then(|u| u["eta"].as_str()).and_then(parse_eta),
+        units: unit_views,
         units_running: running.len(),
         units_done,
         user: state["config"]["user"].as_str().unwrap_or_default().to_string(),
@@ -801,11 +824,32 @@ impl Workload for FoldingAtHome {
         if let Some(n) = self.view.units_done {
             out.push(stat("units_done", "Work units done", n as f64, "WU"));
         }
-        if let Some(p) = self.view.progress {
-            out.push(stat("progress", "Current unit", p * 100.0, "%"));
+        if self.view.units.len() <= 1 {
+            if let Some(p) = self.view.progress {
+                out.push(stat("progress", "Current unit", p * 100.0, "%"));
+            }
+            if let Some(e) = self.view.eta_s {
+                out.push(stat("eta", "Unit ETA", e / 60.0, "min"));
+            }
+            return out;
         }
-        if let Some(e) = self.view.eta_s {
-            out.push(stat("eta", "Unit ETA", e / 60.0, "min"));
+        // Several units (CPU and GPU fold side by side): one pair each.
+        let mut seen = [0usize; 2];
+        for u in &self.view.units {
+            let (dev, label) = if u.gpu { ("gpu", "GPU") } else { ("cpu", "CPU") };
+            let n = &mut seen[usize::from(u.gpu)];
+            *n += 1;
+            let (id, name) = if *n == 1 {
+                (dev.to_string(), label.to_string())
+            } else {
+                (format!("{dev}{n}"), format!("{label} {n}"))
+            };
+            if let Some(p) = u.progress {
+                out.push(stat(&format!("progress_{id}"), &format!("{name} unit"), p * 100.0, "%"));
+            }
+            if let Some(e) = u.eta_s {
+                out.push(stat(&format!("eta_{id}"), &format!("{name} ETA"), e / 60.0, "min"));
+            }
         }
         out
     }
@@ -897,6 +941,14 @@ mod tests {
 
     fn initial() -> Value {
         serde_json::from_str(INITIAL).unwrap()
+    }
+
+    #[test]
+    fn sees_every_running_unit() {
+        let v = summarize(&initial());
+        let got: Vec<(bool, Option<f64>)> = v.units.iter().map(|u| (u.gpu, u.progress)).collect();
+        assert_eq!(got, [(true, Some(0.412)), (false, Some(0.15))], "GPU first, then the CPU unit");
+        assert_eq!(v.units[1].eta_s, Some(190.0 * 60.0));
     }
 
     fn apply(state: &mut Value, line: &str) {
