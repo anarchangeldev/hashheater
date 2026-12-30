@@ -12,7 +12,7 @@
 //! own output (which may echo the wallet) is kept in memory with the secrets
 //! masked, only to explain why a miner quit.
 
-use super::profit::{self, Estimate, PriceFeed, Quotes, Revenue, Switcher};
+use super::profit::{self, Estimate, PriceFeed, Quotes, Revenue, ScriptFeed, ScriptInput, Switcher};
 use super::supervise::SupervisedChild;
 use super::{WorkStat, Workload, WorkloadEvent, WorkloadKind};
 use crate::sensors::{Availability, DeviceKind};
@@ -181,6 +181,13 @@ impl MinerProfile {
             password: hide(&self.password),
             binary: self.binary.as_ref().map(|_| PathBuf::from(REDACTED)),
             extra_args: self.extra_args.iter().map(|_| REDACTED.to_string()).collect(),
+            revenue: match &self.revenue {
+                Revenue::Script { args, .. } => Revenue::Script {
+                    command: PathBuf::from(REDACTED),
+                    args: args.iter().map(|_| REDACTED.to_string()).collect(),
+                },
+                r => r.clone(),
+            },
             ..self.clone()
         }
     }
@@ -198,6 +205,15 @@ impl MinerProfile {
         }
         if self.extra_args.iter().any(|a| a == REDACTED) {
             self.extra_args = current.extra_args.clone();
+        }
+        if let Revenue::Script { command, args } = &mut self.revenue {
+            let hidden = command.as_path() == std::path::Path::new(REDACTED) || args.iter().any(|a| a == REDACTED);
+            if hidden {
+                match &current.revenue {
+                    Revenue::Script { .. } => self.revenue = current.revenue.clone(),
+                    _ => self.revenue = Revenue::None,
+                }
+            }
         }
     }
 
@@ -884,6 +900,7 @@ pub struct MinerWorkload {
     measured: Vec<(String, Measured)>,
     switcher: Switcher,
     feed: PriceFeed,
+    scripts: ScriptFeed,
     state: MiningHandle,
     shared: Arc<Mutex<Shared>>,
     events: Vec<WorkloadEvent>,
@@ -904,6 +921,7 @@ impl MinerWorkload {
             measured: Vec::new(),
             switcher: Switcher::default(),
             feed: PriceFeed::new(),
+            scripts: ScriptFeed::default(),
             state: MiningHandle::default(),
             shared: Arc::default(),
             events: Vec::new(),
@@ -983,14 +1001,34 @@ impl MinerWorkload {
         for p in &mining.profiles {
             let reason = self.not_ready(p, now);
             let m = self.measured(&p.id);
-            let estimate = profit::estimate(
-                &p.revenue,
+            let (revenue, script_error) = match &p.revenue {
+                Revenue::Script { command, args } => {
+                    let input = ScriptInput {
+                        hashrate_hs: m.hashrate_hs.or(p.hashrate_hs),
+                        power_w: m.power_w.or(p.power_w),
+                        currency: self.ctx.currency.clone(),
+                        algorithm: p.algorithm_or_default().to_string(),
+                    };
+                    let refresh = Duration::from_secs_f64(mining.prices.refresh_min.max(2.0) * 60.0);
+                    let (v, err) = self.scripts.get(command, args, input, refresh);
+                    (v.map(|per_day| Revenue::Fixed { per_day }).unwrap_or_else(|| p.revenue.clone()), err)
+                }
+                r => (r.clone(), None),
+            };
+            let mut estimate = profit::estimate(
+                &revenue,
                 m.hashrate_hs.or(p.hashrate_hs),
                 m.hashrate_hs.is_some(),
                 m.power_w.or(p.power_w),
                 &quotes,
                 self.ctx.price_per_kwh,
             );
+            if matches!(p.revenue, Revenue::Script { .. }) {
+                estimate.source = "script";
+                if let Some(e) = script_error {
+                    estimate.note = Some(e);
+                }
+            }
             states.push(ProfileState {
                 id: p.id.clone(),
                 name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
@@ -1612,6 +1650,19 @@ mod tests {
         assert!(matches!(w.availability(), Availability::Unavailable { reason, .. } if reason.contains("not found")));
         assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
         assert!(!w.started());
+    }
+
+    #[test]
+    fn earnings_script_path_stays_on_this_machine() {
+        let script = Revenue::Script { command: PathBuf::from("C:/me/earn.ps1"), args: vec!["--coin".into()] };
+        let p = MinerProfile { revenue: script.clone(), ..cfg(MinerKind::SrbMiner) };
+        let mut seen = p.redacted();
+        assert!(!format!("{seen:?}").contains("earn.ps1"));
+        seen.keep_secrets_from(&p);
+        assert_eq!(seen.revenue, script);
+        let mut forged = p.redacted();
+        forged.keep_secrets_from(&cfg(MinerKind::SrbMiner));
+        assert_eq!(forged.revenue, Revenue::None, "a placeholder never becomes a command");
     }
 
     #[test]

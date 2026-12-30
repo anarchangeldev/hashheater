@@ -94,6 +94,7 @@ export type Revenue =
   | { source: 'nicehash'; algorithm: string }
   | { source: 'zpool'; algorithm: string }
   | { source: 'fixed'; per_day: number }
+  | { source: 'script'; command: string; args: string[] }
 export interface MinerProfile {
   id: string
   name: string

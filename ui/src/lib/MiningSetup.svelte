@@ -250,6 +250,8 @@
     p.revenue =
       source === 'none'
         ? { source }
+        : source === 'script'
+          ? { source, command: 'command' in p.revenue ? p.revenue.command : '', args: [] }
         : source === 'fixed'
           ? { source, per_day: 'per_day' in p.revenue ? p.revenue.per_day : 0 }
           : { source, algorithm: algo }
@@ -486,10 +488,22 @@
                 <option value="nicehash">NiceHash price list</option>
                 <option value="zpool">zpool price list</option>
                 <option value="fixed">a figure I enter</option>
+                <option value="script">a script of mine</option>
               </select>
             </label>
             {#if 'algorithm' in p.revenue}
               <label><span>Algorithm in that list</span><input bind:value={p.revenue.algorithm} spellcheck="false" /></label>
+            {:else if p.revenue.source === 'script'}
+              <label><span>Script</span><input bind:value={p.revenue.command} placeholder="full path to the program" spellcheck="false" /></label>
+              <label class="tall">
+                <span>Its arguments<br /><small class="muted">one per line</small></span>
+                <textarea rows="2" value={p.revenue.args.join('\n')} onchange={(e) => { if (p.revenue.source === 'script') p.revenue.args = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+              </label>
+              <p class="muted small">
+                HashHeater runs it every {cfg.prices.refresh_min} min (20 s at most) and reads the first number it prints as the
+                earnings per day in {cur}. It gets HASHHEATER_HASHRATE_HS, HASHHEATER_POWER_W, HASHHEATER_CURRENCY and
+                HASHHEATER_ALGORITHM. It can be set only on this machine.
+              </p>
             {:else if p.revenue.source === 'fixed'}
               <label><span>Earns per day ({cur})</span><input type="number" min="0" step="0.1" bind:value={p.revenue.per_day} /></label>
             {/if}

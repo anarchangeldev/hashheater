@@ -28,6 +28,16 @@ pub enum Revenue {
     /// Entered by hand, e.g. from hashrate.no: the profile's revenue per
     /// day in the electricity currency.
     Fixed { per_day: f64 },
+    /// A program of the user's that prints the revenue per day in the
+    /// electricity currency (first number on stdout). It gets
+    /// `HASHHEATER_HASHRATE_HS`, `HASHHEATER_POWER_W`, `HASHHEATER_CURRENCY`
+    /// and `HASHHEATER_ALGORITHM` in its environment. Set up only on this
+    /// machine; other devices see the path hidden.
+    Script {
+        command: std::path::PathBuf,
+        #[serde(default)]
+        args: Vec<String>,
+    },
 }
 
 impl Revenue {
@@ -51,6 +61,15 @@ impl Revenue {
                     Err("fixed revenue must be 0 or more per day".into())
                 }
             }
+            Revenue::Script { command, args } => {
+                if command.as_os_str().is_empty() || command.as_os_str().len() > 1000 {
+                    Err("enter the earnings script's path".into())
+                } else if args.len() > 16 || args.iter().any(|a| a.len() > 300 || a.chars().any(char::is_control)) {
+                    Err("too many or too long earnings script arguments".into())
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 
@@ -68,6 +87,7 @@ impl Revenue {
             Revenue::NiceHash { .. } => "nicehash",
             Revenue::Zpool { .. } => "zpool",
             Revenue::Fixed { .. } => "fixed",
+            Revenue::Script { .. } => "script",
         }
     }
 }
@@ -196,6 +216,8 @@ pub fn estimate(
             e.revenue_day = Some(*per_day);
             e.revenue_btc_day = quotes.btc_price.map(|p| per_day / p);
         }
+        // The workload turns the script's answer into `Fixed` first.
+        Revenue::Script { .. } => e.note = Some("waiting for the earnings script".into()),
         r => {
             let (pool, algo) = r.pool().expect("pool revenue");
             match (quotes.rate(pool, algo), hashrate_hs) {
@@ -490,9 +512,168 @@ pub fn https_get_json(url: &str) -> Result<Value, String> {
     serde_json::from_str(&body).map_err(|e| format!("not JSON: {e}"))
 }
 
+/// How long an earnings script may run.
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The latest answer of one earnings script.
+#[derive(Debug, Clone, Default)]
+struct ScriptAnswer {
+    per_day: Option<f64>,
+    error: Option<String>,
+    at: Option<Instant>,
+    running: bool,
+}
+
+/// Runs earnings scripts on their own threads and caches what they print.
+#[derive(Default)]
+pub struct ScriptFeed {
+    answers: Arc<Mutex<Vec<(String, ScriptAnswer)>>>,
+}
+
+/// What the script gets to compute with.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptInput {
+    pub hashrate_hs: Option<f64>,
+    pub power_w: Option<f64>,
+    pub currency: String,
+    pub algorithm: String,
+}
+
+/// First number in a script's output (`31.8`, `31,8 CZK`, `{"per_day": 31.8}`).
+pub fn parse_script_output(out: &str) -> Option<f64> {
+    let mut cur = String::new();
+    let mut chars = out.chars().peekable();
+    while let Some(c) = chars.next() {
+        let digit = c.is_ascii_digit();
+        let sep = (c == '.' || c == ',') && !cur.is_empty() && chars.peek().is_some_and(char::is_ascii_digit);
+        if digit || sep || (c == '-' && cur.is_empty() && chars.peek().is_some_and(char::is_ascii_digit)) {
+            cur.push(if c == ',' { '.' } else { c });
+        } else if !cur.is_empty() {
+            break;
+        }
+    }
+    cur.parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=1e7).contains(v))
+}
+
+impl ScriptFeed {
+    /// The latest answer for this script; starts a run when it's older than
+    /// `refresh`. Returns (per day, error).
+    pub fn get(
+        &self,
+        command: &std::path::Path,
+        args: &[String],
+        input: ScriptInput,
+        refresh: Duration,
+    ) -> (Option<f64>, Option<String>) {
+        let key = format!("{}\u{0}{}", command.display(), args.join("\u{0}"));
+        let mut answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        let i = match answers.iter().position(|(k, _)| *k == key) {
+            Some(i) => i,
+            None => {
+                answers.push((key.clone(), ScriptAnswer::default()));
+                answers.len() - 1
+            }
+        };
+        let a = &mut answers[i].1;
+        let stale = a.at.is_none_or(|t| t.elapsed() >= refresh);
+        if stale && !a.running {
+            a.running = true;
+            let store = Arc::clone(&self.answers);
+            let (command, args) = (command.to_path_buf(), args.to_vec());
+            let _ = std::thread::Builder::new().name("earnings-script".into()).spawn(move || {
+                let r = run_script(&command, &args, &input);
+                let mut answers = store.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((_, a)) = answers.iter_mut().find(|(k, _)| *k == key) {
+                    a.running = false;
+                    a.at = Some(Instant::now());
+                    match r {
+                        Ok(v) => (a.per_day, a.error) = (Some(v), None),
+                        Err(e) => a.error = Some(e),
+                    }
+                }
+            });
+        }
+        (a.per_day, a.error.clone())
+    }
+}
+
+fn run_script(command: &std::path::Path, args: &[String], input: &ScriptInput) -> Result<f64, String> {
+    use std::io::Read;
+    let mut cmd = std::process::Command::new(command);
+    cmd.args(args)
+        .env("HASHHEATER_HASHRATE_HS", input.hashrate_hs.map(|v| v.to_string()).unwrap_or_default())
+        .env("HASHHEATER_POWER_W", input.power_w.map(|v| v.to_string()).unwrap_or_default())
+        .env("HASHHEATER_CURRENCY", &input.currency)
+        .env("HASHHEATER_ALGORITHM", &input.algorithm)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    if let Some(dir) = command.parent().filter(|d| !d.as_os_str().is_empty()) {
+        cmd.current_dir(dir);
+    }
+    let mut child = super::supervise::SupervisedChild::spawn(&mut cmd).map_err(|e| format!("earnings script: {e}"))?;
+    let (out, _) = child.take_output();
+    // Read on a thread so a chatty script can't block on a full pipe.
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut o) = out {
+            let _ = o.by_ref().take(64 * 1024).read_to_string(&mut s);
+        }
+        s
+    });
+    let deadline = Instant::now() + SCRIPT_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                child.kill();
+                return Err("earnings script took longer than 20 s".into());
+            }
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!("earnings script failed ({status})"));
+    }
+    parse_script_output(&text).ok_or_else(|| "earnings script printed no number".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_first_number_a_script_prints() {
+        assert_eq!(parse_script_output("31.8\n"), Some(31.8));
+        assert_eq!(parse_script_output("Earns 31,8 CZK a day"), Some(31.8));
+        assert_eq!(parse_script_output("{\"per_day\": 12}"), Some(12.0));
+        assert_eq!(parse_script_output("v1.2: 4.5"), Some(1.2), "first number, as documented");
+        assert_eq!(parse_script_output("nothing"), None);
+        assert_eq!(parse_script_output("-3"), None, "no negative earnings");
+    }
+
+    #[test]
+    fn runs_an_earnings_script() {
+        let (cmd, args): (&str, Vec<String>) = if cfg!(windows) {
+            ("cmd", vec!["/c".into(), "echo %HASHHEATER_POWER_W%".into()])
+        } else {
+            ("sh", vec!["-c".into(), "echo $HASHHEATER_POWER_W".into()])
+        };
+        let feed = ScriptFeed::default();
+        let input = ScriptInput { power_w: Some(129.0), ..Default::default() };
+        let path = std::path::Path::new(cmd);
+        assert_eq!(feed.get(path, &args, input.clone(), Duration::from_secs(600)), (None, None));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let got = loop {
+            let r = feed.get(path, &args, input.clone(), Duration::from_secs(600));
+            if r != (None, None) || Instant::now() > deadline {
+                break r;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(got, (Some(129.0), None));
+    }
 
     fn fixture(name: &str) -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prices").join(name);
