@@ -49,7 +49,20 @@
       device: 'CPU',
       note: 'Open source (GPL); 1 % donation by default.',
     },
+    {
+      kind: 'custom',
+      name: 'Custom',
+      releases: '',
+      device: 'any',
+      note: 'Any miner: you give the executable and its whole command line.',
+    },
   ]
+  const PLACEHOLDERS = '{pool} {wallet} {worker} {password} {algorithm} {api_port}'
+  const API_LIKE = MINERS.filter((m) => m.kind !== 'custom')
+  const argsText = (p: MinerProfile) => p.extra_args.join('\n')
+  function setArgs(p: MinerProfile, v: string) {
+    p.extra_args = v.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)
+  }
 
   /** hashrate.no's figure in CZK (2026-12-29, 22.98 CZK/USD); other currencies start at 0. */
   const czk = (v: number) => ((cfgCurrency() ?? 'CZK') === 'CZK' ? v : 0)
@@ -191,6 +204,8 @@
       password: '',
       api_port: null,
       extra_args: [],
+      custom_heats: 'gpu',
+      api_like: 'none',
       revenue: { source: 'none' },
       hashrate_hs: null,
       power_w: null,
@@ -387,11 +402,33 @@
             {/each}
           </div>
           {#if presetOf(p.miner)}
-            <p class="muted small">{presetOf(p.miner)?.note} <a href={presetOf(p.miner)?.releases} target="_blank" rel="noreferrer">Official release page</a>.</p>
+            <p class="muted small">{presetOf(p.miner)?.note} {#if presetOf(p.miner)?.releases}<a href={presetOf(p.miner)?.releases} target="_blank" rel="noreferrer">Official release page</a>.{/if}</p>
           {/if}
           <div class="form">
             <label><span>Name</span><input bind:value={p.name} placeholder="e.g. NiceHash (BTC)" /></label>
             <label><span>Miner executable</span><input bind:value={p.binary} placeholder="full path to the .exe" spellcheck="false" /></label>
+            {#if p.miner === 'custom'}
+              <label class="tall">
+                <span>Command line<br /><small class="muted">one argument per line; {PLACEHOLDERS} are filled in from the fields below</small></span>
+                <textarea rows="6" value={argsText(p)} onchange={(e) => setArgs(p, e.currentTarget.value)} spellcheck="false" placeholder={'-o\n{pool}\n-u\n{wallet}.{worker}'}></textarea>
+              </label>
+              <label>
+                <span>It heats</span>
+                <select bind:value={p.custom_heats}>
+                  <option value="gpu">the graphics card</option>
+                  <option value="cpu">the processor</option>
+                  <option value="both">both</option>
+                </select>
+              </label>
+              <label>
+                <span>Its API works like</span>
+                <select bind:value={p.api_like}>
+                  <option value="none">none (stats from the sensors only)</option>
+                  {#each API_LIKE as m (m.kind)}<option value={m.kind}>{m.name}</option>{/each}
+                </select>
+              </label>
+              <label><span>API port</span><input type="number" min="1" max="65535" bind:value={p.api_port} placeholder="the preset's" /></label>
+            {/if}
             <label><span>Algorithm (miner's name)</span><input bind:value={p.algorithm} spellcheck="false" /></label>
             <label><span>Pool</span><input bind:value={p.pool} placeholder="stratum+tcp://host:port" spellcheck="false" /></label>
             <label><span>Wallet / BTC address</span><input type="password" bind:value={p.wallet} autocomplete="off" spellcheck="false" /></label>
@@ -473,6 +510,8 @@
   .form { display: grid; gap: 8px; margin: 10px 0; max-width: 680px; }
   .form label { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: center; font-size: 0.9rem; }
   .form label > span:first-child { color: var(--muted); }
+  .form label.tall { align-items: start; }
+  textarea { width: 100%; font-family: var(--mono, monospace); font-size: 0.85rem; background: var(--panel-2); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .small-form label { grid-template-columns: 190px 90px auto; }
   .small-form label.row { display: flex; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

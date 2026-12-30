@@ -86,7 +86,8 @@ export interface FoldingSettings {
 }
 /** Mirrors crates/core/src/workload/miner.rs. Wallet, password and binary
  *  read "(hidden)" when this dashboard runs on another machine. */
-export type MinerKind = 'none' | 'srb_miner' | 'one_zero_miner' | 'lol_miner' | 'xmrig'
+export type MinerKind = 'none' | 'srb_miner' | 'one_zero_miner' | 'lol_miner' | 'xmrig' | 'custom'
+export type CustomHeats = 'gpu' | 'cpu' | 'both'
 /** Mirrors Revenue in crates/core/src/workload/profit.rs. */
 export type Revenue =
   | { source: 'none' }
@@ -105,6 +106,10 @@ export interface MinerProfile {
   password: string
   api_port: number | null
   extra_args: string[]
+  /** Custom miner only. */
+  custom_heats?: CustomHeats
+  /** Custom miner only: whose API it speaks ('none' = none). */
+  api_like?: MinerKind
   revenue: Revenue
   /** Expected hashrate, H/s. */
   hashrate_hs: number | null

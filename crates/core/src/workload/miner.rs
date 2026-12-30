@@ -40,7 +40,32 @@ pub enum MinerKind {
     OneZeroMiner,
     LolMiner,
     Xmrig,
+    /// Any miner: the user gives the executable and the whole command line.
+    Custom,
 }
+
+/// What a custom miner heats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomHeats {
+    #[default]
+    Gpu,
+    Cpu,
+    Both,
+}
+
+impl CustomHeats {
+    fn devices(self) -> &'static [DeviceKind] {
+        match self {
+            CustomHeats::Gpu => &[DeviceKind::Gpu],
+            CustomHeats::Cpu => &[DeviceKind::Cpu],
+            CustomHeats::Both => &[DeviceKind::Gpu, DeviceKind::Cpu],
+        }
+    }
+}
+
+/// Placeholders a custom miner's arguments may use.
+pub const PLACEHOLDERS: [&str; 6] = ["{pool}", "{wallet}", "{worker}", "{password}", "{algorithm}", "{api_port}"];
 
 /// What HashHeater knows about a supported miner.
 #[derive(Debug, Clone, Copy)]
@@ -127,8 +152,14 @@ pub struct MinerProfile {
     pub password: String,
     /// Local API port; `None` = the preset's.
     pub api_port: Option<u16>,
-    /// Extra arguments passed to the miner as they are.
+    /// Extra arguments passed to the miner as they are. For a custom
+    /// miner, its whole command line, with [`PLACEHOLDERS`] filled in.
     pub extra_args: Vec<String>,
+    /// Custom miner: what it heats.
+    pub custom_heats: CustomHeats,
+    /// Custom miner: read its API as this supported miner's (`None` = no
+    /// API; HashHeater then shows power and heat from the sensors only).
+    pub api_like: MinerKind,
     /// Where its earnings estimate comes from (for automatic switching).
     pub revenue: Revenue,
     /// Expected hashrate, H/s (until HashHeater has measured it).
@@ -171,7 +202,23 @@ impl MinerProfile {
     }
 
     pub fn api_port(&self) -> u16 {
-        self.api_port.or_else(|| preset(self.miner).map(|p| p.api_port)).unwrap_or(0)
+        self.api_port.or_else(|| preset(self.api_kind()).map(|p| p.api_port)).unwrap_or(0)
+    }
+
+    /// Whose API the miner speaks (`None` = none HashHeater can read).
+    pub fn api_kind(&self) -> MinerKind {
+        match self.miner {
+            MinerKind::Custom if self.api_like == MinerKind::Custom => MinerKind::None,
+            MinerKind::Custom => self.api_like,
+            k => k,
+        }
+    }
+
+    pub fn heats(&self) -> &'static [DeviceKind] {
+        match self.miner {
+            MinerKind::Custom => self.custom_heats.devices(),
+            k => preset(k).map_or(&[DeviceKind::Gpu], |p| p.heats),
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -225,6 +272,13 @@ impl MinerProfile {
         if !self.configured() {
             return Some(("no miner set up", "Choose a miner and its binary in Mining setup"));
         }
+        if self.miner == MinerKind::Custom {
+            // The command line is the user's: it may carry pool and wallet itself.
+            return self
+                .extra_args
+                .is_empty()
+                .then_some(("no command line set", "Enter the miner's arguments in Mining setup"));
+        }
         if self.pool.is_empty() {
             return Some(("no pool set", "Enter the pool URL in Mining setup"));
         }
@@ -263,6 +317,17 @@ impl MinerProfile {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let mut a = match self.miner {
             MinerKind::None => Vec::new(),
+            MinerKind::Custom => {
+                let fill = |t: &str| {
+                    t.replace("{pool}", &pool)
+                        .replace("{wallet}", &wallet)
+                        .replace("{worker}", &worker)
+                        .replace("{password}", &pass)
+                        .replace("{algorithm}", &algo)
+                        .replace("{api_port}", &port)
+                };
+                return self.extra_args.iter().map(|t| fill(t)).collect();
+            }
             MinerKind::LolMiner => {
                 let mut a = s(&["--algo", &algo, "--pool", &pool, "--user", &format!("{wallet}.{worker}")]);
                 if !self.password.is_empty() {
@@ -556,7 +621,7 @@ fn sum<I: IntoIterator<Item = Option<f64>>>(it: I) -> Option<f64> {
 /// Parse a miner's API answer.
 pub fn parse_stats(kind: MinerKind, v: &Value) -> MinerStats {
     match kind {
-        MinerKind::None => MinerStats::default(),
+        MinerKind::None | MinerKind::Custom => MinerStats::default(),
         MinerKind::LolMiner => {
             // GET / → {"Session":{"Uptime"},"Workers":[{"Power"}],"Algorithms":[{"Total_Performance",
             // "Performance_Unit","Performance_Factor","Total_Accepted","Total_Rejected"}]}
@@ -944,7 +1009,10 @@ impl MinerWorkload {
     }
 
     fn name(&self) -> &'static str {
-        preset(self.cfg.miner).map_or("Miner", |p| p.name)
+        match self.cfg.miner {
+            MinerKind::Custom => "custom miner",
+            k => preset(k).map_or("Miner", |p| p.name),
+        }
     }
 
     /// The last lines the miner printed, secrets masked (for diagnosis).
@@ -1046,7 +1114,7 @@ impl MinerWorkload {
                         });
                         return;
                     }
-                    if now < next_api {
+                    if now < next_api || path.is_empty() || port == 0 {
                         continue;
                     }
                 }
@@ -1109,7 +1177,7 @@ impl Workload for MinerWorkload {
     }
 
     fn heats(&self) -> &'static [DeviceKind] {
-        preset(self.cfg.miner).map_or(&[DeviceKind::Gpu], |p| p.heats)
+        self.cfg.heats()
     }
 
     fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
@@ -1123,7 +1191,9 @@ impl Workload for MinerWorkload {
         if let Some((reason, _)) = self.cfg.missing() {
             anyhow::bail!("{reason}");
         }
-        let preset = preset(self.cfg.miner).ok_or_else(|| anyhow::anyhow!("unknown miner"))?;
+        if self.cfg.miner == MinerKind::None {
+            anyhow::bail!("unknown miner");
+        }
         let binary = self.cfg.binary.clone().unwrap_or_default();
         if !binary.is_file() {
             anyhow::bail!("miner binary not found");
@@ -1133,7 +1203,8 @@ impl Workload for MinerWorkload {
         if let Some(dir) = binary.parent() {
             cmd.current_dir(dir);
         }
-        let (port, path, kind) = (self.cfg.api_port(), preset.api_path, self.cfg.miner);
+        let kind = self.cfg.api_kind();
+        let (port, path) = (self.cfg.api_port(), preset(kind).map_or("", |p| p.api_path));
         self.launch(cmd, lease, port, path, kind)
     }
 
@@ -1310,6 +1381,23 @@ mod tests {
         assert!(matches!(w.availability(), Availability::Unavailable { reason, .. } if reason.contains("not found")));
         assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
         assert!(!w.started());
+    }
+
+    #[test]
+    fn custom_miner_fills_its_command_line() {
+        let p = MinerProfile {
+            extra_args: vec!["-o".into(), "{pool}".into(), "-u".into(), "{wallet}.{worker}".into(), "--fixed".into()],
+            custom_heats: CustomHeats::Both,
+            ..cfg(MinerKind::Custom)
+        };
+        assert_eq!(p.args(), ["-o", "stratum+tcp://pool.example:1234", "-u", "WALLETADDR123.rig1", "--fixed"]);
+        assert_eq!(p.missing(), None, "pool and wallet may live in the command line");
+        assert_eq!(p.heats(), &[DeviceKind::Gpu, DeviceKind::Cpu]);
+        assert_eq!(p.api_kind(), MinerKind::None, "no API unless the user names one");
+        let like = MinerProfile { api_like: MinerKind::Xmrig, api_port: None, ..p.clone() };
+        assert_eq!((like.api_kind(), like.api_port()), (MinerKind::Xmrig, 44_104));
+        let empty = MinerProfile { extra_args: vec![], ..p };
+        assert_eq!(empty.missing().map(|m| m.0), Some("no command line set"));
     }
 
     #[test]
