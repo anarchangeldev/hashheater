@@ -31,7 +31,8 @@
     settings.room = { ...scan.geometry }
     // The scan's windows replace the old windows only if it found any (scans
     // miss windows), likewise doors; what's behind each wall stays.
-    const isWindow = (b: Boundary) => /window|okno/i.test(b.name)
+    // A door says so in its name; any other opening counts as a window.
+    const isWindow = (b: Boundary) => !/door|dveř|dvere|opening|průchod/i.test(b.name)
     const hasWindows = scan.counts.windows > 0
     const hasDoors = scan.counts.doors + scan.counts.openings > 0
     const keep = settings.boundaries.filter((b: Boundary) => {
