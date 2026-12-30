@@ -55,11 +55,42 @@ pub fn find_installed() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
+/// The client keeps its settings and work units in the folder it runs in.
+/// The installer may record one (`DataDirectory`); otherwise this fixed
+/// per-user folder, so every start uses the same data.
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(d) = installer_data_dir() {
+        return Some(d);
+    }
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("FAHClient"))
+}
+
+#[cfg(windows)]
+fn installer_data_dir() -> Option<PathBuf> {
+    let out = std::process::Command::new("reg")
+        .args(["query", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\FAHClient", "/v", "DataDirectory"])
+        .output()
+        .ok()?;
+    parse_reg_value(&String::from_utf8_lossy(&out.stdout)).map(PathBuf::from)
+}
+
+/// The value of a `reg query … /v Name` answer, if it is not empty.
+fn parse_reg_value(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (_, v) = l.split_once("REG_SZ")?;
+        let v = v.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    })
+}
+
 /// Start the client in the background like its Start-menu shortcut does,
-/// without opening the web page. It is not a child of HashHeater: it keeps
-/// running (paused) when HashHeater closes.
+/// without opening the web page, in its fixed data folder. It is not a child
+/// of HashHeater: it keeps running (paused) when HashHeater closes.
 pub fn launch(exe: &std::path::Path) -> anyhow::Result<()> {
     let dir = exe.parent().ok_or_else(|| anyhow::anyhow!("bad client path"))?;
+    let data = data_dir().ok_or_else(|| anyhow::anyhow!("no folder for the client's data"))?;
+    std::fs::create_dir_all(&data)?;
     let hide = dir.join("HideConsole.exe");
     let mut cmd = if hide.is_file() {
         let mut c = std::process::Command::new(hide);
@@ -68,7 +99,7 @@ pub fn launch(exe: &std::path::Path) -> anyhow::Result<()> {
     } else {
         std::process::Command::new(exe)
     };
-    cmd.current_dir(dir)
+    cmd.current_dir(&data)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -793,6 +824,14 @@ impl Drop for FoldingAtHome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_installer_data_folder() {
+        let set = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\FAHClient\r\n    DataDirectory    REG_SZ    C:\\ProgramData\\FAHClient\r\n";
+        assert_eq!(parse_reg_value(set).as_deref(), Some("C:\\ProgramData\\FAHClient"));
+        let empty = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\FAHClient\r\n    DataDirectory    REG_SZ    \r\n";
+        assert_eq!(parse_reg_value(empty), None);
+    }
     use std::net::TcpListener;
     use std::sync::mpsc;
 
