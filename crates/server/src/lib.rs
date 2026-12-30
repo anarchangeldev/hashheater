@@ -13,6 +13,7 @@
 //! | `POST /api/workload` | token | `{mode?, intensity_pct?}` (remembered in config) |
 //! | `GET /api/workload/mining` | – | miner setup (wallet hidden from other machines) |
 //! | `PUT /api/workload/mining` | local + token | replace the miner setup |
+//! | `GET /api/workload/mining/status` | – | profitability per profile, active profile, last switch |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
@@ -94,6 +95,8 @@ pub struct AppState {
     pub fleet: Arc<lan::FleetControl>,
     /// Heat load and component guard (owned by the engine).
     pub workload: hashheater_core::workload::SharedWorkload,
+    /// Mining profiles' profitability and the switcher (wallets not included).
+    pub mining: hashheater_core::workload::miner::MiningHandle,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -108,6 +111,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/workload/mining", get(get_mining).put(put_mining))
         .route("/api/providers/{id}/start", post(start_provider))
+        .route("/api/workload/mining/status", get(mining_status))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -427,6 +431,13 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
     Json(now).into_response()
 }
 
+async fn mining_status(State(st): State<AppState>) -> Response {
+    match st.mining.lock() {
+        Ok(m) => Json(m.clone()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 async fn get_mining(State(st): State<AppState>, peer: Peer) -> Response {
     let Ok(m) = st.config.read().map(|c| c.workload.mining.clone()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -670,6 +681,7 @@ mod tests {
                 &Default::default(),
             )
             .shared(),
+            mining: Default::default(),
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),
@@ -793,14 +805,15 @@ mod tests {
     #[tokio::test]
     async fn mining_wallet_stays_on_this_machine() {
         use axum::extract::ConnectInfo;
-        use hashheater_core::workload::miner::{MinerKind, REDACTED};
+        use hashheater_core::workload::miner::{MinerKind, MinerProfile, REDACTED};
         let state = state_with_snapshot();
-        {
-            let mut c = state.config.write().unwrap();
-            c.workload.mining.miner = MinerKind::SrbMiner;
-            c.workload.mining.wallet = "WALLETADDR123".into();
-            c.workload.mining.binary = Some("miner-binary".into());
-        }
+        state.config.write().unwrap().workload.mining.profiles = vec![MinerProfile {
+            id: "p1".into(),
+            miner: MinerKind::SrbMiner,
+            wallet: "WALLETADDR123".into(),
+            binary: Some("miner-binary".into()),
+            ..Default::default()
+        }];
         let app = router(state.clone(), UiSource::None);
         let from = |mut r: HttpRequest<Body>, peer: &str| {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(peer.parse().unwrap()));
@@ -830,21 +843,21 @@ mod tests {
         };
         // Saving other settings never changes mining, not even locally.
         let mut cfg = state.config.read().unwrap().clone();
-        cfg.workload.mining.wallet = "ATTACKER".into();
+        cfg.workload.mining.profiles[0].wallet = "ATTACKER".into();
         let (st, _) = call(app.clone(), put("/api/config", serde_json::to_string(&cfg).unwrap(), HERE)).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(state.config.read().unwrap().workload.mining.wallet, "WALLETADDR123");
+        assert_eq!(state.config.read().unwrap().workload.mining.profiles[0].wallet, "WALLETADDR123");
         // The mining endpoint: refused from the LAN; locally a redacted copy
         // sent back keeps the real wallet.
         let mut m = cfg.workload.mining.redacted();
-        m.worker = "rig2".into();
+        m.profiles[0].worker = "rig2".into();
         let body = serde_json::to_string(&m).unwrap();
         assert_eq!(call(app.clone(), put("/api/workload/mining", body.clone(), LAN)).await.0, StatusCode::FORBIDDEN);
         assert_eq!(call(app.clone(), put("/api/workload/mining", body, HERE)).await.0, StatusCode::OK);
-        let saved = state.config.read().unwrap().workload.mining.clone();
+        let saved = state.config.read().unwrap().workload.mining.profiles[0].clone();
         assert_eq!((saved.wallet.as_str(), saved.worker.as_str()), ("WALLETADDR123", "rig2"));
         assert_eq!(saved.binary.as_deref(), Some(std::path::Path::new("miner-binary")));
-        m.worker = "bad name".into();
+        m.profiles[0].worker = "bad name".into();
         let body = serde_json::to_string(&m).unwrap();
         assert_eq!(call(app, put("/api/workload/mining", body, HERE)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     }

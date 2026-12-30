@@ -8,7 +8,7 @@ use hashheater_core::sensors::SensorHub;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::{Level, Store};
 use hashheater_core::workload::folding::FoldingAtHome;
-use hashheater_core::workload::miner::{MinerWorkload, MiningConfig};
+use hashheater_core::workload::miner::{MinerWorkload, MiningContext, MiningHandle};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -56,9 +56,16 @@ const TICK: Duration = Duration::from_secs(1);
 const RECORD_EVERY: Duration = Duration::from_secs(5);
 const DOWNSAMPLE_EVERY: Duration = Duration::from_secs(3600);
 
-/// Mining settings as they are now (changes apply without a restart).
-fn mining_config(c: &SharedConfig) -> MiningConfig {
-    c.read().map(|c| c.workload.mining.clone()).unwrap_or_default()
+/// Mining settings and electricity price as they are now (changes apply
+/// without a restart).
+fn mining_context(c: &SharedConfig) -> MiningContext {
+    c.read()
+        .map(|c| MiningContext {
+            mining: c.workload.mining.clone(),
+            price_per_kwh: c.electricity.price_per_kwh,
+            currency: c.electricity.currency.clone(),
+        })
+        .unwrap_or_default()
 }
 
 fn unix_now() -> f64 {
@@ -75,6 +82,7 @@ pub struct Engine {
     activity: ActivityHandle,
     config_path: Option<std::path::PathBuf>,
     workload: SharedWorkload,
+    mining: MiningHandle,
 }
 
 impl Engine {
@@ -82,8 +90,9 @@ impl Engine {
         let (tx, rx) = watch::channel(None);
         let workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
         let mining_cfg = config.clone();
-        let mut manager = WorkloadManager::for_hub(&hub, &workload_cfg)
-            .with_workload(Mode::Mining, Box::new(MinerWorkload::new(Box::new(move || mining_config(&mining_cfg)))));
+        let miner = MinerWorkload::new(Box::new(move || mining_context(&mining_cfg)));
+        let mining = miner.handle();
+        let mut manager = WorkloadManager::for_hub(&hub, &workload_cfg).with_workload(Mode::Mining, Box::new(miner));
         if hub.sim_load().is_none() {
             manager = manager.with_workload(Mode::Science, Box::new(FoldingAtHome::new()));
         }
@@ -99,6 +108,7 @@ impl Engine {
                 activity: ActivityHandle::default(),
                 config_path: None,
                 workload,
+                mining,
             },
             rx,
         )
@@ -119,6 +129,11 @@ impl Engine {
     /// API changes its mode.
     pub fn workload(&self) -> SharedWorkload {
         self.workload.clone()
+    }
+
+    /// Mining profitability and switching state, for the API.
+    pub fn mining(&self) -> MiningHandle {
+        self.mining.clone()
     }
 
     /// Handle for sending room temperature corrections to this engine.

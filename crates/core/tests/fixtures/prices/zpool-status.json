@@ -1,0 +1,62 @@
+{
+ "allium": {
+  "name": "allium",
+  "port": 6433,
+  "ssl_port": 56433,
+  "coins": 1,
+  "fees": 1,
+  "hashrate": 32863486,
+  "workers": 146,
+  "estimate_current": "0.00000020",
+  "estimate_last24h": "0.00000019",
+  "actual_last24h": "0.00013",
+  "mbtc_mh_factor": 1,
+  "hashrate_last24h": 40485171.8438,
+  "hashtap_enabled": "0"
+ },
+ "kawpow": {
+  "name": "kawpow",
+  "port": 1325,
+  "ssl_port": 51325,
+  "coins": 7,
+  "fees": 1,
+  "hashrate": 1770819597,
+  "workers": 115,
+  "estimate_current": "0.00008133",
+  "estimate_last24h": "0.00008913",
+  "actual_last24h": "0.07089",
+  "mbtc_mh_factor": 1000,
+  "hashrate_last24h": 1883247226.4479,
+  "hashtap_enabled": "0"
+ },
+ "sha256": {
+  "name": "sha256",
+  "port": 3333,
+  "ssl_port": 53333,
+  "coins": 37,
+  "fees": 1,
+  "hashrate": 5586825746345000,
+  "workers": 754,
+  "estimate_current": "0.00051955",
+  "estimate_last24h": "0.00054303",
+  "actual_last24h": "0.45161",
+  "mbtc_mh_factor": 1000000000,
+  "hashrate_last24h": 5609755424299791,
+  "hashtap_enabled": "0"
+ },
+ "scrypt": {
+  "name": "scrypt",
+  "port": 3433,
+  "ssl_port": 53433,
+  "coins": 39,
+  "fees": 1,
+  "hashrate": 64378292460,
+  "workers": 230,
+  "estimate_current": "0.00001013",
+  "estimate_last24h": "0.00001512",
+  "actual_last24h": "0.00419",
+  "mbtc_mh_factor": 1000,
+  "hashrate_last24h": 45200307850.9167,
+  "hashtap_enabled": "0"
+ }
+}
