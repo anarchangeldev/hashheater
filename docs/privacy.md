@@ -26,6 +26,12 @@ machine on the LAN could claim the room name, so heat it reports is capped
 and corrections are range-checked and rate-limited (pairing will tighten
 this).
 
+The forecast other machines and /metrics get is computed without people
+and the cat, so their heat can't be worked out from it. The room
+temperature itself (and its history) still rises a little faster with
+people in the room; that is the temperature, not presence, and stays
+visible.
+
 Other machines can never change mining, presence or Folding@home settings.
 
 Open: room geometry. Shared named rooms need machines to exchange it;

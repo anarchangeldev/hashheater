@@ -102,6 +102,10 @@ pub struct Snapshot {
     pub forecast: RoomForecast,
     /// Heat load / miners and the component guard (set by the engine).
     pub workload: crate::workload::WorkloadStatus,
+    /// The forecast without people and the cat, for the network: the real
+    /// one would let anyone work out their heat, i.e. who is home.
+    #[serde(skip)]
+    pub network_forecast: Option<RoomForecast>,
 }
 
 impl Snapshot {
@@ -116,6 +120,9 @@ impl Snapshot {
         s.room.activity.cat = false;
         s.room.heat_sources.retain(|h| h.source != "people" && h.source != "cat");
         s.room.other_heat_w = s.room.heat_sources.iter().map(|h| h.watts).sum();
+        if let Some(f) = s.network_forecast.take() {
+            s.forecast = f;
+        }
         s
     }
 
@@ -147,6 +154,12 @@ impl Snapshot {
             })
         });
         let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
+        // The same without people and the cat, for other machines.
+        let network_forecast = (activity.people > 0 || activity.cat).then(|| {
+            let mut th = r.thermal(RoomActivity { people: 0, cat: false, ..activity });
+            th.add("fleet", peers.iter().map(|p| p.heat_w).sum());
+            heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c)
+        });
         Self {
             ts,
             demo,
@@ -172,6 +185,7 @@ impl Snapshot {
                 sensor_estimate,
             },
             forecast,
+            network_forecast,
             workload: Default::default(),
         }
     }
@@ -193,6 +207,26 @@ mod tests {
         assert!(!r.room.activity.cat);
         assert_eq!(r.room.heat_sources.len(), 1, "only the space heater stays");
         assert!((r.room.other_heat_w - 2000.0).abs() < 1e-9, "no people or cat in the sum");
+    }
+
+    #[test]
+    fn the_network_forecast_does_not_reveal_who_is_home() {
+        use crate::config::{Config, RoomActivity};
+        let cfg = Config::default();
+        let lan = |people: u8, cat: bool| {
+            let act = RoomActivity { people, cat, space_heater: true, ..Default::default() };
+            let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[]);
+            serde_json::to_value(s.redacted_for_network().forecast).unwrap()
+        };
+        let empty = lan(0, false);
+        for (p, c) in [(1, false), (3, false), (0, true), (2, true)] {
+            assert_eq!(lan(p, c), empty, "{p} people, cat {c}");
+        }
+        // Here, the real forecast still counts them.
+        let act = RoomActivity { people: 3, ..Default::default() };
+        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[]);
+        let none = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, RoomActivity::default(), &[]);
+        assert!(s.forecast.equilibrium_c > none.forecast.equilibrium_c);
     }
 
     #[test]

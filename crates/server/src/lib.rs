@@ -697,6 +697,8 @@ fn prom_label(s: &str) -> String {
 
 async fn metrics(State(st): State<AppState>) -> Response {
     let Some(s) = st.latest.borrow().clone() else { return no_data() };
+    // Never who is home, for anyone: the forecast without people and the cat.
+    let s = s.redacted_for_network();
     let mut out = String::new();
     let mut gauge = |name: &str, help: &str, rows: Vec<(String, f64)>| {
         let _ = writeln!(out, "# HELP hashheater_{name} {help}\n# TYPE hashheater_{name} gauge");
