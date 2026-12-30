@@ -49,6 +49,13 @@
   const headline = $derived(e ? (countPower ? e.profit_day : e.revenue_day) : null)
   /** Earned since mining started this time (estimate × time). */
   const session = $derived(on && w?.since && e?.revenue_day != null ? (e.revenue_day * (now - w.since)) / 86400 : null)
+  const fmtDur = (s: number) => {
+    const m = Math.floor(s / 60)
+    if (m < 60) return `${m} min`
+    const h = Math.floor(m / 60)
+    return h < 48 ? `${h} h ${m % 60} min` : `${Math.floor(h / 24)} d ${h % 24} h`
+  }
+  const runFor = $derived(on && w?.since ? fmtDur(Math.max(0, now - w.since)) : null)
   const sessionBtc = $derived(on && w?.since && e?.revenue_btc_day != null ? (e.revenue_btc_day * (now - w.since)) / 86400 : null)
   /** Kryptex's Lightning withdrawal minimum. */
   const LIGHTNING_MIN_BTC = 0.00001
@@ -96,6 +103,7 @@
       <div class="side">
         <div><span class="label">in BTC</span><b>{sats(e.revenue_btc_day)}</b><small>/ day</small></div>
         {#if e.coins_day != null}<div><span class="label">mined</span><b>{e.coins_day.toFixed(3)} {coin}</b><small>/ day</small></div>{/if}
+        {#if runFor}<div><span class="label">mining for</span><b>{runFor}</b></div>{/if}
         {#if session != null}<div><span class="label">this session</span><b>{money(session, 2)}</b><small>{sats(sessionBtc)}</small></div>{/if}
       </div>
     </div>

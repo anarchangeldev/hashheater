@@ -508,8 +508,8 @@
         {#each TEMPLATES as t (t.label)}<button class="ghost small" title={t.hint} onclick={() => add(t)} disabled={busy || cfg.profiles.length >= 16}>{t.label}</button>{/each}
       </div>
       {#if lastHint}<p class="muted small">{lastHint}</p>{/if}
-      <h4>How it runs</h4>
-      <div class="grid">
+      <h4>How it runs <span class="muted small">· saved as you change it</span></h4>
+      <div class="grid" onchange={() => save()}>
         <fieldset>
           <legend>Choosing the profile</legend>
           <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({nameOf(cfg.selected) || 'first ready'})</label>
@@ -615,7 +615,8 @@
   .form label > span:first-child { color: var(--muted); }
   .form label.tall { align-items: start; }
   textarea { width: 100%; font-family: var(--mono, monospace); font-size: 0.85rem; background: var(--panel-2); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
-  .small-form label { grid-template-columns: 190px 90px auto; }
+  .small-form label { grid-template-columns: minmax(0, 1fr) 80px auto; }
+  .small-form input { min-width: 0; width: 100%; box-sizing: border-box; }
   .small-form label.row { display: flex; }
   .tall-label { display: grid; gap: 4px; font-size: 0.9rem; }
   .tall-label > span { color: var(--muted); }
