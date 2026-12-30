@@ -521,6 +521,8 @@ struct ScriptAnswer {
     per_day: Option<f64>,
     error: Option<String>,
     at: Option<Instant>,
+    /// Last run that printed a number.
+    ok_at: Option<Instant>,
     running: bool,
 }
 
@@ -587,13 +589,16 @@ impl ScriptFeed {
                     a.running = false;
                     a.at = Some(Instant::now());
                     match r {
-                        Ok(v) => (a.per_day, a.error) = (Some(v), None),
+                        Ok(v) => (a.per_day, a.error, a.ok_at) = (Some(v), None, Some(Instant::now())),
                         Err(e) => a.error = Some(e),
                     }
                 }
             });
         }
-        (a.per_day, a.error.clone())
+        // A script that keeps failing must not leave an old figure in
+        // charge of switching forever: three missed refreshes and it's gone.
+        let expired = a.error.is_some() && a.ok_at.is_none_or(|t| t.elapsed() > refresh * 3);
+        (if expired { None } else { a.per_day }, a.error.clone())
     }
 }
 
@@ -614,12 +619,13 @@ fn run_script(command: &std::path::Path, args: &[String], input: &ScriptInput) -
     let mut child = super::supervise::SupervisedChild::spawn(&mut cmd).map_err(|e| format!("earnings script: {e}"))?;
     let (out, _) = child.take_output();
     // Read on a thread so a chatty script can't block on a full pipe.
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut s = String::new();
         if let Some(mut o) = out {
             let _ = o.by_ref().take(64 * 1024).read_to_string(&mut s);
         }
-        s
+        let _ = tx.send(s);
     });
     let deadline = Instant::now() + SCRIPT_TIMEOUT;
     let status = loop {
@@ -632,7 +638,10 @@ fn run_script(command: &std::path::Path, args: &[String], input: &ScriptInput) -
             }
         }
     };
-    let text = reader.join().unwrap_or_default();
+    // A child the script left behind may hold stdout open: don't wait for
+    // it past the deadline (the reader thread ends when the pipe closes).
+    let wait = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+    let text = rx.recv_timeout(wait).unwrap_or_default();
     if !status.success() {
         return Err(format!("earnings script failed ({status})"));
     }
