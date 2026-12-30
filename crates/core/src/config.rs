@@ -48,6 +48,8 @@ pub struct RoomDescription {
     pub construction: Construction,
     pub boundaries: Vec<Boundary>,
     pub surroundings: Surroundings,
+    /// Used while too little of the room is described.
+    pub base_c: f64,
 }
 
 impl RoomDescription {
@@ -59,6 +61,7 @@ impl RoomDescription {
             construction: r.construction,
             boundaries: r.boundaries.clone(),
             surroundings: r.surroundings,
+            base_c: r.base_c,
         }
     }
 
@@ -76,6 +79,7 @@ impl RoomDescription {
         r.construction = self.construction;
         r.boundaries = self.boundaries.clone();
         r.surroundings = self.surroundings;
+        r.base_c = self.base_c;
     }
 }
 
