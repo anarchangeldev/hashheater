@@ -14,11 +14,19 @@
 //! | `GET /api/workload/mining` | – | miner setup (wallet hidden from other machines) |
 //! | `PUT /api/workload/mining` | local + token | replace the miner setup |
 //! | `GET /api/workload/mining/status` | – | profitability per profile, active profile, last switch |
-//! | `GET /api/workload/science/status` | – | Folding@home client, units, resources (user/team local only) |
+//! | `GET /api/workload/science/status` | – | Folding@home client, units, resources |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
 //! Every route passes the Host/Origin guard.
+//!
+//! What other machines see follows one rule (docs/privacy.md): hide only
+//! what is sensitive or can be abused — the API token, the Folding@home
+//! passkey, mining wallets and pool passwords, miner and script paths and
+//! arguments, and who is in the room (people, the cat). Everything else may be
+//! seen. A new route that returns any of those must redact them for peers
+//! that are not this machine; `lan_peers_see_nothing_private_anywhere`
+//! walks every GET route.
 
 pub mod app;
 #[cfg(feature = "embed-ui")]
@@ -196,10 +204,8 @@ fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
     c.workload.mining = c.workload.mining.redacted();
     c.room.presence = Default::default();
     let mut v = full_config_json(&c);
-    // Who folds (user, team, passkey) is this machine's business.
+    // The passkey is a credential; user and team may be seen.
     v["workload"]["folding"]["passkey"] = serde_json::json!("");
-    v["workload"]["folding"]["user"] = serde_json::json!("");
-    v["workload"]["folding"]["team"] = serde_json::Value::Null;
     v
 }
 
@@ -441,15 +447,14 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
     Json(now).into_response()
 }
 
-async fn science_status(State(st): State<AppState>, peer: Peer) -> Response {
+async fn science_status(State(st): State<AppState>) -> Response {
     let d = st.science.as_ref().map(|h| h.details()).unwrap_or_else(|| {
         hashheater_core::workload::folding::FoldingDetails {
             web_control: hashheater_core::workload::folding::WEB_CONTROL,
             ..Default::default()
         }
     });
-    // Who folds is this machine's business (like the snapshot's identity).
-    Json(if is_local(&peer) { d } else { d.redacted() }).into_response()
+    Json(d).into_response()
 }
 
 async fn mining_status(State(st): State<AppState>) -> Response {
@@ -549,10 +554,9 @@ struct WorkloadChange {
     intensity_pct: Option<f64>,
 }
 
-async fn workload_status(State(st): State<AppState>, peer: Peer) -> Response {
+async fn workload_status(State(st): State<AppState>) -> Response {
     match st.workload.lock() {
-        Ok(w) if is_local(&peer) => Json(w.status()).into_response(),
-        Ok(w) => Json(w.status().redacted_for_network()).into_response(),
+        Ok(w) => Json(w.status()).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -631,7 +635,7 @@ async fn events(State(st): State<AppState>, peer: Peer, Query(q): Query<EventsQu
             if !local {
                 ev.retain(|e| !private_event(&e.kind));
                 for e in &mut ev {
-                    // Airing and space-heater events carry who is home too.
+                    // The other room events carry who is home too.
                     if let Some(d) = e.data.as_mut().and_then(|d| d.as_object_mut()) {
                         d.remove("people");
                         d.remove("cat");
@@ -778,7 +782,7 @@ mod tests {
         assert!(!body.contains(key), "LAN peers never see the passkey");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["room"]["presence"], serde_json::json!({"people": 0, "cat": false}), "nor who is home");
-        assert!(!body.contains("folder-me") && v["workload"]["folding"]["team"].is_null(), "nor who folds");
+        assert!(body.contains("folder-me") && v["workload"]["folding"]["team"] == 5, "who folds may be seen");
         let (_, body) = call(app.clone(), get("127.0.0.1:50000")).await;
         assert!(body.contains(key), "this machine does");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1000,7 +1004,7 @@ mod tests {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
             let (_, body) = call(app.clone(), r).await;
             let flat = body.replace(' ', "");
-            for bad in ["folder-me", "424242", "0123456789abcdef", "\"cat\":true", "\"people\":3"] {
+            for bad in ["0123456789abcdef", "\"people\":3", "\"cat\":true"] {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
         }
@@ -1008,7 +1012,8 @@ mod tests {
 
     #[test]
     fn presence_events_stay_home() {
-        assert!(private_event("room.people") && private_event("room.cat.on") && private_event("room.cat.off"));
+        assert!(private_event("room.people"));
+        assert!(private_event("room.cat.on") && private_event("room.cat.off"));
         assert!(!private_event("room.airing.start"));
     }
 

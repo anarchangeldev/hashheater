@@ -340,17 +340,6 @@ pub struct ModeInfo {
     pub client: Option<ClientIdentity>,
 }
 
-impl WorkloadStatus {
-    /// The copy other machines may see: no folding identity.
-    pub fn redacted_for_network(&self) -> WorkloadStatus {
-        let mut s = self.clone();
-        for m in &mut s.modes {
-            m.client = None; // who folds is this machine's business
-        }
-        s
-    }
-}
-
 /// Workload part of the snapshot. Mirrors `ui/src/lib/types.ts`.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkloadStatus {

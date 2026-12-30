@@ -347,15 +347,6 @@ pub struct UnitDetail {
     pub timeout_s: Option<f64>,
 }
 
-impl FoldingDetails {
-    /// The copy other machines may see: no user or team, and no unit's
-    /// run/clone/gen (with the project, F@h's public lookup names the donor).
-    pub fn redacted(&self) -> FoldingDetails {
-        let units = self.units.iter().map(|u| UnitDetail { prcg: None, ..u.clone() }).collect();
-        FoldingDetails { user: String::new(), team: None, units, ..self.clone() }
-    }
-}
-
 /// One running work unit.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UnitView {
@@ -1109,8 +1100,6 @@ mod tests {
         assert_eq!(d.units[0].project, Some(18201));
         assert_eq!(d.units[0].prcg.as_deref(), Some("3/41/17"));
         assert!(d.units[0].gpu && !d.units[1].gpu);
-        assert_eq!(d.redacted().user, "");
-        assert!(d.redacted().units.iter().all(|u| u.prcg.is_none()));
     }
 
     fn apply(state: &mut Value, line: &str) {

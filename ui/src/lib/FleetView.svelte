@@ -260,7 +260,7 @@
   .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 24px; flex-wrap: wrap; }
   .state { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   .state .on { color: var(--ok); display: flex; align-items: center; gap: 6px; }
-  .big { font-size: 4rem; font-weight: 800; line-height: 1.05; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .big { font-size: 4rem; font-weight: 800; line-height: 1.05; padding-bottom: 0.12em; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
   .member.offline { opacity: 0.6; }
   .head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }

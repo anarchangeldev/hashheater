@@ -352,7 +352,7 @@
   .ok { color: var(--ok); }
   .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 0; flex-wrap: wrap; }
   .hero p { margin: 4px 0 0; }
-  .big { font-size: 4rem; font-weight: 800; line-height: 1.05; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .big { font-size: 4rem; font-weight: 800; line-height: 1.05; padding-bottom: 0.12em; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .big.off { background: none; color: var(--muted); }
   .big.paused { background: none; color: var(--warn); }
   .state { margin-left: auto; display: flex; align-items: center; gap: 8px; }

@@ -76,11 +76,13 @@ impl Snapshot {
     /// in the room stays on this machine.
     pub fn redacted_for_network(&self) -> Snapshot {
         let mut s = self.clone();
+        // Rule (docs/privacy.md): hide only what is sensitive or can be
+        // abused. Who is in the room (people, the cat) shows when nobody is
+        // home; who folds and everything else may be seen.
         s.room.activity.people = 0;
         s.room.activity.cat = false;
         s.room.heat_sources.retain(|h| h.source != "people" && h.source != "cat");
         s.room.other_heat_w = s.room.heat_sources.iter().map(|h| h.watts).sum();
-        s.workload = s.workload.redacted_for_network();
         s
     }
 
@@ -150,11 +152,11 @@ mod tests {
         assert_eq!(r.room.activity.people, 0);
         assert!(!r.room.activity.cat);
         assert_eq!(r.room.heat_sources.len(), 1, "only the space heater stays");
-        assert!((r.room.other_heat_w - 2000.0).abs() < 1e-9);
+        assert!((r.room.other_heat_w - 2000.0).abs() < 1e-9, "no people or cat in the sum");
     }
 
     #[test]
-    fn folding_identity_is_redacted_for_the_network() {
+    fn folding_identity_is_shown_to_the_network() {
         use crate::config::{Config, RoomActivity};
         use crate::workload::{ClientIdentity, Mode, ModeInfo};
         let mut s = Snapshot::build(0.0, false, vec![], vec![], &Config::default(), 20.0, RoomActivity::default());
@@ -168,6 +170,6 @@ mod tests {
             client: Some(ClientIdentity { user: "someone".into(), team: Some(1), passkey_set: true }),
         });
         assert!(s.workload.modes[0].client.is_some());
-        assert!(s.redacted_for_network().workload.modes.iter().all(|m| m.client.is_none()));
+        assert!(s.redacted_for_network().workload.modes.iter().all(|m| m.client.is_some()), "who folds may be seen");
     }
 }
