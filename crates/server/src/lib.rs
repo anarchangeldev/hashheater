@@ -177,14 +177,15 @@ async fn get_config(State(st): State<AppState>, peer: Peer) -> Response {
     Json(config_for(&c, &peer)).into_response()
 }
 
-/// Secrets stay on this machine: the Folding@home passkey, and the
-/// miner's wallet, pool password and binary path.
+/// Secrets stay on this machine: the Folding@home passkey, the miner's
+/// wallet, pool password and binary path, and who is in the room.
 fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
     if is_local(peer) {
         return full_config_json(c);
     }
     let mut c = c.clone();
     c.workload.mining = c.workload.mining.redacted();
+    c.room.presence = Default::default();
     let mut v = full_config_json(&c);
     v["workload"]["folding"]["passkey"] = serde_json::json!("");
     v
@@ -221,6 +222,10 @@ async fn put_config(
         // Other machines never see the passkey, so they send it back empty.
         if !is_local(&peer) && new.workload.folding.passkey.is_empty() {
             new.workload.folding.passkey = current.workload.folding.passkey.clone();
+        }
+        // Other machines see nobody home, so they can't change who is.
+        if !is_local(&peer) {
+            new.room.presence = current.room.presence;
         }
         // Mining (wallet, miner binary) changes only through /api/workload/mining.
         new.workload.mining = current.workload.mining.clone();
@@ -654,6 +659,8 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef";
         let state = state_with_snapshot();
         state.config.write().unwrap().workload.folding.passkey = key.into();
+        state.config.write().unwrap().room.presence.people = 2;
+        state.config.write().unwrap().room.presence.cat = true;
         let app = router(state.clone(), UiSource::None);
         let with_peer = |mut r: HttpRequest<Body>, from: &str| {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
@@ -664,11 +671,16 @@ mod tests {
         };
         let (_, body) = call(app.clone(), get("192.168.1.30:50000")).await;
         assert!(!body.contains(key), "LAN peers never see the passkey");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["room"]["presence"], serde_json::json!({"people": 0, "cat": false}), "nor who is home");
         let (_, body) = call(app.clone(), get("127.0.0.1:50000")).await;
         assert!(body.contains(key), "this machine does");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["room"]["presence"]["people"], 2);
         // A LAN peer saves settings back with the passkey blank: it is kept.
         let mut cfg = state.config.read().unwrap().clone();
         cfg.workload.folding.passkey.clear();
+        cfg.room.presence = Default::default();
         cfg.workload.folding.user = "someone".into();
         let put = HttpRequest::put("/api/config")
             .header("host", "localhost")
@@ -681,6 +693,8 @@ mod tests {
         assert!(!body.contains(key));
         let saved = state.config.read().unwrap().workload.folding.clone();
         assert_eq!((saved.user.as_str(), saved.passkey.as_str()), ("someone", key));
+        let p = state.config.read().unwrap().room.presence;
+        assert_eq!((p.people, p.cat), (2, true), "a LAN save doesn't clear who is home");
     }
 
     #[tokio::test]
