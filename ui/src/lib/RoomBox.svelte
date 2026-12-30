@@ -2,7 +2,7 @@
   // The room as a box you can click: each wall, the floor and the ceiling
   // show what's behind them; windows and doors sit on their wall.
   import { settings, type Boundary, type BoundaryKind } from './settings.svelte'
-  import { KIND_LABEL, PRESETS, SPOTS, onSpot, resolveAreas, spotArea, spotKey, spotLabel, type Spot } from './room'
+  import { KIND_LABEL, PRESETS, SPOTS, isOpening, onSpot, resolveAreas, spotArea, spotKey, spotLabel, type Spot } from './room'
 
   let { changed }: { changed: () => void } = $props()
 
@@ -55,7 +55,6 @@
   }
   const here = (s: Spot) => settings.boundaries.map((b, i) => ({ b, i })).filter(({ b }) => onSpot(b, s))
   const mainOf = (s: Spot) => here(s).find(({ b }) => b.auto_area)
-  const isOpening = (b: Boundary) => /window|door|okno|dve/i.test(b.name)
   /** What colours a side: its main surface, else its biggest one. */
   function kindOf(s: Spot): BoundaryKind | null {
     const all = here(s)
@@ -74,7 +73,7 @@
     const list = here(s).filter(({ b }) => !b.auto_area && isOpening(b))
     const along = s.side === 'back' ? g.width_m : g.length_m
     return list.map(({ b, i }, k) => {
-      const door = /door|dve/i.test(b.name)
+      const door = /door|dveř|dvere/i.test(b.name)
       const slot = along / list.length
       const h = Math.min(g.height_m * 0.85, door ? 2.0 : Math.sqrt(Math.max(0.1, areas[i])) * 0.95)
       const w = Math.min(slot * 0.85, Math.max(0.2, areas[i]) / h)
@@ -99,10 +98,14 @@
   /** Wall surfaces from before walls had sides: offer to move them here. */
   const unplaced = $derived(here({ face: 'wall', side: null }))
   function placeHere(b: Boundary) {
+    b.face = 'wall'
     b.side = picked.side
     changed()
   }
   function coverRest(b: Boundary) {
+    // Write down where it is, so the core and this page agree.
+    b.face = picked.face
+    b.side = picked.face === 'wall' ? picked.side : null
     b.auto_area = true
     changed()
   }
@@ -147,7 +150,7 @@
     const door = p.group === 'Door'
     settings.boundaries = [
       ...settings.boundaries,
-      { name: p.name, kind: p.kind, face: 'wall', side: picked.side, area_m2: door ? 1.8 : 1.5, u_value: p.u },
+      { name: p.name, kind: p.kind, face: 'wall', side: picked.side, area_m2: door ? 1.8 : 1.5, u_value: p.u, opening: true },
     ]
     changed()
   }

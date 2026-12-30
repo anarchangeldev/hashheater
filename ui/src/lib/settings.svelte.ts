@@ -18,6 +18,8 @@ export interface Boundary {
   auto_area?: boolean
   /** Own temperature behind it, °C; null = the shared one for its kind. */
   behind_c?: number | null
+  /** A window or door (drawn in its wall). */
+  opening?: boolean
 }
 export interface Surroundings {
   outdoor_c: number

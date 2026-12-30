@@ -42,18 +42,46 @@ export function spotArea(g: Geometry, s: Spot): number {
   return 2 * (g.width_m + g.length_m) * g.height_m
 }
 
-/** Areas with `auto_area` filled in: the whole side minus the other surfaces on it. */
+/**
+ * Areas with `auto_area` filled in: the whole side minus the other surfaces
+ * on it. Only the first automatic surface of a side gets the rest; an
+ * unplaced automatic wall takes what's left of all four walls.
+ * Mirrors `physics::resolve_areas`.
+ */
 export function resolveAreas(g: Geometry, bs: Boundary[]): number[] {
-  return bs.map((b, i) => {
-    if (!b.auto_area) return b.area_m2
+  const spot = (b: Boundary): Spot => {
     const face = faceOf(b)
-    const side = face === 'wall' ? (b.side ?? null) : null
-    const others = bs
-      .filter((o, j) => j !== i && !o.auto_area && faceOf(o) === face && (face !== 'wall' || side === null || (o.side ?? null) === side))
-      .reduce((s, o) => s + Math.max(0, o.area_m2), 0)
-    return Math.max(0, spotArea(g, { face, side }) - others)
-  })
+    return { face, side: face === 'wall' ? (b.side ?? null) : null }
+  }
+  const out = bs.map((b) => b.area_m2)
+  const taken = new Set<string>()
+  for (const pass of [0, 1]) {
+    bs.forEach((b, i) => {
+      if (!b.auto_area) return
+      const s = spot(b)
+      const unplaced = s.face === 'wall' && s.side === null
+      if (unplaced !== (pass === 1)) return
+      if (taken.has(spotKey(s))) {
+        out[i] = 0
+        return
+      }
+      taken.add(spotKey(s))
+      let others = 0
+      bs.forEach((o, j) => {
+        const os = spot(o)
+        if (j === i || os.face !== s.face) return
+        if (!unplaced && s.face === 'wall' && os.side !== s.side) return
+        if (o.auto_area && !(unplaced && os.side !== null)) return
+        others += Math.max(0, out[j])
+      })
+      out[i] = Math.max(0, spotArea(g, s) - others)
+    })
+  }
+  return out
 }
+
+/** A window or door: the stored flag, or (older configs) its name. */
+export const isOpening = (b: Boundary) => b.opening === true || /window|door|okno|dveř|dvere/i.test(b.name)
 
 // Typical U-values, W/(m²·K). Rough guides; calibration refines the room later.
 export interface Preset {

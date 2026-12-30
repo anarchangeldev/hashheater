@@ -76,6 +76,7 @@ fn installer_data_dir() -> Option<PathBuf> {
 }
 
 /// The value of a `reg query … /v Name` answer, if it is not empty.
+#[cfg(any(windows, test))]
 fn parse_reg_value(text: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let (_, v) = l.split_once("REG_SZ")?;

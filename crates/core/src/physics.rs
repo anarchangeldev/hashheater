@@ -202,6 +202,9 @@ pub struct Boundary {
     /// one for its kind (a warmer neighbour, a colder cellar).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind_c: Option<f64>,
+    /// A window or door (drawn in its wall).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opening: bool,
 }
 
 impl Default for Boundary {
@@ -215,6 +218,7 @@ impl Default for Boundary {
             side: None,
             auto_area: false,
             behind_c: None,
+            opening: false,
         }
     }
 }
@@ -232,33 +236,66 @@ impl RoomGeometry {
     }
 }
 
+/// Which side of the box a surface is on. Older configs don't say: the
+/// name decides then, the same way the UI guesses.
+pub fn face_of(b: &Boundary) -> Face {
+    if let Some(f) = b.face {
+        return f;
+    }
+    let n = b.name.to_lowercase();
+    if n.contains("floor") || n.contains("podlah") {
+        Face::Floor
+    } else if ["ceiling", "strop", "attic", "roof"].iter().any(|k| n.contains(k)) {
+        Face::Ceiling
+    } else {
+        Face::Wall
+    }
+}
+
 /// Boundaries with `auto_area` given their real area: the whole side of the
-/// box minus every other surface on the same side.
+/// box minus every other surface on it. Only the first automatic surface
+/// of a side gets the rest (a second one gets 0, so nothing counts twice).
+/// An automatic wall that isn't placed on a side takes what's left of all
+/// four walls after everything else on them.
 pub fn resolve_areas(geometry: RoomGeometry, boundaries: &[Boundary]) -> Vec<Boundary> {
-    boundaries
-        .iter()
-        .enumerate()
-        .map(|(i, b)| {
-            let mut b = b.clone();
-            if b.auto_area {
-                let face = b.face.unwrap_or(Face::Wall);
-                let side = if face == Face::Wall { b.side } else { None };
-                let others: f64 = boundaries
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, o)| {
-                        *j != i
-                            && !o.auto_area
-                            && o.face.unwrap_or(Face::Wall) == face
-                            && (face != Face::Wall || side.is_none() || o.side == side)
-                    })
-                    .map(|(_, o)| o.area_m2.max(0.0))
-                    .sum();
-                b.area_m2 = (geometry.face_area(face, side) - others).max(0.0);
+    let spot = |b: &Boundary| {
+        let f = face_of(b);
+        (f, if f == Face::Wall { b.side } else { None })
+    };
+    let mut out: Vec<Boundary> = boundaries.to_vec();
+    let mut taken: Vec<(Face, Option<Side>)> = Vec::new();
+    // Placed sides first (walls with a side, floor, ceiling), then unplaced walls.
+    for pass in 0..2 {
+        for i in 0..out.len() {
+            if !out[i].auto_area {
+                continue;
             }
-            b
-        })
-        .collect()
+            let (face, side) = spot(&out[i]);
+            let unplaced_wall = face == Face::Wall && side.is_none();
+            if unplaced_wall != (pass == 1) {
+                continue;
+            }
+            if taken.contains(&(face, side)) {
+                out[i].area_m2 = 0.0;
+                continue;
+            }
+            taken.push((face, side));
+            let others: f64 = out
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| {
+                    let (of, os) = spot(o);
+                    *j != i
+                        && of == face
+                        && (unplaced_wall || face != Face::Wall || os == side)
+                        && (!o.auto_area || (unplaced_wall && os.is_some()))
+                })
+                .map(|(_, o)| o.area_m2.max(0.0))
+                .sum();
+            out[i].area_m2 = (geometry.face_area(face, side) - others).max(0.0);
+        }
+    }
+    out
 }
 
 /// Temperatures on the other side of the boundaries.
@@ -437,6 +474,35 @@ mod tests {
         // The floor's own 4 °C wins over the shared 10 °C for unheated space.
         let want = (8.0 * 0.0 + 6.0 * 0.0 + 2.7 * 20.0 + 20.0 * 4.0) / 36.7;
         assert!((base - want).abs() < 1e-9, "{base}");
+    }
+
+    #[test]
+    fn automatic_areas_never_count_twice() {
+        let g = RoomGeometry { width_m: 4.0, length_m: 5.0, height_m: 2.5 }; // walls 45 m²
+        let auto = |name: &str, face: Option<Face>, side: Option<Side>| Boundary {
+            name: name.into(),
+            face,
+            side,
+            auto_area: true,
+            ..Default::default()
+        };
+        let b = vec![
+            auto("back wall", Some(Face::Wall), Some(Side::Back)),       // 10
+            auto("back wall again", Some(Face::Wall), Some(Side::Back)), // 0
+            Boundary {
+                name: "window".into(),
+                area_m2: 2.0,
+                face: Some(Face::Wall),
+                side: Some(Side::Left),
+                ..Default::default()
+            },
+            auto("other walls", Some(Face::Wall), None), // 45 − 10 − 2
+            // No face: the name says floor, like in the UI.
+            auto("Floor over cellar", None, None),
+        ];
+        let r = resolve_areas(g, &b);
+        let a: Vec<f64> = r.iter().map(|x| x.area_m2).collect();
+        assert_eq!(a, vec![10.0, 0.0, 2.0, 33.0, 20.0]);
     }
 
     #[test]

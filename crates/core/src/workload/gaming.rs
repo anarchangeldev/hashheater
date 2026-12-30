@@ -111,6 +111,15 @@ pub fn is_game(name: &str, exe: Option<&Path>, cfg: &GamePause) -> Option<String
     LIBRARIES.iter().any(|l| path.contains(l)).then(|| name.to_string())
 }
 
+/// A process's program name: the exe's file name when known (Linux cuts
+/// the kernel's process name to 15 characters), else the process name.
+fn process_name(p: &sysinfo::Process) -> String {
+    p.exe()
+        .and_then(|e| e.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.name().to_string_lossy().into_owned())
+}
+
 /// One scan right now (for the start of Mining: no miner during a game).
 pub fn scan_once(cfg: &GamePause) -> Option<String> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -123,7 +132,7 @@ pub fn scan_once(cfg: &GamePause) -> Option<String> {
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
     );
-    sys.processes().values().find_map(|p| is_game(&p.name().to_string_lossy(), p.exe(), cfg))
+    sys.processes().values().find_map(|p| is_game(&process_name(p), p.exe(), cfg))
 }
 
 #[derive(Default)]
@@ -222,7 +231,7 @@ fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
                 true,
                 ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
             );
-            let game = sys.processes().values().find_map(|p| is_game(&p.name().to_string_lossy(), p.exe(), &cfg));
+            let game = sys.processes().values().find_map(|p| is_game(&process_name(p), p.exe(), &cfg));
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.game = game;
             s.scanned = true;

@@ -20,7 +20,7 @@
     // Walls get what's still missing of the walls, if anything.
     const left = missing.find((m) => m.face === p.face)?.missing ?? 0
     const area = p.group === 'Window' ? 2 : p.face !== 'wall' ? g.width_m * g.length_m : left > 0.5 ? left : g.width_m * g.height_m
-    settings.boundaries = [...settings.boundaries, { name: p.name, kind: p.kind, face: p.face, area_m2: Math.round(area * 10) / 10, u_value: p.u }]
+    settings.boundaries = [...settings.boundaries, { name: p.name, kind: p.kind, face: p.face, area_m2: Math.round(area * 10) / 10, u_value: p.u, opening: p.opening || undefined }]
     presetPick = ''
     changed()
   }
