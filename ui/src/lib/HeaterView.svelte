@@ -1,11 +1,39 @@
 <script lang="ts">
   import Flame from './Flame.svelte'
   import { comparisons, fmtDuration } from './fun'
-  import type { Reading, Snapshot } from './types'
+  import type { ProviderStatus, Reading, Snapshot } from './types'
 
-  import { ApiError, getToken, observeRoom, setActivity } from './api'
+  import { ApiError, getToken, observeRoom, setActivity, startProvider } from './api'
 
   let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
+
+  // Clicking an unavailable sensor source offers to start or install it.
+  let provOpen = $state<string | null>(null)
+  let provBusy = $state(false)
+  let provMsg = $state<{ ok: boolean; text: string } | null>(null)
+  async function startProv(id: string) {
+    provBusy = true
+    provMsg = null
+    try {
+      if (!getToken()) throw new ApiError(401, 'open HashHeater on this machine to start it')
+      await startProvider(id)
+      provMsg = { ok: true, text: 'Started — its sensors show up within about 30 seconds.' }
+    } catch (e) {
+      provMsg = { ok: false, text: e instanceof ApiError ? e.message : String(e) }
+    } finally {
+      provBusy = false
+    }
+  }
+  const isOff = (p: ProviderStatus) => p.availability.state !== 'available'
+  const provTip = (p: ProviderStatus) =>
+    p.availability.state === 'unavailable'
+      ? `${p.availability.reason}${p.availability.hint ? ' — ' + p.availability.hint : ''}${p.action ? ' (click for options)' : ''}`
+      : 'available'
+  const openProv = $derived(snap?.providers.find((p) => p.id === provOpen && isOff(p)) ?? null)
+  $effect(() => {
+    // Close the panel once the source is available.
+    if (provOpen && snap?.providers.find((p) => p.id === provOpen)?.availability.state === 'available') provOpen = null
+  })
 
   // "It's actually X °C in here" — a one-off correction, not a setting.
   let correcting = $state(false)
@@ -188,12 +216,27 @@
 
     <section class="providers">
       {#each snap.providers as p (p.id)}
-        <span class={['prov', { off: p.availability.state !== 'available' }]}
-          title={p.availability.state === 'unavailable' ? `${p.availability.reason}${p.availability.hint ? ' — ' + p.availability.hint : ''}` : 'available'}>
-          {p.availability.state === 'available' ? '●' : '○'} {p.label}
-        </span>
+        {#if isOff(p) && p.action && live}
+          <button class={['prov', 'off', 'fix', { open: provOpen === p.id }]} title={provTip(p)} onclick={() => (provOpen = provOpen === p.id ? null : p.id)}>
+            ○ {p.label}
+          </button>
+        {:else}
+          <span class={['prov', { off: isOff(p) }]} title={provTip(p)}>{isOff(p) ? '○' : '●'} {p.label}</span>
+        {/if}
       {/each}
     </section>
+    {#if openProv?.action}
+      <div class="prov-panel" role="dialog" aria-label={openProv.label}>
+        <p>{openProv.availability.state === 'unavailable' ? openProv.availability.reason : ''}.</p>
+        {#if openProv.action.kind === 'start'}
+          <button class="primary" disabled={provBusy} onclick={() => startProv(openProv!.id)}>{provBusy ? 'Waiting for Windows…' : openProv.action.label}</button>
+          {#if openProv.action.note}<p class="muted small">{openProv.action.note}</p>{/if}
+        {:else}
+          <a class="primary" href={openProv.action.url} target="_blank" rel="noopener noreferrer">{openProv.action.label} ↗</a>
+        {/if}
+        {#if provMsg}<p class={provMsg.ok ? 'good small' : 'bad small'}>{provMsg.text}</p>{/if}
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -249,6 +292,16 @@
   .stats .hot b { color: #ff5a5a; }
 
   .providers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+  button.prov { font: inherit; cursor: pointer; }
+  .prov.fix { border-style: dashed; cursor: pointer; }
+  .prov.fix:hover, .prov.fix.open { border-color: var(--ember-2); color: var(--text); }
+  .prov-panel { margin-top: 10px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; max-width: 520px; }
+  .prov-panel .primary { display: inline-block; font: inherit; font-weight: 600; text-decoration: none; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
+  .prov-panel .primary:disabled { opacity: 0.6; cursor: default; }
+  .good { color: var(--ok); }
+  .bad { color: var(--warn, #ffcc4d); }
+  .prov-panel p { margin: 0 0 10px; }
+  .prov-panel .small { margin: 10px 0 0; }
   .prov { font-size: 0.8rem; color: var(--ok); background: var(--panel); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; cursor: help; }
   .prov.off { color: var(--muted); }
 

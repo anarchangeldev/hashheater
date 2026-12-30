@@ -107,6 +107,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/fleet/members/{name}", axum::routing::delete(forget_member))
         .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/workload/mining", get(get_mining).put(put_mining))
+        .route("/api/providers/{id}/start", post(start_provider))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/metrics", get(metrics));
@@ -432,6 +433,39 @@ async fn get_mining(State(st): State<AppState>, peer: Peer) -> Response {
 
 /// Miner, binary, pool, wallet. Only from this machine: the wallet decides
 /// where the money goes, and the binary is a program HashHeater will run.
+/// Start a sensor helper program on this machine (LibreHardwareMonitor).
+/// Only from this machine, with the token; Windows asks for admin rights.
+async fn start_provider(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if !is_local(&peer) {
+        return (StatusCode::FORBIDDEN, "sensor programs can only be started on this machine").into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    match id.as_str() {
+        #[cfg(windows)]
+        "lhm" => {
+            let Some(path) = hashheater_core::sensors::lhm::find_installed() else {
+                return (StatusCode::NOT_FOUND, "LibreHardwareMonitor is not installed").into_response();
+            };
+            match tokio::task::spawn_blocking(move || hashheater_core::sensors::lhm::launch(&path)).await {
+                Ok(Ok(())) => {
+                    tracing::info!("started LibreHardwareMonitor");
+                    StatusCode::ACCEPTED.into_response()
+                }
+                Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+        _ => (StatusCode::NOT_FOUND, "this sensor source can't be started from here").into_response(),
+    }
+}
+
 async fn put_mining(
     State(st): State<AppState>,
     peer: Peer,
@@ -695,6 +729,24 @@ mod tests {
         assert_eq!((saved.user.as_str(), saved.passkey.as_str()), ("someone", key));
         let p = state.config.read().unwrap().room.presence;
         assert_eq!((p.people, p.cat), (2, true), "a LAN save doesn't clear who is home");
+    }
+
+    #[tokio::test]
+    async fn starting_a_provider_is_local_and_token_only() {
+        use axum::extract::ConnectInfo;
+        let app = router(state_with_snapshot(), UiSource::None);
+        let req = |from: &str, token: bool| {
+            let mut b = HttpRequest::post("/api/providers/nope/start").header("host", "localhost");
+            if token {
+                b = b.header("authorization", format!("Bearer {}", "x".repeat(48)));
+            }
+            let mut r = b.body(Body::empty()).unwrap();
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
+            r
+        };
+        assert_eq!(call(app.clone(), req("192.168.1.30:50000", true)).await.0, StatusCode::FORBIDDEN);
+        assert_ne!(call(app.clone(), req("127.0.0.1:50000", false)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(app, req("127.0.0.1:50000", true)).await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

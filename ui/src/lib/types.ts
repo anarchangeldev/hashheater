@@ -33,10 +33,16 @@ export type Availability =
   | { state: 'available' }
   | { state: 'unavailable'; reason: string; hint: string | null }
 
+export type ProviderAction =
+  | { kind: 'start'; label: string; note: string | null }
+  | { kind: 'install'; label: string; url: string }
+
 export interface ProviderStatus {
   id: string
   label: string
   availability: Availability
+  /** A fix the UI can offer while unavailable; missing from older cores. */
+  action?: ProviderAction
 }
 
 export interface HeatSummary {

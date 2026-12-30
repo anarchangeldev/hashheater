@@ -149,6 +149,10 @@ pub trait SensorProvider: Send {
     fn probe(&mut self) -> Availability;
     /// Read current values. Only called while available.
     fn sample(&mut self) -> anyhow::Result<Vec<DeviceSample>>;
+    /// What the UI can offer while unavailable (start it, install it).
+    fn action(&self) -> Option<ProviderAction> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +160,19 @@ pub struct ProviderStatus {
     pub id: &'static str,
     pub label: &'static str,
     pub availability: Availability,
+    /// What the UI can offer while the provider is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<ProviderAction>,
+}
+
+/// A fix the UI can offer for an unavailable provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProviderAction {
+    /// Installed but not running: `POST /api/providers/{id}/start` starts it.
+    Start { label: String, note: Option<String> },
+    /// Not installed: link to the official download.
+    Install { label: String, url: String },
 }
 
 struct Slot {
@@ -228,6 +245,7 @@ impl SensorHub {
                 id: s.provider.id(),
                 label: s.provider.label(),
                 availability: s.availability.clone(),
+                action: (!s.availability.is_available()).then(|| s.provider.action()).flatten(),
             })
             .collect()
     }

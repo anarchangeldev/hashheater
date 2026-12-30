@@ -5,9 +5,63 @@
 //! `http://127.0.0.1:8085/data.json`. HashHeater only reads it, so
 //! HashHeater itself never needs admin rights or a kernel driver.
 
-use super::{Availability, DeviceKind, DeviceSample, Reading, SensorProvider, SensorValue};
+use super::{Availability, DeviceKind, DeviceSample, ProviderAction, Reading, SensorProvider, SensorValue};
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::time::Duration;
+
+/// Official download page.
+pub const DOWNLOAD_URL: &str = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases";
+
+/// Where LibreHardwareMonitor.exe is installed, if anywhere we know.
+/// `HASHHEATER_LHM_EXE` overrides the search.
+pub fn find_installed() -> Option<PathBuf> {
+    let exe = "LibreHardwareMonitor.exe";
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = std::env::var_os("HASHHEATER_LHM_EXE").filter(|p| !p.is_empty()) {
+        candidates.push(PathBuf::from(p));
+    }
+    for (var, sub) in [
+        ("LOCALAPPDATA", "Programs\\LibreHardwareMonitor"),
+        ("ProgramFiles", "LibreHardwareMonitor"),
+        ("ProgramFiles(x86)", "LibreHardwareMonitor"),
+    ] {
+        if let Some(base) = std::env::var_os(var) {
+            candidates.push(PathBuf::from(base).join(sub).join(exe));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Start LibreHardwareMonitor. It asks for admin rights itself, so Windows
+/// shows its UAC prompt; this waits until the user answers.
+pub fn launch(path: &std::path::Path) -> anyhow::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let file = wide(path.as_os_str());
+    let dir = wide(path.parent().map(|p| p.as_os_str()).unwrap_or_default());
+    let verb = wide(std::ffi::OsStr::new("open"));
+    // SAFETY: all strings are NUL-terminated and outlive the call.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            dir.as_ptr(),
+            SW_SHOWMINNOACTIVE,
+        )
+    } as isize;
+    if r > 32 {
+        Ok(())
+    } else if r == 5 {
+        anyhow::bail!("not started: the administrator prompt was declined")
+    } else {
+        anyhow::bail!("not started (ShellExecute error {r})")
+    }
+}
 
 const URL: &str = "http://127.0.0.1:8085/data.json";
 
@@ -213,6 +267,20 @@ impl SensorProvider for LhmProvider {
 
     fn sample(&mut self) -> anyhow::Result<Vec<DeviceSample>> {
         Ok(devices(&self.fetch()?))
+    }
+
+    fn action(&self) -> Option<ProviderAction> {
+        Some(match find_installed() {
+            Some(_) => ProviderAction::Start {
+                label: "Start LibreHardwareMonitor".into(),
+                note: Some(
+                    "Windows asks for administrator permission. To have it start by itself, \
+                     turn on Options → Run On Windows Startup in LibreHardwareMonitor."
+                        .into(),
+                ),
+            },
+            None => ProviderAction::Install { label: "Download LibreHardwareMonitor".into(), url: DOWNLOAD_URL.into() },
+        })
     }
 }
 

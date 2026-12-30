@@ -125,6 +125,10 @@ export const setActivity = async (change: { airing?: boolean; space_heater?: boo
 export const setWorkload = async (change: { mode?: WorkloadMode; intensity_pct?: number }): Promise<WorkloadStatus> =>
   (await call('POST', '/api/workload', change)).json()
 
+/** Start a sensor helper program on this machine (e.g. LibreHardwareMonitor). */
+export const startProvider = async (id: string): Promise<void> => {
+  await call('POST', `/api/providers/${encodeURIComponent(id)}/start`)
+}
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })
 }
