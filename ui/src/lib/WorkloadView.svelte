@@ -79,6 +79,8 @@
   const modeFixable = (m: WorkloadMode) => !blockedFor(m) && availability(m)?.state === 'unavailable' && !notBuilt(m) && m !== 'heat'
   let startingMode = $state<WorkloadMode | null>(null)
   async function pickMode(m: WorkloadMode) {
+    // Any other choice (Off above all) cancels a pending start-and-switch.
+    startingMode = null
     if (modeReady(m)) return send({ mode: m })
     const action = modeInfo(m)?.action
     if (action?.kind !== 'start') {
@@ -94,13 +96,14 @@
     try {
       await startProvider(m === 'science' ? 'fah' : m)
       // Wait (up to 30 s) until HashHeater sees the program, then switch.
-      for (let i = 0; i < 30 && !modeReady(m); i++) await new Promise((r) => setTimeout(r, 1000))
+      for (let i = 0; i < 30 && !modeReady(m) && startingMode === m; i++) await new Promise((r) => setTimeout(r, 1000))
+      if (startingMode !== m) return // cancelled by another choice
       if (modeReady(m)) await send({ mode: m })
       else message = `${action.label}: started, but HashHeater doesn't see it yet — try again in a moment.`
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
     } finally {
-      startingMode = null
+      if (startingMode === m) startingMode = null
     }
   }
   const modeHint = (m: WorkloadMode) => {
@@ -226,7 +229,7 @@
         {#each MODES as m (m.mode)}
           <button
             class={['mode', { active: w.mode === m.mode }]}
-            disabled={busy || startingMode != null || !(modeReady(m.mode) || modeFixable(m.mode))}
+            disabled={busy || (startingMode != null && m.mode !== 'off') || !(modeReady(m.mode) || modeFixable(m.mode))}
             title={modeInfo(m.mode)?.action?.kind === 'start' ? `${modeInfo(m.mode)?.action?.label} and switch to ${m.label}` : modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
             onclick={() => pickMode(m.mode)}
           >

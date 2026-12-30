@@ -425,8 +425,8 @@ pub struct UnitDetail {
     pub ppd: f64,
     /// Base points for the unit.
     pub credit: Option<f64>,
-    /// Seconds the unit has run, as the client last counted them (it
-    /// updates this only now and then).
+    /// Seconds the unit ran in its earlier runs: the client adds a run when
+    /// its core stops (it stays the same while the core runs).
     pub run_time_s: Option<f64>,
     /// When the core last started on it (ISO 8601, UTC), if running.
     pub start_time: Option<String>,
