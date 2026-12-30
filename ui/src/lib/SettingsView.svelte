@@ -1,26 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { ApiError, fromCore, getConfig, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig } from './api'
-  import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face } from './settings.svelte'
+  import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
 
-  // Typical U-values, W/(m²·K). Rough guides; calibration refines the room later.
-  const PRESETS: { group: string; kind: BoundaryKind; face: Face; name: string; u: number }[] = [
-    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — single glazing', u: 5.0 },
-    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — old double glazing', u: 2.8 },
-    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — modern double glazing', u: 1.3 },
-    { group: 'Window', kind: 'outdoor', face: 'wall', name: 'Window — triple glazing', u: 0.8 },
-    { group: 'Outer wall', kind: 'outdoor', face: 'wall', name: 'Outer wall — stone/brick, uninsulated', u: 1.5 },
-    { group: 'Outer wall', kind: 'outdoor', face: 'wall', name: 'Outer wall — older, some insulation', u: 0.8 },
-    { group: 'Outer wall', kind: 'outdoor', face: 'wall', name: 'Outer wall — modern insulated', u: 0.3 },
-    { group: 'Floor/ceiling', kind: 'unheated', face: 'floor', name: 'Floor over cellar — uninsulated', u: 1.2 },
-    { group: 'Floor/ceiling', kind: 'unheated', face: 'floor', name: 'Floor over cellar — insulated', u: 0.4 },
-    { group: 'Floor/ceiling', kind: 'unheated', face: 'ceiling', name: 'Ceiling to cold attic', u: 0.8 },
-    { group: 'Floor/ceiling', kind: 'heated', face: 'ceiling', name: 'Ceiling to a heated flat', u: 1.5 },
-    { group: 'Floor/ceiling', kind: 'heated', face: 'floor', name: 'Floor over a heated flat', u: 1.5 },
-    { group: 'Inner wall', kind: 'heated', face: 'wall', name: 'Wall to a heated room', u: 1.5 },
-    { group: 'Inner wall', kind: 'unheated', face: 'wall', name: 'Wall to an unheated stairwell', u: 1.2 },
-  ]
-  const KIND_LABEL: Record<BoundaryKind, string> = { outdoor: 'outdoors', unheated: 'unheated space', heated: 'heated space' }
+  import RoomBox from './RoomBox.svelte'
+  import { KIND_LABEL, PRESETS, faceOf, resolveAreas } from './room'
+  // A room that isn't a box (slanted ceiling, L-shape): describe surfaces as a list.
+  const IRREGULAR_KEY = 'hashheater.room.irregular'
+  let irregular = $state(localStorage.getItem(IRREGULAR_KEY) === '1')
+  $effect(() => localStorage.setItem(IRREGULAR_KEY, irregular ? '1' : '0'))
+  const resolved = $derived(resolveAreas(settings.room, settings.boundaries))
   let presetPick = $state('')
 
   function addBoundary() {
@@ -39,11 +28,8 @@
     settings.boundaries = settings.boundaries.filter((_: Boundary, j: number) => j !== i)
     changed()
   }
-  const totalUA = $derived(settings.boundaries.reduce((s: number, b: Boundary) => s + b.area_m2 * b.u_value, 0))
+  const totalUA = $derived(settings.boundaries.reduce((s: number, b: Boundary, i: number) => s + resolved[i] * b.u_value, 0))
 
-  // Which side of the box each surface is on (older configs don't say).
-  const faceOf = (b: Boundary): Face =>
-    b.face ?? (/floor|podlah/i.test(b.name) ? 'floor' : /ceiling|strop|attic|roof/i.test(b.name) ? 'ceiling' : 'wall')
   const FACE_LABEL: Record<Face, string> = { wall: 'walls', floor: 'floor', ceiling: 'ceiling' }
   const tempOf = (k: BoundaryKind) =>
     k === 'outdoor' ? settings.surroundings.outdoor_c : k === 'unheated' ? settings.surroundings.unheated_c : settings.surroundings.heated_c
@@ -53,7 +39,7 @@
     const g = settings.room
     const total: Record<Face, number> = { wall: 2 * (g.width_m + g.length_m) * g.height_m, floor: g.width_m * g.length_m, ceiling: g.width_m * g.length_m }
     return (['wall', 'floor', 'ceiling'] as Face[]).map((face) => {
-      const described = settings.boundaries.filter((b: Boundary) => faceOf(b) === face).reduce((s: number, b: Boundary) => s + b.area_m2, 0)
+      const described = settings.boundaries.reduce((s: number, b: Boundary, i: number) => (faceOf(b) === face ? s + resolved[i] : s), 0)
       return { face, total: total[face], described, missing: Math.max(0, total[face] - described), over: described - total[face] > 0.5 }
     })
   })
@@ -261,6 +247,15 @@
   <section class="card" id="set-walls">
     <h3>🧱 Walls, windows and surroundings</h3>
     <p class="muted small">Describe what's around the room: windows, outer walls, the floor over a cellar, a heated flat above… HashHeater then works out the heat loss and where the room settles without the PC, instead of the guesses above.</p>
+    <label class="inline-check"><input type="checkbox" bind:checked={irregular} /> My room isn't a simple box (slanted ceiling, L-shape…) — describe the surfaces as a list</label>
+    {#if !irregular}
+      <RoomBox {changed} />
+      {#if settings.boundaries.some((b: Boundary) => faceOf(b) === 'wall' && !b.side)}
+        <p class="warn small">Some wall surfaces aren't placed on a wall yet, so the box can't show them. Pick their wall under "All surfaces" below.</p>
+      {/if}
+    {/if}
+    <details class="all" open={irregular}>
+      <summary>All surfaces ({settings.boundaries.length})</summary>
     {#if settings.boundaries.length}
       <table class="bounds">
         <thead><tr><th>Surface</th><th>Where</th><th>Behind it</th><th>Area m²</th><th>U W/m²K</th><th></th></tr></thead>
@@ -269,8 +264,20 @@
             <tr>
               <td><input class="name" maxlength="60" bind:value={b.name} /></td>
               <td>
-                <select value={faceOf(b)} onchange={(e) => { b.face = e.currentTarget.value as Face; changed() }}>
-                  <option value="wall">wall</option>
+                <select
+                  value={faceOf(b) === 'wall' ? `wall:${b.side ?? ''}` : faceOf(b)}
+                  onchange={(e) => {
+                    const [f, sd] = e.currentTarget.value.split(':')
+                    b.face = f as Face
+                    b.side = f === 'wall' && sd ? (sd as Side) : null
+                    changed()
+                  }}
+                >
+                  <option value="wall:">wall (not placed)</option>
+                  <option value="wall:front">front wall</option>
+                  <option value="wall:back">back wall</option>
+                  <option value="wall:left">left wall</option>
+                  <option value="wall:right">right wall</option>
                   <option value="floor">floor</option>
                   <option value="ceiling">ceiling</option>
                 </select>
@@ -282,7 +289,13 @@
                   <option value="heated">heated · {tempOf('heated')} °C</option>
                 </select>
               </td>
-              <td><input type="number" min="0" max="500" step="0.1" bind:value={b.area_m2} /></td>
+              <td>
+                {#if b.auto_area}
+                  <button class="linkish" title="Follows the room size; click to type it yourself" onclick={() => { b.area_m2 = Math.round(resolved[i] * 10) / 10; b.auto_area = false; changed() }}>{resolved[i].toFixed(1)} auto</button>
+                {:else}
+                  <input type="number" min="0" max="500" step="0.1" bind:value={b.area_m2} />
+                {/if}
+              </td>
               <td><input type="number" min="0" max="10" step="0.1" bind:value={b.u_value} /></td>
               <td><button class="x" title="Remove" onclick={() => removeBoundary(i)}>✕</button></td>
             </tr>
@@ -313,7 +326,7 @@
     <div class="row add">
       <select bind:value={presetPick}>
         <option value="">Add a surface…</option>
-        {#each ['Window', 'Outer wall', 'Floor/ceiling', 'Inner wall'] as g (g)}
+        {#each ['Window', 'Door', 'Outer wall', 'Floor/ceiling', 'Inner wall'] as g (g)}
           <optgroup label={g}>
             {#each PRESETS.filter((p) => p.group === g) as p (p.name)}
               <option value={p.name}>{p.name} (U {p.u}, {KIND_LABEL[p.kind]})</option>
@@ -323,6 +336,7 @@
       </select>
       <button onclick={addBoundary} disabled={!presetPick}>Add</button>
     </div>
+    </details>
     <h4>Temperatures behind the surfaces</h4>
     <div class="row">
       <label>Outdoors <small class="muted">({countOf('outdoor')} surface{countOf('outdoor') === 1 ? '' : 's'}, + air exchange)</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.outdoor_c} /> °C</span></label>

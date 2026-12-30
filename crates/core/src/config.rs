@@ -231,6 +231,11 @@ impl Config {
             if b.name.len() > 60 {
                 return Err("boundary names can be at most 60 characters".into());
             }
+            if let Some(t) = b.behind_c {
+                if !(t.is_finite() && (-50.0..=60.0).contains(&t)) {
+                    return Err(format!("{}: the temperature behind it must be between -50 and 60 °C", b.name));
+                }
+            }
         }
         let c = &self.electricity.currency;
         if c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_alphabetic()) {

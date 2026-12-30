@@ -4,6 +4,7 @@
 export type Insulation = 'poor' | 'average' | 'good'
 export type BoundaryKind = 'outdoor' | 'unheated' | 'heated'
 export type Face = 'wall' | 'floor' | 'ceiling'
+export type Side = 'front' | 'right' | 'back' | 'left'
 export interface Boundary {
   name: string
   kind: BoundaryKind
@@ -11,6 +12,12 @@ export interface Boundary {
   u_value: number
   /** Wall (windows and doors included), floor or ceiling; older configs leave it out. */
   face?: Face | null
+  /** Which wall, for walls placed on the box. */
+  side?: Side | null
+  /** Area follows the room size: the whole side minus the other surfaces on it. */
+  auto_area?: boolean
+  /** Own temperature behind it, °C; null = the shared one for its kind. */
+  behind_c?: number | null
 }
 export interface Surroundings {
   outdoor_c: number

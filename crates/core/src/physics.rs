@@ -167,6 +167,17 @@ pub enum Face {
     Ceiling,
 }
 
+/// Which of the four walls, looking at the room's box from the door side:
+/// front and back are `width × height`, left and right `length × height`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Front,
+    Right,
+    Back,
+    Left,
+}
+
 /// One surface of the room, e.g. "window", 2 m², U = 2.8 W/(m²·K).
 /// Parts of the room's box that no boundary describes pass no heat (as if
 /// a room at the same temperature were behind them).
@@ -180,6 +191,74 @@ pub struct Boundary {
     /// Wall, floor or ceiling; older configs don't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<Face>,
+    /// Which wall, for walls placed on the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    /// The area follows the room's size: the whole wall/floor/ceiling minus
+    /// the other surfaces on it (windows, doors). `area_m2` is ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_area: bool,
+    /// Temperature behind this surface, °C, when it differs from the shared
+    /// one for its kind (a warmer neighbour, a colder cellar).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_c: Option<f64>,
+}
+
+impl Default for Boundary {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            kind: BoundaryKind::Heated,
+            area_m2: 0.0,
+            u_value: 1.5,
+            face: None,
+            side: None,
+            auto_area: false,
+            behind_c: None,
+        }
+    }
+}
+
+impl RoomGeometry {
+    /// Area of one side of the box: a wall (`side` None = all four walls),
+    /// the floor or the ceiling.
+    pub fn face_area(&self, face: Face, side: Option<Side>) -> f64 {
+        match (face, side) {
+            (Face::Floor | Face::Ceiling, _) => self.floor_m2(),
+            (Face::Wall, Some(Side::Front | Side::Back)) => self.width_m * self.height_m,
+            (Face::Wall, Some(Side::Left | Side::Right)) => self.length_m * self.height_m,
+            (Face::Wall, None) => 2.0 * (self.width_m + self.length_m) * self.height_m,
+        }
+    }
+}
+
+/// Boundaries with `auto_area` given their real area: the whole side of the
+/// box minus every other surface on the same side.
+pub fn resolve_areas(geometry: RoomGeometry, boundaries: &[Boundary]) -> Vec<Boundary> {
+    boundaries
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let mut b = b.clone();
+            if b.auto_area {
+                let face = b.face.unwrap_or(Face::Wall);
+                let side = if face == Face::Wall { b.side } else { None };
+                let others: f64 = boundaries
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, o)| {
+                        *j != i
+                            && !o.auto_area
+                            && o.face.unwrap_or(Face::Wall) == face
+                            && (face != Face::Wall || side.is_none() || o.side == side)
+                    })
+                    .map(|(_, o)| o.area_m2.max(0.0))
+                    .sum();
+                b.area_m2 = (geometry.face_area(face, side) - others).max(0.0);
+            }
+            b
+        })
+        .collect()
 }
 
 /// Temperatures on the other side of the boundaries.
@@ -225,10 +304,10 @@ pub fn boundary_losses(
 ) -> (f64, f64) {
     let mut ua = 0.0;
     let mut weighted = 0.0;
-    for b in boundaries {
+    for b in resolve_areas(geometry, boundaries) {
         let u = (b.u_value.max(0.0)) * b.area_m2.max(0.0);
         ua += u;
-        weighted += u * s.temp(b.kind);
+        weighted += u * b.behind_c.unwrap_or_else(|| s.temp(b.kind));
     }
     let ach = (s.air_changes_per_h + extra_air_changes_per_h).max(0.0);
     let vent = AIR_W_PER_M3H_K * geometry.volume_m3() * ach;
@@ -274,15 +353,28 @@ mod tests {
     fn boundaries_weight_the_base_temperature() {
         let g = RoomGeometry { width_m: 4.0, length_m: 5.0, height_m: 2.5 }; // 50 m³
         let b = vec![
-            Boundary { name: "window".into(), kind: BoundaryKind::Outdoor, area_m2: 2.0, u_value: 3.0, face: None },
+            Boundary {
+                name: "window".into(),
+                kind: BoundaryKind::Outdoor,
+                area_m2: 2.0,
+                u_value: 3.0,
+                ..Default::default()
+            },
             Boundary {
                 name: "floor".into(),
                 kind: BoundaryKind::Unheated,
                 area_m2: 20.0,
                 u_value: 1.0,
                 face: Some(Face::Floor),
+                ..Default::default()
             },
-            Boundary { name: "ceiling".into(), kind: BoundaryKind::Heated, area_m2: 20.0, u_value: 1.0, face: None },
+            Boundary {
+                name: "ceiling".into(),
+                kind: BoundaryKind::Heated,
+                area_m2: 20.0,
+                u_value: 1.0,
+                ..Default::default()
+            },
         ];
         let s = Surroundings { outdoor_c: 0.0, unheated_c: 10.0, heated_c: 20.0, air_changes_per_h: 0.0 };
         let (ua, base) = boundary_losses(g, &b, &s, 0.0);
@@ -292,6 +384,59 @@ mod tests {
         let (ua_airing, base_airing) = boundary_losses(g, &b, &s, AIRING_AIR_CHANGES_PER_H);
         assert!(ua_airing > ua + 150.0, "{ua_airing}");
         assert!(base_airing < base - 5.0, "{base_airing}");
+    }
+
+    #[test]
+    fn auto_walls_take_the_rest_of_their_side() {
+        let g = RoomGeometry { width_m: 4.0, length_m: 5.0, height_m: 2.5 };
+        let b = vec![
+            Boundary {
+                name: "front wall".into(),
+                kind: BoundaryKind::Outdoor,
+                u_value: 1.0,
+                face: Some(Face::Wall),
+                side: Some(Side::Front),
+                auto_area: true,
+                area_m2: 999.0,
+                ..Default::default()
+            },
+            Boundary {
+                name: "window".into(),
+                kind: BoundaryKind::Outdoor,
+                area_m2: 2.0,
+                u_value: 3.0,
+                face: Some(Face::Wall),
+                side: Some(Side::Front),
+                ..Default::default()
+            },
+            // On another wall: doesn't reduce the front wall.
+            Boundary {
+                name: "door".into(),
+                area_m2: 1.8,
+                face: Some(Face::Wall),
+                side: Some(Side::Left),
+                ..Default::default()
+            },
+            Boundary {
+                name: "floor".into(),
+                kind: BoundaryKind::Unheated,
+                u_value: 1.0,
+                face: Some(Face::Floor),
+                auto_area: true,
+                behind_c: Some(4.0),
+                ..Default::default()
+            },
+        ];
+        let r = resolve_areas(g, &b);
+        assert!((r[0].area_m2 - 8.0).abs() < 1e-9, "{}", r[0].area_m2); // 10 − 2
+        assert!((r[3].area_m2 - 20.0).abs() < 1e-9);
+        let s = Surroundings { outdoor_c: 0.0, unheated_c: 10.0, heated_c: 20.0, air_changes_per_h: 0.0 };
+        let (ua, base) = boundary_losses(g, &b, &s, 0.0);
+        // 8·1 + 2·3 + 1.8·1.5 + 20·1
+        assert!((ua - 36.7).abs() < 1e-9, "{ua}");
+        // The floor's own 4 °C wins over the shared 10 °C for unheated space.
+        let want = (8.0 * 0.0 + 6.0 * 0.0 + 2.7 * 20.0 + 20.0 * 4.0) / 36.7;
+        assert!((base - want).abs() < 1e-9, "{base}");
     }
 
     #[test]
