@@ -1,11 +1,27 @@
 <script lang="ts">
   import Flame from './Flame.svelte'
-  import { comparisons, fmtDuration } from './fun'
+  import { comparisons, fmtDuration, fmtWorkStat } from './fun'
   import type { ProviderStatus, Reading, Snapshot } from './types'
 
   import { ApiError, getToken, observeRoom, setActivity, startProvider } from './api'
 
   let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
+
+  const MODE_ICON: Record<string, string> = { heat: '🔥', science: '🧬', mining: '⛏️' }
+  /** What the workload is doing right now, for a line under the big number. */
+  const working = $derived.by(() => {
+    const wl = snap?.workload
+    if (!wl || wl.mode === 'off') return null
+    const mi = wl.modes?.find((x) => x.mode === wl.mode)
+    const first = (wl.stats ?? mi?.stats ?? [])[0]
+    const parts = [`${MODE_ICON[wl.mode] ?? ''} ${wl.workload ?? (wl.mode === 'heat' ? 'Heat load' : wl.mode)}`.trim()]
+    if (wl.state !== 'running') parts.push(wl.state)
+    else if (first) {
+      const f = fmtWorkStat(first.id, first.value, first.unit)
+      parts.push(`${f.value} ${f.unit}`.trim())
+    } else if (wl.mode === 'heat') parts.push(`${wl.intensity_pct} %`)
+    return { mode: wl.mode, state: wl.state, text: parts.join(' · ') }
+  })
 
   // Clicking an unavailable sensor source offers to start or install it.
   let provOpen = $state<string | null>(null)
@@ -108,6 +124,11 @@
         <div class="breakdown muted num">
           components {w(snap.heat.components_w)} W · rest ~{w(snap.heat.rest_w)} W · PSU loss ~{w(snap.heat.psu_loss_w)} W
         </div>
+        {#if working}
+          <a class="working" href="#workload/{working.mode}">
+            <span class={['dot', working.state]}></span>{working.text}
+          </a>
+        {/if}
       </div>
     </section>
 
@@ -137,7 +158,7 @@
         </div>
         <div class="muted small">
           {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
-          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h
+          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h · <a class="edit" href="#settings/walls" title="Walls, windows and what's behind them">edit room</a>
         </div>
         {#if snap.room.sensor_estimate}
           <div class="muted small est-line">
@@ -247,6 +268,14 @@
   .unit { font-size: 2rem; margin-left: 6px; }
   .big .est { font-size: 0.9rem; font-weight: 500; -webkit-text-fill-color: var(--muted); color: var(--muted); margin-left: 10px; vertical-align: super; }
   .breakdown { margin-top: 8px; font-size: 0.9rem; }
+  .working { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); color: var(--text); text-decoration: none; font-size: 0.9rem; }
+  .working:hover { border-color: var(--ember); }
+  .working .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .working .dot.running { background: #4caf50; }
+  .working .dot.paused { background: #e0a030; }
+  .working .dot.failed { background: #e05050; }
+  .edit { color: var(--muted); }
+  .edit:hover { color: var(--ember); }
 
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
   .value { font-size: 1.9rem; font-weight: 700; margin-bottom: 4px; }

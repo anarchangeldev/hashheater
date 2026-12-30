@@ -141,6 +141,9 @@
 
   onMount(() => {
     if (live) loadFromCore()
+    // #settings/walls opens the page at that section.
+    const sub = location.hash.split('/')[1]
+    if (sub) setTimeout(() => jump(sub), 50)
   })
   $effect(() => {
     if (live && !core) loadFromCore()
