@@ -69,6 +69,12 @@
     CLEAN: 'cleaning up',
     DUMP: 'dropped',
   }
+  /** Total compute time: the client's count covers earlier runs; add the current one since its core started. */
+  const ranFor = (u: FoldingUnit) => {
+    const now = u.state === 'RUN' && !u.pause_reason && u.start_time ? (Date.now() - Date.parse(u.start_time)) / 1000 : 0
+    const total = (u.run_time_s ?? 0) + Math.max(0, now)
+    return total > 0 ? total : null
+  }
   const stateText = (u: FoldingUnit) => (u.pause_reason ? `paused: ${u.pause_reason}` : (STATE[u.state] ?? u.state.toLowerCase()))
 
   // Client installed but not running: start it from here.
@@ -213,7 +219,7 @@
       {#if fd.units.length}
         <table>
           <thead>
-            <tr><th>Project</th><th>On</th><th>State</th><th class="prog">Progress</th><th class="r">PPD</th><th class="r">ETA</th><th class="r">Credit</th><th class="r">Running for</th></tr>
+            <tr><th>Project</th><th>On</th><th>State</th><th class="prog">Progress</th><th class="r">PPD</th><th class="r">ETA</th><th class="r">Credit</th><th class="r" title="Time the unit has been computed, all runs together">Computed for</th></tr>
           </thead>
           <tbody>
             {#each fd.units as u, i (u.number ?? i)}
@@ -231,7 +237,7 @@
                 <td class="r num">{u.ppd ? big(u.ppd) : '—'}</td>
                 <td class="r num">{dur(u.eta_s)}</td>
                 <td class="r num">{u.credit != null ? big(u.credit) : '—'}</td>
-                <td class="r num">{dur(u.run_time_s)}</td>
+                <td class="r num">{dur(ranFor(u))}</td>
               </tr>
             {/each}
           </tbody>

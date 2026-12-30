@@ -166,6 +166,8 @@ export interface FoldingUnit {
   ppd: number
   credit: number | null
   run_time_s: number | null
+  /** When the core last started on it (ISO, UTC). */
+  start_time: string | null
   deadline_s: number | null
   timeout_s: number | null
 }

@@ -425,8 +425,11 @@ pub struct UnitDetail {
     pub ppd: f64,
     /// Base points for the unit.
     pub credit: Option<f64>,
-    /// Seconds the unit has run.
+    /// Seconds the unit has run, as the client last counted them (it
+    /// updates this only now and then).
     pub run_time_s: Option<f64>,
+    /// When the core last started on it (ISO 8601, UTC), if running.
+    pub start_time: Option<String>,
     /// Seconds from assignment until the unit expires / earns no bonus.
     pub deadline_s: Option<f64>,
     pub timeout_s: Option<f64>,
@@ -527,6 +530,7 @@ fn summarize(state: &Value) -> ClientView {
                 ppd: u["ppd"].as_f64().unwrap_or(0.0),
                 credit: a["credit"].as_f64(),
                 run_time_s: u["run_time"].as_f64(),
+                start_time: u["start_time"].as_str().map(str::to_string),
                 deadline_s: a["deadline"].as_f64(),
                 timeout_s: a["timeout"].as_f64(),
             }
