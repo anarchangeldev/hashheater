@@ -153,9 +153,11 @@ pub enum FoldDevices {
     Client,
 }
 
-/// The client config that makes its groups fold on `devices`, or `None` if
-/// they already do (or `devices` leaves it to the client). Every group is
-/// listed: the client deletes named groups missing from `config.groups`.
+/// The client config that makes the default group fold on `devices`, or
+/// `None` if it already does (or `devices` leaves it to the client). Other
+/// groups are the user's own: listed unchanged (`{}`), because the client
+/// deletes named groups missing from `config.groups`. The client merges
+/// these keys into each group's config, so its other settings stay.
 fn resource_config(state: &Value, devices: FoldDevices) -> Option<Value> {
     let (want_cpu, want_gpu) = match devices {
         FoldDevices::Client => return None,
@@ -172,9 +174,17 @@ fn resource_config(state: &Value, devices: FoldDevices) -> Option<Value> {
             m.iter().filter(|(_, g)| g["supported"].as_bool().unwrap_or(false)).map(|(id, _)| id.as_str()).collect()
         })
         .unwrap_or_default();
+    // GPU only on a machine without one would fold nothing: leave it.
+    if want_gpu && !want_cpu && supported.is_empty() {
+        return None;
+    }
     let mut out = serde_json::Map::new();
     let mut changed = false;
     for (name, g) in groups {
+        if !name.is_empty() {
+            out.insert(name.clone(), json!({}));
+            continue;
+        }
         let cfg = &g["config"];
         let cpus_now = cfg["cpus"].as_u64().unwrap_or(0);
         // Keep the user's thread count; when turning the CPU on, all but one.
@@ -191,7 +201,8 @@ fn resource_config(state: &Value, devices: FoldDevices) -> Option<Value> {
             }
         }
         let gpus = Value::Object(gpus);
-        changed |= cpus != cpus_now || gpus != cfg["gpus"];
+        let gpus_now = if cfg["gpus"].is_object() { cfg["gpus"].clone() } else { json!({}) };
+        changed |= cpus != cpus_now || gpus != gpus_now;
         out.insert(name.clone(), json!({ "cpus": cpus, "gpus": gpus }));
     }
     changed.then(|| json!({ "groups": out }))
@@ -1173,11 +1184,18 @@ mod tests {
         let mut off = s.clone();
         off["groups"][""]["config"]["cpus"] = json!(0);
         assert_eq!(resource_config(&off, FoldDevices::Auto).unwrap()["groups"][""]["cpus"], 15);
-        // A named group is always listed (the client deletes missing ones).
-        let mut two = s.clone();
+        // Named groups are listed but left alone (the client deletes missing ones).
+        let mut two = off.clone();
         two["groups"]["night"] = json!({"config": {"cpus": 0, "gpus": {}}});
         let c = resource_config(&two, FoldDevices::Auto).unwrap();
-        assert!(c["groups"]["night"].is_object() && c["groups"][""].is_object());
+        assert_eq!(c["groups"]["night"], json!({}));
+        assert_eq!(c["groups"][""]["cpus"], 15);
+        // No GPU: a missing "gpus" key counts as none, so nothing is resent.
+        let mut cpu_only = s.clone();
+        cpu_only["info"]["gpus"] = json!({});
+        cpu_only["groups"][""]["config"].as_object_mut().unwrap().remove("gpus");
+        assert_eq!(resource_config(&cpu_only, FoldDevices::Auto), None);
+        assert_eq!(resource_config(&cpu_only, FoldDevices::Gpu), None, "GPU only without a GPU: leave it");
     }
 
     #[test]
