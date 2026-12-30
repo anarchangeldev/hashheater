@@ -336,17 +336,19 @@ mod tests {
     #[test]
     fn a_door_alone_keeps_the_simple_model() {
         use crate::physics::{BoundaryKind, Face, Side};
-        let mut r = RoomConfig::default();
-        r.boundaries = vec![Boundary {
-            name: "door".into(),
-            kind: BoundaryKind::Heated,
-            area_m2: 1.8,
-            u_value: 2.0,
-            face: Some(Face::Wall),
-            side: Some(Side::Front),
-            opening: true,
+        let mut r = RoomConfig {
+            boundaries: vec![Boundary {
+                name: "door".into(),
+                kind: BoundaryKind::Heated,
+                area_m2: 1.8,
+                u_value: 2.0,
+                face: Some(Face::Wall),
+                side: Some(Side::Front),
+                opening: true,
+                ..Default::default()
+            }],
             ..Default::default()
-        }];
+        };
         assert!(!r.uses_boundaries());
         let simple = RoomConfig::default().thermal(RoomActivity::default());
         let t = r.thermal(RoomActivity::default());
