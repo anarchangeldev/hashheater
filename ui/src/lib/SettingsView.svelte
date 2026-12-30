@@ -198,6 +198,7 @@
     push()
   }
 
+  const jump = (id: string) => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   function reset() {
     resetSettings()
     changed()
@@ -205,7 +206,18 @@
 </script>
 
 <div class="settings" oninput={changed} onchange={changed}>
-  <section class="card">
+  <nav class="jump" aria-label="Settings sections">
+    <button onclick={() => jump('room')}>Room</button>
+    <button onclick={() => jump('temps')}>Temperatures</button>
+    <button onclick={() => jump('walls')}>Walls</button>
+    <button onclick={() => jump('sensor')}>Sensor</button>
+    <button onclick={() => jump('power')}>Electricity</button>
+    <button onclick={() => jump('pc')}>This PC</button>
+    <button onclick={() => jump('token')}>Token</button>
+    <button onclick={() => jump('fleet')}>Fleet</button>
+    <button onclick={() => jump('about')}>About</button>
+  </nav>
+  <section class="card" id="set-room">
     <h3>🏠 Room</h3>
     <div class="row">
       <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
@@ -233,7 +245,7 @@
     <p class="muted small">Only a first guess. With calibration HashHeater learns your room from measurements.</p>
   </section>
 
-  <section class="card">
+  <section class="card" id="set-temps">
     <h3>🌡️ Temperatures</h3>
     <div class="row">
       {#if settings.boundaries.length}
@@ -246,7 +258,7 @@
     <p class="muted small">"Without the PC" is a starting guess, not a fixed truth. Use <b>📍 Correct</b> on the Room card to tell HashHeater the real temperature right now.</p>
   </section>
 
-  <section class="card">
+  <section class="card" id="set-walls">
     <h3>🧱 Walls, windows and surroundings</h3>
     <p class="muted small">Describe what's around the room: windows, outer walls, the floor over a cellar, a heated flat above… HashHeater then works out the heat loss and where the room settles without the PC, instead of the guesses above.</p>
     {#if settings.boundaries.length}
@@ -326,7 +338,7 @@
     <p class="muted small">Outdoor temperature from the weather and calibration from your 📍 corrections are coming; until then these are your estimates.</p>
   </section>
 
-  <section class="card">
+  <section class="card" id="set-sensor">
     <h3>🌡️ Room temperature from a sensor</h3>
     <p class="muted small">No thermometer? Pick a built-in sensor that follows the room (often the coolest board sensor, near the case intake). Every 📍 Correct teaches HashHeater how far it reads from the real room. Always shown as an estimate.</p>
     <div class="row">
@@ -345,7 +357,7 @@
     {/if}
   </section>
 
-  <section class="card">
+  <section class="card" id="set-power">
     <h3>⚡ Electricity</h3>
     <div class="row">
       <label>Price per kWh <span><input type="number" min="0" step="0.01" bind:value={settings.price_per_kwh} /></span></label>
@@ -355,7 +367,7 @@
   </section>
 
   {#if settings.pc}
-    <section class="card">
+    <section class="card" id="set-pc">
       <h3>🖥️ This PC</h3>
       <div class="row">
         <label>PSU efficiency <span><input type="number" min="50" max="100" step="1" value={Math.round(settings.pc.psu_efficiency * 100)} oninput={(e) => settings.pc && (settings.pc.psu_efficiency = Number(e.currentTarget.value) / 100)} /> %</span></label>
@@ -367,7 +379,7 @@
   {/if}
 
   {#if live && !tokenFromApp()}
-    <section class="card">
+    <section class="card" id="set-token">
       <h3>🔑 API token</h3>
       <p class="muted small">Needed to save settings from a browser. Run <code>hashheater token</code> and paste it here. It stays in this browser only.</p>
       <div class="row">
@@ -377,12 +389,12 @@
     </section>
   {/if}
 
-  <section class="card">
+  <section class="card" id="set-fleet">
     <h3>🌐 Fleet</h3>
     <p class="muted small">See all HashHeaters in your home together. Turn it on or off in the <a href="#fleet">Fleet</a> tab.</p>
   </section>
 
-  <section class="card">
+  <section class="card" id="set-about">
     <h3>ℹ️ About</h3>
     <p class="muted">HashHeater <button class="ver" title={devMode ? 'Developer mode is on' : ''} onclick={versionClick}>{version ?? 'demo'}</button>{#if devMode}<span class="devtag">dev</span>{/if}</p>
     <p class="muted small">Open source (MIT) · <a href="https://github.com/anarchangeldev/hashheater" target="_blank" rel="noreferrer">github.com/anarchangeldev/hashheater</a></p>
@@ -400,7 +412,7 @@
   </section>
 
   {#if devMode}
-    <section class="card">
+    <section class="card" id="set-dev">
       <h3>🛠️ Developer</h3>
       <div class="row">
         {#each DEV_LINKS as l (l.path)}
@@ -426,6 +438,10 @@
 </div>
 
 <style>
+  .jump { position: sticky; top: 0; z-index: 2; display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 0; background: var(--bg, #120c09); }
+  .jump button { font: inherit; font-size: 0.8rem; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 3px 11px; cursor: pointer; }
+  .jump button:hover { color: var(--text); }
+  section[id] { scroll-margin-top: 52px; }
   .settings { display: grid; gap: 16px; max-width: 760px; padding-top: 16px; }
   .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
   label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); min-width: 150px; }

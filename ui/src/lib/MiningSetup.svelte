@@ -387,50 +387,6 @@
     {#if remote}
       <p class="muted">Mining is set up on that machine itself — wallets and miner paths stay private there.</p>
     {:else}
-      <div class="grid">
-        <fieldset>
-          <legend>Choosing the profile</legend>
-          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({nameOf(cfg.selected) || 'first ready'})</label>
-          <label class="row"><input type="radio" bind:group={cfg.switching} value="auto" /> Automatically: the most profitable ready profile</label>
-          {#if cfg.switching === 'auto'}
-            <div class="form small-form">
-              <label><span>Switch at most every</span><input type="number" min="1" max="1440" bind:value={cfg.auto.min_minutes} /> <span class="muted">min</span></label>
-              <label><span>Only for a gain of at least</span><input type="number" min="0" max="100" bind:value={cfg.auto.min_gain_pct} /> <span class="muted">%</span></label>
-              <label class="row"><input type="checkbox" bind:checked={cfg.auto.subtract_power} /> Rank by profit after electricity (off: by earnings alone — the heat is wanted anyway)</label>
-            </div>
-          {/if}
-        </fieldset>
-        <fieldset>
-          <legend>Processor too</legend>
-          <label class="row"><input type="checkbox" bind:checked={cfg.cpu_lane.enabled} /> Run a CPU profile next to the graphics card's</label>
-          <p class="muted small">
-            CPU-only profiles (XMRig, or a custom miner set to the processor) then run in their own lane, at the same time as
-            the main profile. Off: one miner at a time.
-          </p>
-          {#if cfg.cpu_lane.enabled}
-            <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="manual" /> By hand:
-              <select bind:value={cfg.cpu_lane.selected}>
-                <option value={null}>first ready</option>
-                {#each cfg.profiles.filter(cpuOnly) as p (p.id)}<option value={p.id}>{p.name || p.id}</option>{/each}
-              </select>
-            </label>
-            <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="auto" /> Automatically: the most profitable CPU profile</label>
-            {#if !cfg.profiles.some(cpuOnly)}<p class="warn small">No CPU profile yet: add “Monero on the CPU” below.</p>{/if}
-          {/if}
-        </fieldset>
-        <fieldset>
-          <legend>Live prices</legend>
-          <label class="row"><input type="checkbox" bind:checked={cfg.prices.enabled} /> Fetch public price lists</label>
-          <p class="muted small">
-            Every {cfg.prices.refresh_min} min HashHeater reads the public NiceHash or zpool price list (only those your
-            profiles use) and the BTC price from CoinGecko. Nothing about this PC or your wallet is sent.
-          </p>
-          <div class="form small-form">
-            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
-          </div>
-        </fieldset>
-      </div>
-
       <h4>Profiles</h4>
       <p class="muted small">
         HashHeater never downloads miners: get one from its official release page, unzip it and enter the path to the
@@ -535,6 +491,51 @@
         {#each TEMPLATES as t (t.label)}<button class="ghost small" title={t.hint} onclick={() => add(t)} disabled={busy || cfg.profiles.length >= 16}>{t.label}</button>{/each}
       </div>
       {#if lastHint}<p class="muted small">{lastHint}</p>{/if}
+      <h4>How it runs</h4>
+      <div class="grid">
+        <fieldset>
+          <legend>Choosing the profile</legend>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({nameOf(cfg.selected) || 'first ready'})</label>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="auto" /> Automatically: the most profitable ready profile</label>
+          {#if cfg.switching === 'auto'}
+            <div class="form small-form">
+              <label><span>Switch at most every</span><input type="number" min="1" max="1440" bind:value={cfg.auto.min_minutes} /> <span class="muted">min</span></label>
+              <label><span>Only for a gain of at least</span><input type="number" min="0" max="100" bind:value={cfg.auto.min_gain_pct} /> <span class="muted">%</span></label>
+              <label class="row"><input type="checkbox" bind:checked={cfg.auto.subtract_power} /> Rank by profit after electricity (off: by earnings alone — the heat is wanted anyway)</label>
+            </div>
+          {/if}
+        </fieldset>
+        <fieldset>
+          <legend>Processor too</legend>
+          <label class="row"><input type="checkbox" bind:checked={cfg.cpu_lane.enabled} /> Run a CPU profile next to the graphics card's</label>
+          <p class="muted small">
+            CPU-only profiles (XMRig, or a custom miner set to the processor) then run in their own lane, at the same time as
+            the main profile. Off: one miner at a time.
+          </p>
+          {#if cfg.cpu_lane.enabled}
+            <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="manual" /> By hand:
+              <select bind:value={cfg.cpu_lane.selected}>
+                <option value={null}>first ready</option>
+                {#each cfg.profiles.filter(cpuOnly) as p (p.id)}<option value={p.id}>{p.name || p.id}</option>{/each}
+              </select>
+            </label>
+            <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="auto" /> Automatically: the most profitable CPU profile</label>
+            {#if !cfg.profiles.some(cpuOnly)}<p class="warn small">No CPU profile yet: add “Monero on the CPU” below.</p>{/if}
+          {/if}
+        </fieldset>
+        <fieldset>
+          <legend>Live prices</legend>
+          <label class="row"><input type="checkbox" bind:checked={cfg.prices.enabled} /> Fetch public price lists</label>
+          <p class="muted small">
+            Every {cfg.prices.refresh_min} min HashHeater reads the public NiceHash or zpool price list (only those your
+            profiles use) and the BTC price from CoinGecko. Nothing about this PC or your wallet is sent.
+          </p>
+          <div class="form small-form">
+            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
+          </div>
+        </fieldset>
+      </div>
+
       <button class="primary" onclick={() => save()} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>
       {#if message}<p class="warn">{message}</p>{/if}
     {/if}

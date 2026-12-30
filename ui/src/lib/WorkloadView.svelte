@@ -165,7 +165,7 @@
     <section class="hero">
       <div>
         {#if w.state === 'running'}
-          <div class="big num">{added != null ? `+${Math.round(added)} W` : 'Heating'}</div>
+          <div class="big num">{added != null ? `+${Math.round(added)} W` : w.mode === 'science' ? 'Folding' : w.mode === 'mining' ? 'Mining' : 'Heating'}</div>
           <p class="muted">
             {w.workload} · {Math.round(w.effective_pct)} %{#if Math.abs(w.effective_pct - w.intensity_pct) >= 1}<span> → {Math.round(w.intensity_pct)} %</span>{/if}
             {#if w.since} · for {since(w.since)}{/if}

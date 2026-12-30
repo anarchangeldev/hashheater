@@ -164,7 +164,7 @@
     </div>
     {#if ready}
       <p class="ok">
-        ✓ {info.workload} found{#if active && w?.running} — folding{:else if active} — waiting for the guard{:else} — paused until you pick Science{/if}.
+        ✓ {info.workload} found{' — '}{#if active && w?.running}folding{:else if active}waiting for the guard{:else}paused until you pick Science{/if}.
       </p>
       {#if stats.length}
         <ul class="stats">
