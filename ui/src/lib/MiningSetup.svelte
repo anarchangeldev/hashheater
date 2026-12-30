@@ -426,7 +426,7 @@
             profiles use) and the BTC price from CoinGecko. Nothing about this PC or your wallet is sent.
           </p>
           <div class="form small-form">
-            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} /> <span class="muted">min</span></label>
+            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
           </div>
         </fieldset>
       </div>
@@ -574,6 +574,8 @@
   .small-form label { grid-template-columns: 190px 90px auto; }
   .small-form label.row { display: flex; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  fieldset label.row { flex-wrap: nowrap; align-items: flex-start; font-size: 0.9rem; line-height: 1.35; }
+  fieldset label.row > input[type='checkbox'], fieldset label.row > input[type='radio'] { flex: none; margin: 2px 0 0; }
   .row input:not([type='checkbox']):not([type='radio']) { flex: 1; }
   .add { margin-top: 10px; }
   input, select { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; min-width: 0; }
