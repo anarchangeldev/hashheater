@@ -9,8 +9,13 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct RoomConfig {
     /// What the room is called ("Office"). Shown to the fleet, which groups
-    /// machines in the same room together. Empty = not named.
+    /// machines in the same room together, and machines in the same room
+    /// count each other's heat. Empty = not named.
     pub name: String,
+    /// This machine isn't in a heated room right now (a laptop at work):
+    /// its heat counts for no room and it counts no one else's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
     pub geometry: RoomGeometry,
     pub insulation: Insulation,
     pub construction: Construction,
@@ -46,6 +51,7 @@ impl Default for RoomConfig {
     fn default() -> Self {
         Self {
             name: String::new(),
+            away: false,
             geometry: RoomGeometry { width_m: 3.5, length_m: 5.0, height_m: 3.0 },
             insulation: Insulation::Average,
             construction: Construction::Medium,
@@ -78,7 +84,7 @@ pub struct RoomActivity {
 /// One extra heat source currently counted by the model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HeatSource {
-    /// "space_heater", "people", "cat"
+    /// "space_heater", "people", "cat", "fleet" (other machines in the room)
     pub source: &'static str,
     pub watts: f64,
 }
@@ -93,6 +99,16 @@ pub struct Thermal {
     pub extra_heat_w: f64,
     /// What `extra_heat_w` is made of, for an honest breakdown in the UI.
     pub sources: Vec<HeatSource>,
+}
+
+impl Thermal {
+    /// Count one more heat source (e.g. other machines in the room).
+    pub fn add(&mut self, source: &'static str, watts: f64) {
+        if watts > 0.0 && watts.is_finite() {
+            self.extra_heat_w += watts;
+            self.sources.push(HeatSource { source, watts });
+        }
+    }
 }
 
 impl RoomConfig {

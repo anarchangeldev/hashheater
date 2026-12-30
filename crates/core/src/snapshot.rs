@@ -10,6 +10,12 @@ pub struct RoomState {
     /// The room's name; empty when it isn't named.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// This machine isn't in a heated room right now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
+    /// Other machines of the fleet in the same room, whose heat is counted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<RoomPeer>,
     pub width_m: f64,
     pub length_m: f64,
     pub height_m: f64,
@@ -28,6 +34,13 @@ pub struct RoomState {
     /// Room temperature estimated from a built-in sensor, if one is set up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensor_estimate: Option<SensorEstimate>,
+}
+
+/// Another machine heating the same room.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RoomPeer {
+    pub name: String,
+    pub heat_w: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,6 +104,7 @@ impl Snapshot {
 
     /// `room_c` is the current room temperature: measured if a thermometer
     /// is available, otherwise the model's own estimate.
+    #[allow(clippy::too_many_arguments)] // one place builds it; a struct would only rename them
     pub fn build(
         ts: f64,
         demo: bool,
@@ -99,10 +113,12 @@ impl Snapshot {
         config: &Config,
         room_c: f64,
         activity: RoomActivity,
+        peers: &[RoomPeer],
     ) -> Self {
         let heat = heat::summarize(&devices, &config.heat);
         let r = &config.room;
-        let th = r.thermal(activity);
+        let mut th = r.thermal(activity);
+        th.add("fleet", peers.iter().map(|p| p.heat_w).sum());
         let rs = &config.room_sensor;
         let sensor_estimate = rs.sensor_id.as_ref().and_then(|id| {
             find_temperature(&devices, id).map(|(label, sensor_c)| SensorEstimate {
@@ -123,6 +139,8 @@ impl Snapshot {
             heat,
             room: RoomState {
                 name: r.name.trim().to_string(),
+                away: r.away,
+                peers: peers.to_vec(),
                 width_m: r.geometry.width_m,
                 length_m: r.geometry.length_m,
                 height_m: r.geometry.height_m,
@@ -150,7 +168,7 @@ mod tests {
         use crate::config::{Config, RoomActivity};
         let cfg = Config::default();
         let act = RoomActivity { people: 2, cat: true, space_heater: true, ..Default::default() };
-        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act);
+        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[]);
         assert!(s.room.other_heat_w > 2000.0);
         let r = s.redacted_for_network();
         assert_eq!(r.room.activity.people, 0);
@@ -163,7 +181,7 @@ mod tests {
     fn folding_identity_is_shown_to_the_network() {
         use crate::config::{Config, RoomActivity};
         use crate::workload::{ClientIdentity, Mode, ModeInfo};
-        let mut s = Snapshot::build(0.0, false, vec![], vec![], &Config::default(), 20.0, RoomActivity::default());
+        let mut s = Snapshot::build(0.0, false, vec![], vec![], &Config::default(), 20.0, RoomActivity::default(), &[]);
         s.workload.modes.push(ModeInfo {
             mode: Mode::Science,
             availability: crate::sensors::Availability::Available,

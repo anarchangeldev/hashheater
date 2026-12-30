@@ -61,7 +61,10 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
-    let engine = engine.with_config_path(config_path.clone());
+    let members = fleet.clone();
+    let engine = engine
+        .with_config_path(config_path.clone())
+        .with_members(Box::new(move || members.fleet().map(|f| f.members()).unwrap_or_default()));
     let observation = engine.observation();
     let activity = engine.activity();
     // Who's in the room survives a restart (airing and the heater don't).

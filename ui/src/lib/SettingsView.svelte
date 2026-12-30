@@ -252,7 +252,8 @@
     <div class="row">
       <label>Name <span><input maxlength="40" placeholder="e.g. Office" bind:value={settings.room_name} /></span></label>
     </div>
-    <p class="muted small">Other HashHeaters in your fleet see the name and group the machines in the same room together.</p>
+    <p class="muted small">Other HashHeaters in your fleet see the name. Machines with the same room name are grouped together and count each other's heat (set people and the cat on one of them only).</p>
+    <label class="inline-check"><input type="checkbox" bind:checked={settings.room_away} /> This machine isn't in a heated room right now (e.g. a laptop at work)</label>
     <div class="row">
       <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
       <label>Length <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
@@ -522,11 +523,12 @@
 
 <style>
   .scan { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
-  label.filebtn { display: inline-block; min-width: 0; color: var(--text); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer; }
+  label.filebtn { display: inline-block; min-width: 0; color: var(--text); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
   .filebtn:hover { border-color: var(--ember); }
   .filebtn input { display: none; }
   .scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
   label.inline-check { flex-direction: row; gap: 8px; align-items: center; margin: 8px 0; color: var(--text); }
+  label.inline-check input { width: auto; padding: 0; }
   .jump { position: sticky; top: 0; z-index: 2; display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 0; background: var(--bg, #120c09); }
   .jump button { font: inherit; font-size: 0.8rem; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 3px 11px; cursor: pointer; }
   .jump button:hover { color: var(--text); }

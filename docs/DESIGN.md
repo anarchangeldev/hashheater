@@ -166,12 +166,19 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 ### Phase 6 — Room intelligence
 - 🔴 Online calibration of the room model (RLS / Kalman), confidence in UI
 - 🟠 Two-node model (air + walls)
-- 🔴 Separate boundaries instead of one base temperature: outdoors (outer
+- ✅ Separate boundaries instead of one base temperature: outdoors (outer
   walls + windows), unheated space (cellar/attic), heated neighbours — each
-  with its own area and loss; a cold cellar under a large floor can be the
-  biggest loss
-- 🔴 Machines in the same room: the room model uses the fleet's total heat
-  for all members assigned to that room, not just this machine's
+  with its own area, loss and optionally its own temperature; a clickable
+  room box (walls, floor, ceiling, windows and doors on their wall); used
+  once at least half the box is described
+- ✅ Room scan import: RoomPlan JSON (iPhone/iPad LiDAR), read in the page
+- 🟠 Scan import: RoomPlan USDZ and IFC (need sample files first)
+- ✅ Machines in the same room: a room name; machines with the same name
+  count each other's heat; "away" for a machine that heats no room
+- 🟠 Shared room description: take the room from another machine in the
+  same room instead of describing it twice (with fleet pairing)
+- 🟠 Which room a machine is in from its location (geo / network): tricky
+  when several rooms share one location, so it suggests and asks
 - 🟠 Other heat sources (space heater, radiator, people) as on/off inputs,
   recorded with every correction so calibration isn't fooled by them
 - 🔴 Outdoor temperature from Open-Meteo (location in config)
@@ -208,6 +215,7 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 - 🟠 Plugin system for miners, sensors and integrations
 
 ### Phase 12 — Fleet
-- 🟠 mDNS discovery, household overview, apartment map
+- ✅ mDNS discovery, household overview grouped by room
+- 🟠 Apartment map
 - 🟢 Fleet thermostat: split the load across machines
 - ⚪ Anonymous public community stats

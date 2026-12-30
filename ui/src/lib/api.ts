@@ -54,6 +54,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 export interface CoreConfig {
   room: {
     name?: string
+    away?: boolean
     geometry: { width_m: number; length_m: number; height_m: number }
     insulation: Insulation
     construction: Construction
@@ -272,6 +273,7 @@ export function fromCore(c: CoreConfig): Settings {
   return {
     room: { ...c.room.geometry },
     room_name: c.room.name ?? '',
+    room_away: c.room.away ?? false,
     insulation: c.room.insulation,
     construction: c.room.construction,
     base_c: c.room.base_c,
@@ -293,6 +295,7 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
       // Keep what this page doesn't edit (people/cat heat, presence…).
       ...base.room,
       name: s.room_name.trim(),
+      away: s.room_away,
       geometry: { ...s.room },
       insulation: s.insulation,
       construction: s.construction,

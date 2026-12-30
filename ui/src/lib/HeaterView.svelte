@@ -158,7 +158,7 @@
         </div>
         <div class="muted small">
           {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
-          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h · <a class="edit" href="#settings/walls" title="Walls, windows and what's behind them">edit room</a>
+          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{#if snap.room.name} · {snap.room.name}{/if} · <a class="edit" href="#settings/walls" title="Walls, windows and what's behind them">edit room</a>
         </div>
         {#if snap.room.sensor_estimate}
           <div class="muted small est-line">
@@ -182,6 +182,11 @@
             <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
           {/if}
           {#if correctMsg}<div class="small note">{correctMsg}</div>{/if}
+          {#if snap.room.away}
+            <div class="small muted">Away: this machine heats no room right now (Settings → Room).</div>
+          {:else if snap.room.peers?.length}
+            <div class="small muted">Also heating this room: {snap.room.peers.map((p) => `${p.name} ${Math.round(p.heat_w)} W`).join(', ')}</div>
+          {/if}
           {#if snap.room.activity}
             <div class="acts">
               <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>
@@ -268,7 +273,7 @@
   .unit { font-size: 2rem; margin-left: 6px; }
   .big .est { font-size: 0.9rem; font-weight: 500; -webkit-text-fill-color: var(--muted); color: var(--muted); margin-left: 10px; vertical-align: super; }
   .breakdown { margin-top: 8px; font-size: 0.9rem; }
-  .working { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); color: var(--text); text-decoration: none; font-size: 0.9rem; }
+  .working { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--text); text-decoration: none; font-size: 0.9rem; }
   .working:hover { border-color: var(--ember); }
   .working .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .working .dot.running { background: #4caf50; }

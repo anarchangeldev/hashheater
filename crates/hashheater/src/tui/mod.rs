@@ -700,7 +700,8 @@ mod tests {
         let mut hub = SensorHub::simulated();
         hub.poll();
         let devices = hub.poll();
-        let snap = Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.5, Default::default());
+        let snap =
+            Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.5, Default::default(), &[]);
         let (_tx, latest) = tokio::sync::watch::channel(None);
         App {
             latest,

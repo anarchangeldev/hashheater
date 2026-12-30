@@ -51,6 +51,8 @@
   }
   const poly = (pts: Pt[]) => pts.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' ')
   function labelAt(s: Spot): Pt {
+    // Side walls: near the front edge, where they're tallest, above the doors.
+    if (s.side === 'left' || s.side === 'right') return at(s, 0.22, 0.8)
     return at(s, 0.5, s.face === 'wall' ? 0.9 : 0.5)
   }
   const here = (s: Spot) => settings.boundaries.map((b, i) => ({ b, i })).filter(({ b }) => onSpot(b, s))
@@ -183,6 +185,9 @@
         <polygon class="opening {o.kind}" points={poly(o.pts)} pointer-events="none" />
       {/each}
     {/each}
+    {#if picked.side !== 'front'}
+      <polygon class="hl" points={poly(corners(picked))} pointer-events="none" />
+    {/if}
     {#each SOLID as s (spotKey(s))}
       <text x={labelAt(s)[0]} y={labelAt(s)[1]} class={['lbl', { on: spotKey(s) === spotKey(picked) }]} text-anchor="middle" dominant-baseline="central">{spotLabel(s)}</text>
     {/each}
@@ -302,7 +307,7 @@
   .side:hover { fill-opacity: 0.6; }
   .side.on { stroke: var(--accent, #ff8a3d); stroke-width: 2.5; fill-opacity: 0.75; }
   .side:focus-visible { outline: none; stroke: var(--accent, #ff8a3d); stroke-width: 2.5; }
-  .front { justify-self: center; width: min(100%, 520px); padding: 0.35rem; border-radius: 6px; font-size: 0.85rem; border: 2px dashed var(--border, #555); background: transparent; color: var(--muted, #aaa); cursor: pointer; }
+  .front { justify-self: center; width: min(100%, 520px); padding: 0.35rem; border-radius: 6px; font-size: 0.85rem; border: 2px dashed var(--line); background: transparent; color: var(--muted, #aaa); cursor: pointer; }
   .front.on { border-style: solid; border-color: var(--accent, #ff8a3d); color: var(--text, #eee); }
   .front.outdoor { background: #3b8bd433; }
   .front.unheated { background: #1d9e7533; }
@@ -311,21 +316,26 @@
   .unheated { fill: #1d9e75; }
   .heated { fill: #e8793c; }
   .none { fill: #888; }
+  .hl { fill: none; stroke: var(--ember, #ff8a3d); stroke-width: 2.5; stroke-linejoin: round; }
+  .panel select, .panel input { font: inherit; font-size: 0.9rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+  .panel input[type='number'] { width: 5.5rem; }
+  .panel input.name { width: 14rem; }
+  .panel input[type='checkbox'] { width: auto; padding: 0; }
   .opening { fill-opacity: 0.9; stroke: #fff; stroke-width: 1; }
   .lbl { font-size: 11px; fill: var(--muted, #999); pointer-events: none; }
   .lbl.on { fill: var(--text, #eee); font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; justify-content: center; }
-  .chip { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.85rem; background: transparent; border: 1px solid var(--border, #444); fill: none; }
+  .chip { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.85rem; background: transparent; border: 1px solid var(--line); fill: none; }
   .chip.on { border-color: var(--accent, #ff8a3d); }
   .chip .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #888; }
   .chip.outdoor .dot { background: #3b8bd4; }
   .chip.unheated .dot { background: #1d9e75; }
   .chip.heated .dot { background: #e8793c; }
-  .panel { border: 1px solid var(--border, #444); border-radius: 10px; padding: 0.7rem 0.9rem; }
+  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem 0.9rem; }
   .panel h4 { margin: 0 0 0.5rem; display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
   .inline { display: inline-flex; align-items: center; gap: 0.25rem; }
   input.t { width: 4.5rem; }
-  .legend { display: flex; gap: 0.4rem; align-items: center; justify-content: center; flex-wrap: wrap; color: var(--muted, #999); margin: 0; }
+  .legend { margin-bottom: 0.6rem; display: flex; gap: 0.4rem; align-items: center; justify-content: center; flex-wrap: wrap; color: var(--muted, #999); margin: 0; }
   .sw { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 3px; opacity: 0.7; margin-left: 0.5rem; }
   .sw.outdoor { background: #3b8bd4; }
   .sw.unheated { background: #1d9e75; }

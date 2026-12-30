@@ -5,7 +5,7 @@
 
 use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
-use hashheater_core::snapshot::Snapshot;
+use hashheater_core::snapshot::{RoomPeer, Snapshot};
 use hashheater_core::storage::{Level, Store};
 use hashheater_core::workload::folding::{FoldingAtHome, FoldingHandle};
 use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
@@ -84,6 +84,48 @@ pub struct Engine {
     workload: SharedWorkload,
     mining: MiningHandle,
     science: Option<FoldingHandle>,
+    /// The fleet's other machines right now (empty while the fleet is off).
+    members: Option<MembersFn>,
+}
+
+/// Reads the fleet's current members.
+pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
+
+/// The most heat one other machine may claim, W (its figure comes over the
+/// network, so it is capped).
+const MAX_PEER_HEAT_W: f64 = 5000.0;
+
+/// Other machines in the same room: online, the same room name (case and
+/// spaces aside), not away, both real or both simulated. Nobody counts
+/// while this machine is away or its room has no name.
+pub fn room_peers(
+    members: &[crate::fleet::Member],
+    room: &hashheater_core::config::RoomConfig,
+    demo: bool,
+) -> Vec<RoomPeer> {
+    let name = room.name.trim();
+    if room.away || name.is_empty() {
+        return Vec::new();
+    }
+    members
+        .iter()
+        .filter(|m| m.online)
+        .filter_map(|m| {
+            let s = m.snapshot.as_ref()?;
+            let r = s.get("room")?;
+            if r.get("away").and_then(|v| v.as_bool()) == Some(true) {
+                return None;
+            }
+            if !r.get("name")?.as_str()?.trim().eq_ignore_ascii_case(name) {
+                return None;
+            }
+            if s.get("demo").and_then(|v| v.as_bool()).unwrap_or(false) != demo {
+                return None;
+            }
+            let w = s.get("heat")?.get("heat_w")?.get("value")?.as_f64()?;
+            (w.is_finite() && w >= 0.0).then(|| RoomPeer { name: m.name.clone(), heat_w: w.min(MAX_PEER_HEAT_W) })
+        })
+        .collect()
 }
 
 impl Engine {
@@ -118,12 +160,20 @@ impl Engine {
                 workload,
                 mining,
                 science,
+                members: None,
             },
             rx,
         )
     }
 
     /// Where to save learned values (room sensor calibration).
+    /// Where to read the fleet's members, so machines in the same room count
+    /// each other's heat.
+    pub fn with_members(mut self, members: MembersFn) -> Self {
+        self.members = Some(members);
+        self
+    }
+
     pub fn with_config_path(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.config_path = path;
         self
@@ -188,7 +238,12 @@ impl Engine {
 
             // No room thermometer yet: advance the model's own estimate.
             let activity = self.activity.get();
-            let thermal = config.room.thermal(activity);
+            let mut thermal = config.room.thermal(activity);
+            let peers = match &self.members {
+                Some(f) => room_peers(&f(), &config.room, self.demo),
+                None => Vec::new(),
+            };
+            thermal.add("fleet", peers.iter().map(|p| p.heat_w).sum());
             let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
             let heat_w = pc_heat.value + thermal.extra_heat_w;
             let base = thermal.base_c;
@@ -217,7 +272,7 @@ impl Engine {
                 Err(_) => None,
             };
             self.log_workload_events();
-            let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity);
+            let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity, &peers);
             if let Some(w) = workload {
                 snap.workload = w;
             }
@@ -373,5 +428,52 @@ impl Engine {
         if let Err(e) = store.record(ts, &refs) {
             tracing::warn!("recording metrics failed: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet::Member;
+    use hashheater_core::config::RoomConfig;
+
+    fn member(name: &str, online: bool, snap: serde_json::Value) -> Member {
+        Member {
+            name: name.into(),
+            address: String::new(),
+            port: 0,
+            version: None,
+            online,
+            last_seen: None,
+            error: None,
+            snapshot: Some(snap),
+        }
+    }
+    fn snap(room: serde_json::Value, heat: f64, demo: bool) -> serde_json::Value {
+        serde_json::json!({ "demo": demo, "room": room, "heat": { "heat_w": { "value": heat } } })
+    }
+
+    #[test]
+    fn machines_in_the_same_room_count_each_other() {
+        let room = RoomConfig { name: "Office".into(), ..Default::default() };
+        let members = vec![
+            member("mac", true, snap(serde_json::json!({ "name": " office " }), 30.0, false)),
+            member("laptop", true, snap(serde_json::json!({ "name": "Office", "away": true }), 50.0, false)),
+            member("other", true, snap(serde_json::json!({ "name": "Kitchen" }), 80.0, false)),
+            member("off", false, snap(serde_json::json!({ "name": "Office" }), 90.0, false)),
+            member("sim", true, snap(serde_json::json!({ "name": "Office" }), 70.0, true)),
+            member("liar", true, snap(serde_json::json!({ "name": "Office" }), 1e9, false)),
+        ];
+        let p = room_peers(&members, &room, false);
+        assert_eq!(
+            p,
+            vec![
+                RoomPeer { name: "mac".into(), heat_w: 30.0 },
+                RoomPeer { name: "liar".into(), heat_w: MAX_PEER_HEAT_W }
+            ]
+        );
+        // Away or unnamed: nobody counts.
+        assert!(room_peers(&members, &RoomConfig { away: true, ..room.clone() }, false).is_empty());
+        assert!(room_peers(&members, &RoomConfig::default(), false).is_empty());
     }
 }

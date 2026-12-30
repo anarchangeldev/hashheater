@@ -73,7 +73,11 @@ export interface Room {
   base_c?: number
   detailed?: boolean
   activity?: { airing: boolean; space_heater: boolean; people?: number; cat?: boolean }
-  heat_sources?: { source: 'space_heater' | 'people' | 'cat'; watts: number }[]
+  heat_sources?: { source: 'space_heater' | 'people' | 'cat' | 'fleet'; watts: number }[]
+  /** This machine isn't in a heated room right now. */
+  away?: boolean
+  /** Other machines of the fleet in the same room; their heat counts. */
+  peers?: { name: string; heat_w: number }[]
   other_heat_w?: number
   sensor_estimate?: { sensor_id: string; label: string; sensor_c: number; room_c: number | null; calibrations: number }
 }

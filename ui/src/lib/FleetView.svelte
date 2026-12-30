@@ -20,19 +20,20 @@
 
   let { live }: { live: boolean } = $props()
 
-  /** Machines grouped by the room they say they're in; named rooms first. */
+  const AWAY = '\u0000away'
+  /** Machines grouped by the room they say they're in; named rooms first, away last. */
   const rooms = $derived.by(() => {
     if (!view?.members) return []
     const by = new Map<string, { m: Member; i: number }[]>()
     view.members.forEach((m, i) => {
-      const key = m.snapshot?.room.name?.trim() ?? ''
+      const key = m.snapshot?.room.away ? AWAY : (m.snapshot?.room.name?.trim() ?? '')
       by.set(key, [...(by.get(key) ?? []), { m, i }])
     })
     return [...by.entries()]
-      .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
+      .sort(([a], [b]) => (a === AWAY ? 1 : b === AWAY ? -1 : a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)))
       .map(([name, members]) => {
         const online = members.filter(({ m }) => m.online && m.snapshot)
-        const temps = online.map(({ m }) => m.snapshot!.room.current_c)
+        const temps = name === AWAY ? [] : online.map(({ m }) => m.snapshot!.room.current_c)
         return {
           name,
           members,
@@ -244,7 +245,7 @@
     {#each rooms as room (room.name)}
     {#if rooms.length > 1 || room.name}
       <h3 class="room-head">
-        🏠 {room.name || 'Rooms without a name'}
+        {room.name === AWAY ? '🧳 Away — not heating a room' : `🏠 ${room.name || 'Rooms without a name'}`}
         <span class="muted small num">
           {Math.round(room.heat_w)} W{#if room.temp_c != null} · {room.temp_c.toFixed(1)} °C{/if} · {room.members.length} machine{room.members.length === 1 ? '' : 's'}
         </span>
