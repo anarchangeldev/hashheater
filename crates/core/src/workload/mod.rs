@@ -8,6 +8,7 @@
 
 pub mod cpu_load;
 pub mod folding;
+pub mod gaming;
 pub mod guard;
 pub mod miner;
 pub mod profit;

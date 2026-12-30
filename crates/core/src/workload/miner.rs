@@ -323,10 +323,28 @@ impl MinerProfile {
     }
 
     /// The miner's command line (contains the wallet: never log it).
+    /// The login sent to the pool. Kryptex and unMineable read the worker
+    /// only from the login (`krx….worker`, `BTC:addr.worker#ref`) and ignore
+    /// a separate worker flag, so it is added there unless the login already
+    /// names one.
+    pub fn login(&self) -> String {
+        let host = self.pool.to_ascii_lowercase();
+        let in_login = host.contains("kryptex.network") || host.contains("unmineable.com");
+        let w = &self.wallet;
+        if !in_login || w.is_empty() || w.contains('.') || w == REDACTED {
+            return w.clone();
+        }
+        let worker = self.worker_or_default();
+        match w.split_once('#') {
+            Some((addr, referral)) => format!("{addr}.{worker}#{referral}"),
+            None => format!("{w}.{worker}"),
+        }
+    }
+
     pub fn args(&self) -> Vec<String> {
         let algo = self.algorithm_or_default().to_string();
         let pool = self.pool.clone();
-        let wallet = self.wallet.clone();
+        let wallet = self.login();
         let worker = self.worker_or_default().to_string();
         let pass = if self.password.is_empty() { "x".to_string() } else { self.password.clone() };
         let port = self.api_port().to_string();
@@ -345,7 +363,8 @@ impl MinerProfile {
                 return self.extra_args.iter().map(|t| fill(t)).collect();
             }
             MinerKind::LolMiner => {
-                let mut a = s(&["--algo", &algo, "--pool", &pool, "--user", &format!("{wallet}.{worker}")]);
+                let user = if wallet.contains('.') { wallet.clone() } else { format!("{wallet}.{worker}") };
+                let mut a = s(&["--algo", &algo, "--pool", &pool, "--user", &user]);
                 if !self.password.is_empty() {
                     a.extend(s(&["--pass", &pass]));
                 }
@@ -450,11 +469,14 @@ pub struct PriceFeedConfig {
     pub enabled: bool,
     /// How often, minutes.
     pub refresh_min: f64,
+    /// Also read the Kryptex account's workers and balance (sends the
+    /// account id — which the pool knows anyway — to pool.kryptex.com).
+    pub account_stats: bool,
 }
 
 impl Default for PriceFeedConfig {
     fn default() -> Self {
-        Self { enabled: false, refresh_min: 10.0 }
+        Self { enabled: false, refresh_min: 10.0, account_stats: false }
     }
 }
 
@@ -470,6 +492,8 @@ pub struct MiningConfig {
     pub prices: PriceFeedConfig,
     /// A second miner on the processor next to the graphics card's.
     pub cpu_lane: CpuLane,
+    /// Pause while a game runs.
+    pub gaming: super::gaming::GamePause,
 }
 
 /// Mining on the CPU and the GPU at once: CPU-only profiles run in their
@@ -520,6 +544,7 @@ struct MiningConfigFile {
     auto: AutoSwitch,
     prices: PriceFeedConfig,
     cpu_lane: CpuLane,
+    gaming: super::gaming::GamePause,
     #[serde(flatten)]
     legacy: MinerProfile,
 }
@@ -539,6 +564,7 @@ impl From<MiningConfigFile> for MiningConfig {
             auto: f.auto,
             prices: f.prices,
             cpu_lane: f.cpu_lane,
+            gaming: f.gaming,
         }
     }
 }
@@ -583,6 +609,7 @@ impl MiningConfig {
         if !(a.min_gain_pct.is_finite() && (0.0..=100.0).contains(&a.min_gain_pct)) {
             return Err("switch gain must be 0–100 %".into());
         }
+        self.gaming.validate()?;
         if !(self.prices.refresh_min.is_finite() && (2.0..=1440.0).contains(&self.prices.refresh_min)) {
             return Err("price refresh must be 2–1440 minutes".into());
         }
@@ -615,6 +642,44 @@ pub struct MiningState {
     /// The processor's miner, when the CPU lane is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_lane: Option<Box<MiningState>>,
+    /// Mining waits because a game runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<GamePaused>,
+    /// A miner quit and is started again (why, and when).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<RestartInfo>,
+}
+
+impl MiningState {
+    /// The copy other machines may see: no game name, no pool account.
+    pub fn redact_for_network(&mut self) {
+        if let Some(p) = &mut self.paused {
+            p.game = None;
+        }
+        for p in &mut self.profiles {
+            p.account = None;
+        }
+        if let Some(c) = &mut self.cpu_lane {
+            c.redact_for_network();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GamePaused {
+    /// The game's program name (hidden from other machines).
+    pub game: Option<String>,
+    /// Seconds until mining resumes, once the game is closed.
+    pub resume_in_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RestartInfo {
+    pub reason: String,
+    /// Seconds until the next try.
+    pub in_s: f64,
+    /// Tries since it last ran fine.
+    pub attempt: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -625,6 +690,9 @@ pub struct ProfileState {
     pub ready: bool,
     pub reason: Option<String>,
     pub estimate: Estimate,
+    /// The pool account's workers and balance (Kryptex, when asked for).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<profit::KryptexAccount>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -897,6 +965,9 @@ pub struct MinerWorkload {
     running_cfg: Option<MinerProfile>,
     started_at: Option<Instant>,
     binary_ok: Vec<(PathBuf, bool, Instant)>,
+    /// Binaries seen in place this session (one that vanishes was most
+    /// likely quarantined by an antivirus).
+    seen: Vec<PathBuf>,
     measured: Vec<(String, Measured)>,
     switcher: Switcher,
     feed: PriceFeed,
@@ -918,6 +989,7 @@ impl MinerWorkload {
             running_cfg: None,
             started_at: None,
             binary_ok: Vec::new(),
+            seen: Vec::new(),
             measured: Vec::new(),
             switcher: Switcher::default(),
             feed: PriceFeed::new(),
@@ -943,6 +1015,9 @@ impl MinerWorkload {
             return *ok;
         }
         let ok = path.is_file();
+        if ok && !self.seen.iter().any(|p| p == path) {
+            self.seen.push(path.to_path_buf());
+        }
         self.binary_ok.push((path.to_path_buf(), ok, now));
         ok
     }
@@ -953,7 +1028,13 @@ impl MinerWorkload {
             return Some(reason.into());
         }
         let bin = p.binary.clone().unwrap_or_default();
-        (!self.binary_ok(&bin, now)).then(|| "miner binary not found".into())
+        if self.binary_ok(&bin, now) {
+            None
+        } else if self.seen.contains(&bin) {
+            Some(BINARY_GONE.into())
+        } else {
+            Some("miner binary not found".into())
+        }
     }
 
     fn measured(&self, id: &str) -> Measured {
@@ -1029,12 +1110,19 @@ impl MinerWorkload {
                     estimate.note = Some(e);
                 }
             }
+            let account = match (&p.revenue, profit::kryptex_account(&p.wallet)) {
+                (Revenue::Kryptex { coin, .. }, Some(id)) => {
+                    quotes.accounts.iter().find(|(c, a, _)| c == coin && *a == id).map(|(_, _, acc)| acc.clone())
+                }
+                _ => None,
+            };
             states.push(ProfileState {
                 id: p.id.clone(),
                 name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
                 ready: reason.is_none(),
                 reason,
                 estimate,
+                account,
             });
         }
         let previous = self.switcher.current().map(str::to_string);
@@ -1256,6 +1344,13 @@ impl Workload for MinerWorkload {
         };
         match &p.reason {
             None => Availability::Available,
+            Some(r) if r == BINARY_GONE => Availability::unavailable(
+                format!("{}: {r}", p.name),
+                Some(
+                    "Antivirus programs often quarantine miners (Windows Security → Protection history). \
+                     Restore it and exclude only the miner's folder, or download it again from the official page.",
+                ),
+            ),
             Some(r) if r.contains("binary") => Availability::unavailable(
                 format!("{}: {r}", p.name),
                 Some("Check the path in Mining setup (HashHeater never downloads miners)"),
@@ -1377,6 +1472,9 @@ impl Drop for MinerWorkload {
     }
 }
 
+/// A miner binary that was there and then wasn't.
+const BINARY_GONE: &str = "miner binary disappeared — an antivirus may have quarantined it";
+
 /// Mining mode: the main miner and, when the CPU lane is on, a second one
 /// on the processor. Each lane picks its own profile.
 pub struct MiningWorkload {
@@ -1387,10 +1485,32 @@ pub struct MiningWorkload {
     lease: Option<Instant>,
     /// A lane that failed to start is tried again only after this.
     retry_at: [Option<Instant>; 2],
+    /// Mining mode wants the miners running (set by `start`, cleared by
+    /// `stop`). While it is set, a miner that quits is started again.
+    on: bool,
+    /// Failed tries per lane since it last ran fine, and why the last one failed.
+    attempts: [u32; 2],
+    last_error: [Option<String>; 2],
+    /// When each lane's miner last started.
+    started_at: [Option<Instant>; 2],
+    was_started: [bool; 2],
+    games: super::gaming::GameWatch,
+    gate: super::gaming::PauseGate,
+    events: Vec<WorkloadEvent>,
 }
 
 /// How long a lane that failed to start waits before the next try.
 const LANE_RETRY: Duration = Duration::from_secs(60);
+/// Longest wait between tries of a miner that keeps quitting.
+const LANE_RETRY_MAX: Duration = Duration::from_secs(600);
+/// A miner that ran this long counts as fine again (tries reset).
+const RAN_FINE: Duration = Duration::from_secs(600);
+
+/// Wait before try `attempt` (1, 2, …): 30 s, 1, 2, 4, 8, 10 min.
+fn backoff(attempt: u32) -> Duration {
+    let s = 30u64.saturating_mul(1u64 << attempt.saturating_sub(1).min(5));
+    Duration::from_secs(s).min(LANE_RETRY_MAX)
+}
 
 impl MiningWorkload {
     pub fn new(source: MiningSource) -> Self {
@@ -1403,12 +1523,33 @@ impl MiningWorkload {
             }))
         };
         let (main, cpu) = (lane(Lane::Main), lane(Lane::Cpu));
-        Self { source, ctx, main, cpu, lease: None, retry_at: [None; 2] }
+        Self {
+            source,
+            ctx,
+            main,
+            cpu,
+            lease: None,
+            retry_at: [None; 2],
+            on: false,
+            attempts: [0; 2],
+            last_error: [None, None],
+            started_at: [None; 2],
+            was_started: [false; 2],
+            games: super::gaming::GameWatch::new(),
+            gate: super::gaming::PauseGate::default(),
+            events: Vec::new(),
+        }
     }
 
     /// Live profitability and switching state (the CPU lane inside), for the API.
     pub fn handle(&self) -> MiningHandle {
         self.main.handle()
+    }
+
+    #[cfg(test)]
+    fn ctx_override(&mut self, mining: MiningConfig) {
+        let base = (self.source)();
+        self.source = Box::new(move || MiningContext { mining: mining.clone(), ..base.clone() });
     }
 
     fn lanes(&self) -> [&MinerWorkload; 2] {
@@ -1422,8 +1563,100 @@ impl MiningWorkload {
     fn start_lane(&mut self, i: usize, lease: Instant) -> anyhow::Result<()> {
         let w = if i == 0 { &mut self.main } else { &mut self.cpu };
         let r = w.start(1.0, lease);
-        self.retry_at[i] = r.is_err().then(|| Instant::now() + LANE_RETRY);
+        let now = Instant::now();
+        match &r {
+            Ok(()) => {
+                self.retry_at[i] = None;
+                self.started_at[i] = Some(now);
+                self.was_started[i] = true;
+            }
+            Err(e) => {
+                self.attempts[i] = self.attempts[i].saturating_add(1);
+                self.last_error[i] = Some(e.to_string());
+                let wait = if self.on { backoff(self.attempts[i]) } else { LANE_RETRY };
+                self.retry_at[i] = Some(now + wait);
+            }
+        }
         r
+    }
+
+    fn lane_name(i: usize) -> &'static str {
+        if i == 0 {
+            "Miner"
+        } else {
+            "CPU miner"
+        }
+    }
+
+    fn event(&mut self, kind: &'static str, message: String) {
+        self.events.push(WorkloadEvent {
+            level: crate::storage::Level::Info,
+            kind,
+            message,
+            data: serde_json::Value::Null,
+        });
+    }
+
+    /// Restart lanes that quit, pause for games; called from `poll`.
+    fn supervise(&mut self, now: Instant) {
+        let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
+        self.games.want(Some(&gaming));
+        let resume_after = Duration::from_secs_f64(gaming.resume_after_s.clamp(0.0, 3600.0));
+        let game = if gaming.enabled { self.games.game() } else { None };
+        match self.gate.update(game, resume_after, now) {
+            Some(super::gaming::GateChange::Paused(g)) => {
+                let was = self.started();
+                self.main.stop();
+                self.cpu.stop();
+                self.was_started = [false; 2];
+                if self.on || was {
+                    self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
+                }
+            }
+            Some(super::gaming::GateChange::Resumed) if self.on => {
+                self.event("workload.mining.resume", "Mining resumes: the game was closed".into());
+            }
+            _ => {}
+        }
+        // A miner that quit by itself.
+        for i in 0..2 {
+            let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
+            if self.was_started[i] && !started {
+                self.was_started[i] = false;
+                if self.on && !self.gate.paused() {
+                    self.attempts[i] = self.attempts[i].saturating_add(1);
+                    let wait = backoff(self.attempts[i]);
+                    self.retry_at[i] = Some(now + wait);
+                    self.event(
+                        "workload.mining.restart",
+                        format!("{} stopped by itself; starting it again in {} s", Self::lane_name(i), wait.as_secs()),
+                    );
+                }
+            }
+            if self.started_at[i].is_some_and(|t| now.saturating_duration_since(t) >= RAN_FINE) && running {
+                self.attempts[i] = 0;
+                self.last_error[i] = None;
+            }
+        }
+        if !self.on || self.gate.paused() {
+            return;
+        }
+        let Some(lease) = self.lease.filter(|l| now < *l) else { return };
+        for i in 0..2 {
+            let w = self.lanes()[i];
+            if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
+                let first = self.attempts[i] == 0;
+                if let Err(e) = self.start_lane(i, lease) {
+                    if !first || self.attempts[i] > 1 {
+                        let wait = self.retry_at[i].map_or(0, |t| t.saturating_duration_since(now).as_secs());
+                        self.event(
+                            "workload.mining.restart",
+                            format!("{} didn't start ({e}); next try in {wait} s", Self::lane_name(i)),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1464,6 +1697,11 @@ impl Workload for MiningWorkload {
 
     fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
         self.lease = Some(lease);
+        if self.gate.paused() {
+            // A game runs: Mining is on, the miners wait.
+            self.on = true;
+            return Ok(());
+        }
         let mut first_err = None;
         let mut any = false;
         for i in 0..2 {
@@ -1477,11 +1715,16 @@ impl Workload for MiningWorkload {
                 }
             }
         }
-        match (any, first_err) {
+        let r = match (any, first_err) {
             (true, _) => Ok(()),
             (false, Some(e)) => Err(e),
             (false, None) => self.main.start(1.0, lease),
+        };
+        if r.is_ok() {
+            self.on = true;
+            self.was_started = [self.main.started(), self.cpu.started()];
         }
+        r
     }
 
     fn set_intensity(&mut self, _intensity: f64) {}
@@ -1494,7 +1737,11 @@ impl Workload for MiningWorkload {
 
     fn stop(&mut self) {
         self.lease = None;
+        self.on = false;
         self.retry_at = [None; 2];
+        self.attempts = [0; 2];
+        self.last_error = [None, None];
+        self.was_started = [false; 2];
         self.main.stop();
         self.cpu.stop();
     }
@@ -1504,7 +1751,9 @@ impl Workload for MiningWorkload {
     }
 
     fn started(&self) -> bool {
-        self.lanes().iter().any(|w| w.started())
+        // On, but waiting for a game to close or for a restart: still
+        // started, so the manager keeps the mode and renews the lease.
+        self.on || self.lanes().iter().any(|w| w.started())
     }
 
     fn effective(&self) -> f64 {
@@ -1519,26 +1768,35 @@ impl Workload for MiningWorkload {
         *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = (self.source)();
         self.main.poll();
         self.cpu.poll();
-        let now = Instant::now();
-        // Mining is on: start a lane that became ready, or whose profile
-        // changed and so was stopped, while the other one keeps running.
-        if let Some(lease) = self.lease.filter(|l| now < *l) {
-            if self.started() {
-                for i in 0..2 {
-                    let w = self.lanes()[i];
-                    if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
-                        let _ = self.start_lane(i, lease);
-                    }
-                }
-            }
-        }
+        // Mining is on: start a lane that became ready, whose profile
+        // changed, or whose miner quit (with growing waits); pause for games.
+        self.supervise(Instant::now());
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
-        self.main.handle().lock().unwrap_or_else(|e| e.into_inner()).cpu_lane = cpu_state;
+        let now = Instant::now();
+        let resume_after = self.ctx.lock().map(|c| c.mining.gaming.resume_after_s).unwrap_or(60.0);
+        let paused = self.gate.paused().then(|| GamePaused {
+            game: self.games.game(),
+            resume_in_s: self.gate.resume_in(Duration::from_secs_f64(resume_after.clamp(0.0, 3600.0)), now),
+        });
+        let restart = (0..2).find_map(|i| {
+            let at = self.retry_at[i]?;
+            (self.on && !self.lanes()[i].started()).then(|| RestartInfo {
+                reason: self.last_error[i].clone().unwrap_or_else(|| "stopped by itself".into()),
+                in_s: at.saturating_duration_since(now).as_secs_f64(),
+                attempt: self.attempts[i],
+            })
+        });
+        let mut st = self.main.handle().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        st.cpu_lane = cpu_state;
+        st.paused = paused;
+        st.restart = restart;
+        *self.main.handle().lock().unwrap_or_else(|e| e.into_inner()) = st;
     }
 
     fn take_events(&mut self) -> Vec<WorkloadEvent> {
-        let mut e = self.main.take_events();
+        let mut e = std::mem::take(&mut self.events);
+        e.extend(self.main.take_events());
         e.extend(self.cpu.take_events());
         e
     }
@@ -1785,6 +2043,165 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].kind, "workload.mining.switch");
         assert!(!ev[0].message.contains("WALLETADDR123") && !ev[0].data.to_string().contains("WALLETADDR123"));
+    }
+
+    #[test]
+    fn kryptex_and_unmineable_get_the_worker_in_the_login() {
+        let mut p = cfg(MinerKind::SrbMiner);
+        p.pool = "stratum+tcp://prl-eu.kryptex.network:7048".into();
+        p.wallet = "krxABC123".into();
+        p.worker = "pc".into();
+        assert_eq!(p.login(), "krxABC123.pc");
+        let a = p.args();
+        let i = a.iter().position(|x| x == "--wallet").unwrap();
+        assert_eq!(a[i + 1], "krxABC123.pc");
+        // Already named in the login: left alone.
+        p.wallet = "krxABC123.rig".into();
+        assert_eq!(p.login(), "krxABC123.rig");
+        p.pool = "stratum+tcp://pearlpow.unmineable.com:3333".into();
+        p.wallet = "BTC:bc1qxyz#abcd-1234".into();
+        assert_eq!(p.login(), "BTC:bc1qxyz.pc#abcd-1234");
+        // Other pools: the worker goes in its own flag.
+        p.pool = "stratum+tcp://de.pearl.herominers.com:1200".into();
+        p.wallet = "prl1abc".into();
+        assert_eq!(p.login(), "prl1abc");
+        // lolMiner doesn't add a second worker.
+        let mut l = cfg(MinerKind::LolMiner);
+        l.pool = "prl.kryptex.network:7048".into();
+        l.wallet = "krxABC123".into();
+        l.worker = "pc".into();
+        assert!(l.args().contains(&"krxABC123.pc".to_string()));
+    }
+
+    /// A custom "miner" that is a shell command, as one mining workload.
+    fn shell_mining(script: &str, gaming: super::super::gaming::GamePause) -> MiningWorkload {
+        #[cfg(windows)]
+        let (bin, args) = (
+            PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\cmd.exe"),
+            vec!["/C".to_string(), script.to_string()],
+        );
+        #[cfg(unix)]
+        let (bin, args) = (PathBuf::from("/bin/sh"), vec!["-c".to_string(), script.to_string()]);
+        let p = MinerProfile {
+            id: "sh".into(),
+            miner: MinerKind::Custom,
+            binary: Some(bin),
+            extra_args: args,
+            ..Default::default()
+        };
+        let ctx = MiningContext {
+            mining: MiningConfig { selected: Some("sh".into()), profiles: vec![p], gaming, ..Default::default() },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+        MiningWorkload::new(Box::new(move || ctx.clone()))
+    }
+
+    fn no_games() -> super::super::gaming::GamePause {
+        super::super::gaming::GamePause { enabled: false, ..Default::default() }
+    }
+
+    #[test]
+    fn a_miner_that_quits_is_started_again_not_failed() {
+        let mut w = shell_mining("exit 3", no_games());
+        w.poll();
+        let lease = Instant::now() + Duration::from_secs(60);
+        w.start(1.0, lease).unwrap();
+        let t = Instant::now();
+        while w.lanes()[0].started() {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        w.renew(Instant::now() + Duration::from_secs(60));
+        w.poll();
+        assert!(w.started(), "mining stays on");
+        assert!(!w.running());
+        let ev = w.take_events();
+        assert!(ev.iter().any(|e| e.kind == "workload.mining.restart"), "{ev:?}");
+        let st = w.handle().lock().unwrap().clone();
+        let r = st.restart.expect("restart shown");
+        assert_eq!(r.attempt, 1);
+        assert!((25.0..=30.0).contains(&r.in_s), "{}", r.in_s);
+        // Off clears it all.
+        w.stop();
+        assert!(!w.started());
+        w.poll();
+        assert!(w.handle().lock().unwrap().restart.is_none());
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        let s: Vec<u64> = (1..=8).map(|a| backoff(a).as_secs()).collect();
+        assert_eq!(s, [30, 60, 120, 240, 480, 600, 600, 600]);
+    }
+
+    #[test]
+    fn a_game_pauses_mining_and_it_resumes_after() {
+        // "The game" is this very test program, found like any other.
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_string_lossy().to_string();
+        let gaming = super::super::gaming::GamePause {
+            programs: vec![name.clone()],
+            detect_libraries: false,
+            resume_after_s: 0.0,
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        let long = "ping -n 30 127.0.0.1 >NUL";
+        #[cfg(unix)]
+        let long = "sleep 30";
+        let mut w = shell_mining(long, gaming.clone());
+        w.poll();
+        w.start(1.0, Instant::now() + Duration::from_secs(60)).unwrap();
+        assert!(w.running());
+        let t = Instant::now();
+        while w.lanes()[0].started() {
+            assert!(t.elapsed() < Duration::from_secs(10), "not paused");
+            std::thread::sleep(Duration::from_millis(100));
+            w.renew(Instant::now() + Duration::from_secs(60));
+            w.poll();
+        }
+        assert!(w.started() && !w.running(), "on, waiting for the game");
+        let st = w.handle().lock().unwrap().clone();
+        assert_eq!(st.paused.unwrap().game.as_deref(), Some(name.as_str()));
+        assert!(w.take_events().iter().any(|e| e.kind == "workload.mining.pause"));
+        // While paused, (re)starting mining starts no miner.
+        w.start(1.0, Instant::now() + Duration::from_secs(60)).unwrap();
+        assert!(!w.lanes()[0].started());
+        // The "game" leaves the list: mining resumes by itself.
+        let base = w.ctx.lock().unwrap().mining.clone();
+        w.ctx_override(MiningConfig { gaming: super::super::gaming::GamePause { programs: vec![], ..gaming }, ..base });
+        let t = Instant::now();
+        while !w.lanes()[0].started() {
+            assert!(t.elapsed() < Duration::from_secs(10), "not resumed");
+            std::thread::sleep(Duration::from_millis(100));
+            w.renew(Instant::now() + Duration::from_secs(60));
+            w.poll();
+        }
+        assert!(w.take_events().iter().any(|e| e.kind == "workload.mining.resume"));
+        w.stop();
+    }
+
+    #[test]
+    fn a_vanished_binary_points_at_the_antivirus() {
+        let dir = std::env::temp_dir().join(format!("hh-vanish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("miner.exe");
+        std::fs::write(&bin, b"x").unwrap();
+        let mut w = single(MinerProfile { binary: Some(bin.clone()), ..cfg(MinerKind::SrbMiner) });
+        w.poll();
+        assert!(w.availability().is_available());
+        std::fs::remove_file(&bin).unwrap();
+        w.binary_ok.clear();
+        w.poll();
+        match w.availability() {
+            Availability::Unavailable { reason, hint } => {
+                assert!(reason.contains("quarantined"), "{reason}");
+                assert!(hint.unwrap().contains("Protection history"));
+            }
+            a => panic!("{a:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -13,6 +13,7 @@
     type Revenue,
   } from './api'
   import type { Snapshot } from './types'
+  import MiningEarnings from './MiningEarnings.svelte'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
@@ -85,15 +86,16 @@
     },
     {
       label: 'Pearl → BTC (Kryptex)',
-      hint: 'Wallet: your Kryptex account (krx…); Kryptex converts to BTC. 3 % fee. For small, frequent payouts choose Lightning in your Kryptex account.',
+      hint: 'Wallet: your Kryptex account (krx…); the worker name is added to it for you. Kryptex converts to BTC; 3 % fee. Earnings come live from the Kryptex pool and the Pearl price (turn on live prices). For small, frequent payouts choose Lightning in your Kryptex account.',
       make: () => ({
         name: 'Pearl → BTC (Kryptex)',
         miner: 'srb_miner',
         algorithm: 'pearlhash',
         pool: 'stratum+tcp://prl-eu.kryptex.network:7048',
-        revenue: { source: 'fixed', per_day: czk(31.2) },
-        hashrate_hs: 117.8e12,
-        power_w: 129,
+        worker: 'pc',
+        revenue: { source: 'kryptex', coin: 'prl', price_id: 'pearl-2', miner_fee_pct: 2 },
+        hashrate_hs: 135e12,
+        power_w: 206,
       }),
     },
     {
@@ -179,7 +181,10 @@
 
   async function load() {
     try {
-      cfg = await getMining()
+      const c = await getMining()
+      c.gaming ??= { enabled: true, detect_libraries: true, programs: [], ignore: [], resume_after_s: 60 }
+      c.prices.account_stats ??= false
+      cfg = c
     } catch {
       cfg = null
     }
@@ -254,6 +259,8 @@
           ? { source, command: 'command' in p.revenue ? p.revenue.command : '', args: [] }
         : source === 'fixed'
           ? { source, per_day: 'per_day' in p.revenue ? p.revenue.per_day : 0 }
+        : source === 'kryptex'
+          ? { source, coin: 'prl', price_id: 'pearl-2', miner_fee_pct: p.miner === 'srb_miner' ? 2 : 1 }
           : { source, algorithm: algo }
   }
 
@@ -337,6 +344,7 @@
     <h3>Mining</h3>
 
     {#if ms}
+      <MiningEarnings {w} {ms} {cfg} />
       <p class="muted small">
         {ms.switching === 'auto' ? 'Automatic' : 'Manual'} ·
         {mining && w?.state === 'running' ? 'mining' : 'would run'}: <b>{nameOf(ms.active)}</b>
@@ -380,7 +388,7 @@
           Waiting for prices…
         {/if}
         {#if ms.prices.error}<span class="warn"> {ms.prices.error}</span>{/if}
-        Estimates are pool figures × your hashrate, minus pool fees; the miner's own dev fee is not subtracted.
+        Estimates are pool figures × your hashrate, minus pool fees; the miner's dev fee is subtracted only for Kryptex profiles.
       </p>
     {/if}
 
@@ -443,6 +451,7 @@
                 <option value="none">nothing (by hand only)</option>
                 <option value="nicehash">NiceHash price list</option>
                 <option value="zpool">zpool price list</option>
+                <option value="kryptex">Kryptex pool (live)</option>
                 <option value="fixed">a figure I enter</option>
                 <option value="script">a script of mine</option>
               </select>
@@ -459,6 +468,14 @@
                 HashHeater runs it every {cfg.prices.refresh_min} min (20 s at most) and reads the first number it prints as the
                 earnings per day in {cur}. It gets HASHHEATER_HASHRATE_HS, HASHHEATER_POWER_W, HASHHEATER_CURRENCY and
                 HASHHEATER_ALGORITHM. It can be set only on this machine.
+              </p>
+            {:else if p.revenue.source === 'kryptex'}
+              <label><span>Kryptex coin</span><input bind:value={p.revenue.coin} placeholder="prl" spellcheck="false" /></label>
+              <label><span>CoinGecko id</span><input bind:value={p.revenue.price_id} placeholder="pearl-2" spellcheck="false" /></label>
+              <label><span>Miner's dev fee</span><span class="row"><input type="number" min="0" max="20" step="0.1" bind:value={p.revenue.miner_fee_pct} /> <span class="muted">%</span></span></label>
+              <p class="muted small">
+                Your share of the coin's network hashrate × blocks per day × block reward, less the pool's PPS+ fee and the
+                miner's dev fee, at the CoinGecko price — what PPS+ pays on average.
               </p>
             {:else if p.revenue.source === 'fixed'}
               <label><span>Earns per day ({cur})</span><input type="number" min="0" step="0.1" bind:value={p.revenue.per_day} /></label>
@@ -527,13 +544,39 @@
           <legend>Live prices</legend>
           <label class="row"><input type="checkbox" bind:checked={cfg.prices.enabled} /> Fetch public price lists</label>
           <p class="muted small">
-            Every {cfg.prices.refresh_min} min HashHeater reads the public NiceHash or zpool price list (only those your
-            profiles use) and the BTC price from CoinGecko. Nothing about this PC or your wallet is sent.
+            Every {cfg.prices.refresh_min} min HashHeater reads the public NiceHash, zpool or Kryptex pool figures (only
+            those your profiles use) and the coin and BTC prices from CoinGecko. Nothing about this PC or your wallet is sent.
           </p>
+          <label class="row"><input type="checkbox" bind:checked={cfg.prices.account_stats} disabled={!cfg.prices.enabled} /> Also show my Kryptex account: workers and unpaid balance</label>
+          <p class="muted small">This sends your Kryptex account id (krx…, which the pool knows anyway) to pool.kryptex.com. Other devices never see the figures.</p>
           <div class="form small-form">
             <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
           </div>
         </fieldset>
+        {#if cfg.gaming}
+          <fieldset>
+            <legend>Gaming</legend>
+            <label class="row"><input type="checkbox" bind:checked={cfg.gaming.enabled} /> Pause mining while a game runs</label>
+            {#if cfg.gaming.enabled}
+              <label class="row"><input type="checkbox" bind:checked={cfg.gaming.detect_libraries} /> Recognise games from Steam, Epic, GOG, Xbox, EA, Ubisoft and Riot by where they are installed</label>
+              <label class="form tall-label">
+                <span>Also these programs<br /><small class="muted">one name per line, e.g. cs2.exe</small></span>
+                <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.programs = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+              </label>
+              <label class="form tall-label">
+                <span>Never these<br /><small class="muted">a launcher that sits in a games folder</small></span>
+                <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.ignore = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+              </label>
+              <div class="form small-form">
+                <label><span>Resume after the game closes</span><input type="number" min="0" max="3600" bind:value={cfg.gaming.resume_after_s} /> <span class="muted">s</span></label>
+              </div>
+            {/if}
+            <p class="muted small">
+              HashHeater only looks at program names and paths every few seconds and only stops its own miner — nothing on
+              your system, your graphics card or your games is changed.
+            </p>
+          </fieldset>
+        {/if}
       </div>
 
       <button class="primary" onclick={() => save()} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>
@@ -553,8 +596,8 @@
   td { padding: 5px 6px; border-bottom: 1px dashed var(--panel-2); vertical-align: top; }
   tr.active td { background: rgba(255, 140, 60, 0.07); }
   .est { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 6px; color: var(--muted); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; }
-  fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: grid; gap: 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; align-items: start; }
+  fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: grid; gap: 6px; align-content: start; }
   legend { color: var(--muted); font-size: 0.85rem; padding: 0 6px; }
   details { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
   summary { cursor: pointer; }
@@ -574,6 +617,8 @@
   textarea { width: 100%; font-family: var(--mono, monospace); font-size: 0.85rem; background: var(--panel-2); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .small-form label { grid-template-columns: 190px 90px auto; }
   .small-form label.row { display: flex; }
+  .tall-label { display: grid; gap: 4px; font-size: 0.9rem; }
+  .tall-label > span { color: var(--muted); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   fieldset label.row { flex-wrap: nowrap; align-items: flex-start; font-size: 0.9rem; line-height: 1.35; }
   fieldset label.row > input[type='checkbox'], fieldset label.row > input[type='radio'] { flex: none; margin: 2px 0 0; }

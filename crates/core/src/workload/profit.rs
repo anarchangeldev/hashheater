@@ -25,6 +25,18 @@ pub enum Revenue {
     NiceHash { algorithm: String },
     /// zpool auto-exchanges to BTC.
     Zpool { algorithm: String },
+    /// A Kryptex PPS+ pool (e.g. `prl`): the pool's network hashrate, block
+    /// time and reward, its fee, and the coin's CoinGecko price. Kryptex
+    /// can convert the coin to BTC; the value is the same either way.
+    Kryptex {
+        /// Kryptex's ticker, e.g. `prl`.
+        coin: String,
+        /// CoinGecko id, e.g. `pearl-2`.
+        price_id: String,
+        /// The miner's own dev fee, % (SRBMiner: 2 on pearlhash).
+        #[serde(default)]
+        miner_fee_pct: f64,
+    },
     /// Entered by hand, e.g. from hashrate.no: the profile's revenue per
     /// day in the electricity currency.
     Fixed { per_day: f64 },
@@ -50,6 +62,22 @@ impl Revenue {
                     || !algorithm.chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c))
                 {
                     Err("revenue algorithm must be a name like kawpow".into())
+                } else {
+                    Ok(())
+                }
+            }
+            Revenue::Kryptex { coin, price_id, miner_fee_pct } => {
+                let ok = |s: &str, max: usize| {
+                    !s.is_empty()
+                        && s.len() <= max
+                        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                };
+                if !ok(coin, 12) {
+                    Err("Kryptex coin must be a ticker like prl".into())
+                } else if !ok(price_id, 64) {
+                    Err("CoinGecko id must look like pearl-2".into())
+                } else if !(miner_fee_pct.is_finite() && (0.0..=20.0).contains(miner_fee_pct)) {
+                    Err("miner dev fee must be 0–20 %".into())
                 } else {
                     Ok(())
                 }
@@ -86,6 +114,7 @@ impl Revenue {
             Revenue::None => "none",
             Revenue::NiceHash { .. } => "nicehash",
             Revenue::Zpool { .. } => "zpool",
+            Revenue::Kryptex { .. } => "kryptex",
             Revenue::Fixed { .. } => "fixed",
             Revenue::Script { .. } => "script",
         }
@@ -112,6 +141,12 @@ pub struct Quotes {
     pub btc_price: Option<f64>,
     /// BTC per (H/s) per day, by pool and normalised algorithm name.
     pub rates: Vec<(Pool, String, f64)>,
+    /// Kryptex pools by coin ticker.
+    pub kryptex: Vec<(String, KryptexPool)>,
+    /// Coin prices in the electricity currency, by CoinGecko id.
+    pub coin_prices: Vec<(String, f64)>,
+    /// Kryptex account stats by (coin, account), when asked for.
+    pub accounts: Vec<(String, String, KryptexAccount)>,
     pub error: Option<String>,
 }
 
@@ -167,19 +202,132 @@ pub fn parse_yiimp(status: &Value, use_24h: bool) -> Vec<(String, f64)> {
 
 /// CoinGecko `simple/price?ids=bitcoin&vs_currencies=czk` → `{"bitcoin":{"czk":…}}`.
 pub fn parse_coingecko(v: &Value, currency: &str) -> Option<f64> {
-    num(&v["bitcoin"][currency.to_ascii_lowercase()]).filter(|p| *p > 0.0)
+    parse_coingecko_id(v, "bitcoin", currency)
+}
+
+/// The price of any CoinGecko id from a `simple/price` answer.
+pub fn parse_coingecko_id(v: &Value, id: &str, currency: &str) -> Option<f64> {
+    num(&v[id][currency.to_ascii_lowercase()]).filter(|p| *p > 0.0)
+}
+
+/// What a Kryptex pool says about its coin (`/{coin}/api/v1/pool/info`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct KryptexPool {
+    /// The coin's whole network, H/s.
+    pub net_hashrate: f64,
+    /// Seconds per block.
+    pub block_time: f64,
+    /// Coins per block.
+    pub block_reward: f64,
+    /// PPS+ fee, 0–1.
+    pub fee: f64,
+}
+
+pub fn parse_kryptex_pool(v: &Value) -> Option<KryptexPool> {
+    let p = KryptexPool {
+        net_hashrate: num(&v["net_hashrate"]).filter(|x| *x > 0.0)?,
+        block_time: num(&v["block_time"]).filter(|x| *x > 0.0)?,
+        block_reward: num(&v["block_reward"]).filter(|x| *x > 0.0)?,
+        fee: num(&v["fee"]).unwrap_or(0.0).clamp(0.0, 0.5),
+    };
+    Some(p)
+}
+
+impl KryptexPool {
+    /// Coins per day for `hashrate_hs`: your share of the network × blocks
+    /// per day × reward, less the pool fee and the miner's dev fee. Matches
+    /// what PPS+ pays on average.
+    pub fn coins_per_day(&self, hashrate_hs: f64, miner_fee: f64) -> f64 {
+        hashrate_hs * (1.0 - miner_fee) / self.net_hashrate * 86_400.0 / self.block_time
+            * self.block_reward
+            * (1.0 - self.fee)
+    }
+}
+
+/// A Kryptex account id from a login (`krx….worker` → `krx…`), only if it
+/// looks like one — nothing else is ever sent to Kryptex's account API.
+pub fn kryptex_account(login: &str) -> Option<String> {
+    let a = login.split('.').next()?.trim().to_ascii_lowercase();
+    (a.len() > 3 && a.len() <= 40 && a.starts_with("krx") && a.chars().all(|c| c.is_ascii_alphanumeric())).then_some(a)
+}
+
+/// One worker of a Kryptex account (`/{coin}/api/v3/miner/workers/{account}`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KryptexWorker {
+    pub worker: String,
+    pub online: bool,
+    /// Pool-side hashrate over 30 min / 24 h, H/s.
+    pub hashrate_30m: Option<f64>,
+    pub hashrate_24h: Option<f64>,
+    pub valid: u64,
+    pub stale: u64,
+    pub invalid: u64,
+    /// Unix seconds.
+    pub last_share: Option<f64>,
+}
+
+/// What Kryptex says about the account (amounts in the coin).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct KryptexAccount {
+    pub workers: Vec<KryptexWorker>,
+    pub unpaid: Option<f64>,
+    pub paid: Option<f64>,
+    pub reward_week: Option<f64>,
+    pub reward_month: Option<f64>,
+}
+
+pub fn parse_kryptex_workers(v: &Value) -> Vec<KryptexWorker> {
+    let u = |x: &Value| x.as_u64().or_else(|| num(x).map(|f| f.max(0.0) as u64)).unwrap_or(0);
+    v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(KryptexWorker {
+                worker: w["worker"].as_str()?.chars().take(64).collect(),
+                online: w["status"].as_str() == Some("online"),
+                hashrate_30m: num(&w["avg_hashrate_30m"]),
+                hashrate_24h: num(&w["avg_hashrate_24h"]),
+                valid: u(&w["valid"]),
+                stale: u(&w["stale"]),
+                invalid: u(&w["invalid"]),
+                last_share: num(&w["last_share"]).map(|ms| ms / 1000.0),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_kryptex_payouts(v: &Value, into: &mut KryptexAccount) {
+    into.unpaid = num(&v["unpaid"]);
+    into.paid = num(&v["paid"]);
+    into.reward_week = num(&v["reward"]["week"]);
+    into.reward_month = num(&v["reward"]["month"]);
+}
+
+pub fn kryptex_workers_url(coin: &str, account: &str) -> String {
+    format!("https://pool.kryptex.com/{coin}/api/v3/miner/workers/{account}")
+}
+
+pub fn kryptex_payouts_url(coin: &str, account: &str) -> String {
+    format!("https://pool.kryptex.com/{coin}/api/v1/miner/payouts/{account}/stats")
+}
+
+pub fn kryptex_pool_url(coin: &str) -> String {
+    format!("https://pool.kryptex.com/{coin}/api/v1/pool/info")
 }
 
 /// What a profile earns per day, in BTC and in the electricity currency.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Estimate {
-    /// `nicehash`, `zpool`, `fixed` or `none`.
+    /// `nicehash`, `zpool`, `kryptex`, `fixed`, `script` or `none`.
     pub source: &'static str,
     pub hashrate_hs: Option<f64>,
     /// The hashrate was measured from the running miner (else as entered).
     pub hashrate_measured: bool,
     pub power_w: Option<f64>,
     pub revenue_btc_day: Option<f64>,
+    /// Coins mined per day (Kryptex pools), before any conversion.
+    pub coins_day: Option<f64>,
     pub revenue_day: Option<f64>,
     pub power_cost_day: Option<f64>,
     pub profit_day: Option<f64>,
@@ -215,6 +363,25 @@ pub fn estimate(
         Revenue::Fixed { per_day } => {
             e.revenue_day = Some(*per_day);
             e.revenue_btc_day = quotes.btc_price.map(|p| per_day / p);
+        }
+        Revenue::Kryptex { coin, price_id, miner_fee_pct } => {
+            let pool = quotes.kryptex.iter().find(|(c, _)| c == coin).map(|(_, p)| *p);
+            let price = quotes.coin_prices.iter().find(|(id, _)| id == price_id).map(|(_, p)| *p);
+            match (pool, hashrate_hs) {
+                (None, _) => e.note = Some("no figures from the Kryptex pool yet".into()),
+                (Some(_), None) => e.note = Some("enter the expected hashrate".into()),
+                (Some(pool), Some(h)) => {
+                    let coins = pool.coins_per_day(h, miner_fee_pct / 100.0);
+                    e.coins_day = Some(coins);
+                    match price {
+                        Some(p) => {
+                            e.revenue_day = Some(coins * p);
+                            e.revenue_btc_day = quotes.btc_price.map(|b| coins * p / b);
+                        }
+                        None => e.note = Some(format!("no {price_id} price yet")),
+                    }
+                }
+            }
         }
         // The workload turns the script's answer into `Fixed` first.
         Revenue::Script { .. } => e.note = Some("waiting for the earnings script".into()),
@@ -318,20 +485,36 @@ pub const NICEHASH_INFO_URL: &str = "https://api2.nicehash.com/main/api/v2/publi
 pub const ZPOOL_URL: &str = "https://www.zpool.ca/api/status";
 
 pub fn coingecko_url(currency: &str) -> String {
-    format!("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies={}", currency.to_ascii_lowercase())
+    coingecko_prices_url(&[], currency)
+}
+
+/// One CoinGecko call for BTC and every coin the profiles need.
+pub fn coingecko_prices_url(ids: &[String], currency: &str) -> String {
+    let mut all = vec!["bitcoin".to_string()];
+    all.extend(ids.iter().filter(|i| *i != "bitcoin").cloned());
+    format!(
+        "https://api.coingecko.com/api/v3/simple/price?ids={}&vs_currencies={}",
+        all.join(","),
+        currency.to_ascii_lowercase()
+    )
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Wanted {
     nicehash: bool,
     zpool: bool,
+    /// Kryptex coin tickers and CoinGecko ids.
+    kryptex: Vec<String>,
+    coin_ids: Vec<String>,
+    /// (coin, account) pairs whose stats to read (only when the user asked).
+    accounts: Vec<(String, String)>,
     currency: String,
     refresh: Duration,
 }
 
 impl Wanted {
     fn any(&self) -> bool {
-        self.nicehash || self.zpool
+        self.nicehash || self.zpool || !self.kryptex.is_empty()
     }
 }
 
@@ -376,6 +559,22 @@ impl PriceFeed {
                 Some((Pool::NiceHash, _)) => w.nicehash = true,
                 Some((Pool::Zpool, _)) => w.zpool = true,
                 None => {}
+            }
+            if let Revenue::Kryptex { coin, price_id, .. } = &p.revenue {
+                if !w.kryptex.contains(coin) {
+                    w.kryptex.push(coin.clone());
+                }
+                if !w.coin_ids.contains(price_id) {
+                    w.coin_ids.push(price_id.clone());
+                }
+                if cfg.prices.account_stats {
+                    if let Some(a) = kryptex_account(&p.wallet) {
+                        let pair = (coin.clone(), a);
+                        if !w.accounts.contains(&pair) {
+                            w.accounts.push(pair);
+                        }
+                    }
+                }
             }
         }
         let spawn = {
@@ -448,6 +647,8 @@ fn feed_loop(state: Arc<Mutex<FeedState>>, alive: Arc<AtomicBool>, fetch: Fetch)
 fn fetch_quotes(w: &Wanted, fetch: &(dyn Fn(&str) -> Result<Value, String> + Send + Sync)) -> Quotes {
     let mut q = Quotes::default();
     let mut errors = Vec::new();
+    // Problems found after a successful fetch (`ok` holds `errors`).
+    let mut more = Vec::new();
     let mut any = false;
     let mut ok = |what: &str, r: Result<Value, String>| match r {
         Ok(v) => Some(v),
@@ -470,15 +671,48 @@ fn fetch_quotes(w: &Wanted, fetch: &(dyn Fn(&str) -> Result<Value, String> + Sen
             q.rates.extend(r.into_iter().map(|(a, r)| (Pool::Zpool, a, r)));
         }
     }
-    if let Some(v) = ok("BTC price", fetch(&coingecko_url(&w.currency))) {
+    for (coin, account) in &w.accounts {
+        let mut a = KryptexAccount::default();
+        let mut got = false;
+        if let Some(v) = ok("Kryptex account", fetch(&kryptex_workers_url(coin, account))) {
+            a.workers = parse_kryptex_workers(&v);
+            got = true;
+        }
+        if let Some(v) = ok("Kryptex payouts", fetch(&kryptex_payouts_url(coin, account))) {
+            parse_kryptex_payouts(&v, &mut a);
+            got = true;
+        }
+        if got {
+            q.accounts.push((coin.clone(), account.clone(), a));
+        }
+    }
+    for coin in &w.kryptex {
+        if let Some(v) = ok("Kryptex", fetch(&kryptex_pool_url(coin))) {
+            match parse_kryptex_pool(&v) {
+                Some(p) => {
+                    any = true;
+                    q.kryptex.push((coin.clone(), p));
+                }
+                None => more.push(format!("Kryptex: no {coin} pool figures")),
+            }
+        }
+    }
+    if let Some(v) = ok("prices", fetch(&coingecko_prices_url(&w.coin_ids, &w.currency))) {
         q.btc_price = parse_coingecko(&v, &w.currency);
         if q.btc_price.is_none() {
-            errors.push(format!("BTC price: no {} rate", w.currency));
+            more.push(format!("BTC price: no {} rate", w.currency));
+        }
+        for id in &w.coin_ids {
+            match parse_coingecko_id(&v, id, &w.currency) {
+                Some(p) => q.coin_prices.push((id.clone(), p)),
+                None => more.push(format!("no {id} price")),
+            }
         }
     }
     if any || q.btc_price.is_some() {
         q.fetched = Some(Instant::now());
     }
+    errors.extend(more);
     if !errors.is_empty() {
         q.error = Some(errors.join("; "));
     }
@@ -741,7 +975,7 @@ mod tests {
             fetched: Some(Instant::now()),
             btc_price: Some(2_000_000.0),
             rates: vec![(Pool::NiceHash, "kawpow".into(), 1e-13)],
-            error: None,
+            ..Default::default()
         };
         let r = Revenue::NiceHash { algorithm: "KAWPOW".into() };
         let e = estimate(&r, Some(30e6), false, Some(200.0), &q, 5.5);
@@ -790,6 +1024,56 @@ mod tests {
     }
 
     #[test]
+    fn kryptex_pearl_estimate() {
+        let pool = parse_kryptex_pool(&fixture("kryptex-prl-pool-info.json")).unwrap();
+        assert_eq!(pool.fee, 0.03);
+        let cg = fixture("coingecko-pearl-btc.json");
+        let q = Quotes {
+            fetched: Some(Instant::now()),
+            btc_price: parse_coingecko(&cg, "CZK"),
+            kryptex: vec![("prl".into(), pool)],
+            coin_prices: vec![("pearl-2".into(), parse_coingecko_id(&cg, "pearl-2", "CZK").unwrap())],
+            ..Default::default()
+        };
+        let r = Revenue::Kryptex { coin: "prl".into(), price_id: "pearl-2".into(), miner_fee_pct: 2.0 };
+        // The RTX 5070 measured 135.5 TH/s at ~206 W.
+        let e = estimate(&r, Some(135.5e12), true, Some(206.0), &q, 5.5);
+        let by_hand = 135.5e12 * 0.98 / pool.net_hashrate * 86_400.0 / pool.block_time * pool.block_reward * 0.97;
+        assert!((e.coins_day.unwrap() - by_hand).abs() < 1e-9);
+        let czk = e.revenue_day.unwrap();
+        assert!((30.0..45.0).contains(&czk), "{czk} CZK/day");
+        assert!(e.revenue_btc_day.unwrap() > 0.0);
+        assert!((e.profit_day.unwrap() - (czk - 0.206 * 24.0 * 5.5)).abs() < 1e-9);
+        // No price yet: coins, but no money figure.
+        let q2 = Quotes { coin_prices: vec![], ..q.clone() };
+        let e = estimate(&r, Some(135.5e12), true, Some(206.0), &q2, 5.5);
+        assert!(e.coins_day.is_some() && e.revenue_day.is_none() && e.note.unwrap().contains("pearl-2"));
+        assert!(r.validate().is_ok());
+        assert!(Revenue::Kryptex { coin: "PRL!".into(), price_id: "x".into(), miner_fee_pct: 0.0 }.validate().is_err());
+    }
+
+    #[test]
+    fn kryptex_account_stats() {
+        assert_eq!(kryptex_account("krxAbC123.pc").as_deref(), Some("krxabc123"));
+        assert_eq!(kryptex_account("bc1qxyz"), None, "only Kryptex ids go to Kryptex");
+        assert_eq!(kryptex_account("krx/../x"), None);
+        let w = parse_kryptex_workers(&fixture("kryptex-prl-workers.json"));
+        assert_eq!(w.len(), 2);
+        assert!(w[0].online && w[0].worker == "pc" && w[0].valid == 23);
+        assert!(w[0].hashrate_30m.unwrap() > 1e13 && w[0].last_share.unwrap() > 1.7e9);
+        assert!(!w[1].online);
+        let mut a = KryptexAccount::default();
+        parse_kryptex_payouts(&fixture("kryptex-prl-payouts-stats.json"), &mut a);
+        assert_eq!((a.unpaid, a.reward_week), (Some(0.0), Some(0.0)));
+    }
+
+    #[test]
+    fn one_coingecko_call_for_all_coins() {
+        let u = coingecko_prices_url(&["pearl-2".into(), "bitcoin".into()], "CZK");
+        assert_eq!(u, "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,pearl-2&vs_currencies=czk");
+    }
+
+    #[test]
     fn parses_coingecko() {
         assert!(parse_coingecko(&fixture("coingecko-btc.json"), "CZK").unwrap() > 0.0);
         assert_eq!(parse_coingecko(&fixture("coingecko-btc.json"), "XYZ"), None);
@@ -802,6 +1086,10 @@ mod tests {
                 "nicehash-simplemultialgo.json"
             } else if url == ZPOOL_URL {
                 "zpool-status.json"
+            } else if url == kryptex_pool_url("prl") {
+                "kryptex-prl-pool-info.json"
+            } else if url.contains("coingecko") && url.contains("pearl-2") {
+                "coingecko-pearl-btc.json"
             } else if url.contains("coingecko") {
                 "coingecko-btc.json"
             } else {
@@ -814,6 +1102,25 @@ mod tests {
     fn cfg_with(revenue: Revenue) -> MiningConfig {
         let p = super::super::miner::MinerProfile { id: "p".into(), revenue, ..Default::default() };
         MiningConfig { profiles: vec![p], ..Default::default() }
+    }
+
+    #[test]
+    fn feed_fetches_kryptex_and_the_coin_price() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let feed = PriceFeed::with_fetcher(fake_fetch(calls.clone()));
+        let r = Revenue::Kryptex { coin: "prl".into(), price_id: "pearl-2".into(), miner_fee_pct: 2.0 };
+        feed.want(&cfg_with(r), "CZK", 10.0);
+        let t = Instant::now();
+        while feed.quotes().coin_prices.is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(5), "{:?}", feed.quotes().error);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let q = feed.quotes();
+        assert_eq!(q.kryptex.len(), 1);
+        assert!(q.btc_price.is_some() && q.error.is_none(), "{:?}", q.error);
+        let c = calls.lock().unwrap().clone();
+        assert_eq!(c.len(), 2, "{c:?}");
+        feed.want(&MiningConfig::default(), "CZK", 10.0);
     }
 
     #[test]
