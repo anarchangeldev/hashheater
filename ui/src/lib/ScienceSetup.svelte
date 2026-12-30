@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, getConfig, getToken, putConfig, startProvider, type CoreConfig, type FoldingSettings } from './api'
   import type { Snapshot } from './types'
+  import { fmtWorkStat } from './fun'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
@@ -31,13 +32,6 @@
     }
   }
 
-  const fmt = (id: string, v: number) => {
-    if (id === 'ppd') return v >= 1e6 ? `${(v / 1e6).toFixed(2)} M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)} k` : v.toFixed(0)
-    if (id === 'eta') return v >= 90 ? `${Math.floor(v / 60)} h ${Math.round(v % 60)}` : v.toFixed(0)
-    if (id === 'progress') return v.toFixed(1)
-    return v.toFixed(0)
-  }
-  const unitFor = (id: string, unit: string) => (id === 'eta' ? 'min' : unit)
 
   // ---- identity ----
   let core = $state<CoreConfig | null>(null)
@@ -97,7 +91,7 @@
       {#if stats.length}
         <ul class="stats">
           {#each stats as st (st.id)}
-            <li><span class="muted small">{st.label}</span><b class="num">{fmt(st.id, st.value)} <small>{unitFor(st.id, st.unit)}</small></b></li>
+            <li><span class="muted small">{st.label}</span><b class="num">{fmtWorkStat(st.id, st.value, st.unit).value} <small>{fmtWorkStat(st.id, st.value, st.unit).unit}</small></b></li>
           {/each}
         </ul>
       {/if}

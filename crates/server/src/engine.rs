@@ -316,7 +316,30 @@ impl Engine {
             if let Some(t) = d.temp_c {
                 values.push((format!("{}/temp_c", d.id), t.value));
             }
+            if let Some(l) = d.load_pct {
+                values.push((format!("{}/load_pct", d.id), l));
+            }
+            if let Some(f) = d.fan_pct {
+                values.push((format!("{}/fan_pct", d.id), f));
+            }
+            // Board and drive extras (temperatures and fans), not every voltage.
+            for sv in d.sensors.iter().filter(|sv| matches!(sv.kind.as_str(), "temperature" | "fan")) {
+                values.push((format!("{}/{}", d.id, sv.id), sv.value));
+            }
         }
+        // What the workload did: heat added, applied intensity and its own
+        // figures (points per day, hashrate…), also for modes not running now.
+        let w = &snap.workload;
+        values.push(("workload/effective_pct".into(), w.effective_pct));
+        if let Some(a) = w.added_w {
+            values.push(("workload/added_w".into(), a.value));
+        }
+        for m in &w.modes {
+            for st in &m.stats {
+                values.push((format!("workload/{}/{}", m.mode.label(), st.id), st.value));
+            }
+        }
+        values.push(("room/base_c".into(), snap.room.base_c));
         let refs: Vec<(&str, f64)> = values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         if let Err(e) = store.record(ts, &refs) {
             tracing::warn!("recording metrics failed: {e}");

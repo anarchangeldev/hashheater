@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, getConfig, getToken, putConfig, setWorkload, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
+  import { fmtWorkStat } from './fun'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
   import type { DeviceSample, GuardLimits, Snapshot, WorkloadMode } from './types'
@@ -58,7 +59,6 @@
     return m === 'heat' ? (w?.blocked ?? null) : null
   }
   const curBlocked = $derived(w ? (w.mode === 'off' ? blockedFor('heat') : (modeInfo(w.mode)?.blocked ?? null)) : null)
-  const fmtStat = (v: number) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2))
   const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available' && !blockedFor(m)
   const modeHint = (m: WorkloadMode) => {
     const b = blockedFor(m)
@@ -197,7 +197,7 @@
       {#if w.stats?.length}
         <ul class="stats">
           {#each w.stats as st (st.id)}
-            <li><span class="muted small">{st.label}</span><b class="num">{fmtStat(st.value)} <small>{st.unit}</small></b></li>
+            <li><span class="muted small">{st.label}</span><b class="num">{fmtWorkStat(st.id, st.value, st.unit).value} <small>{fmtWorkStat(st.id, st.value, st.unit).unit}</small></b></li>
           {/each}
         </ul>
       {/if}
