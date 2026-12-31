@@ -74,6 +74,7 @@ Grab the latest build from [Releases](../../releases):
 hashheater            # terminal dashboard (TUI)
 hashheater serve      # local API + web dashboard at http://localhost:7878
 hashheater detect     # which sensors were found
+hashheater model-report   # how far off the room estimate was
 hashheater --sim ...  # any of the above on simulated hardware
 ```
 

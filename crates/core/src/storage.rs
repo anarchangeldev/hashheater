@@ -4,7 +4,7 @@
 //! - `events`: every notification, delivered or not — shown on the dashboard
 //!   and re-sendable later
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -130,6 +130,11 @@ impl Store {
         Self::init(Connection::open(path)?)
     }
 
+    /// Only for reading, also while the app is running. Creates nothing.
+    pub fn open_read_only(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self { conn: Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)? })
+    }
+
     pub fn open_in_memory() -> anyhow::Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -252,7 +257,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Newest first.
     /// Save a work session (insert the first time, then update); returns its id.
     pub fn save_session(&mut self, s: &WorkSession) -> anyhow::Result<i64> {
         match s.id {
@@ -298,6 +302,17 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// All events of one kind since `from`, oldest first.
+    pub fn events_of(&self, kind: &str, from: i64) -> anyhow::Result<Vec<Event>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, ts, level, kind, message, data, delivered FROM events
+             WHERE kind = ?1 AND ts >= ?2 ORDER BY ts, id",
+        )?;
+        let rows = st.query_map(params![kind, from], row_to_event)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Newest first.
     pub fn recent_events(&self, limit: usize) -> anyhow::Result<Vec<Event>> {
         let mut st = self.conn.prepare_cached(
             "SELECT id, ts, level, kind, message, data, delivered FROM events ORDER BY ts DESC, id DESC LIMIT ?1",
@@ -333,6 +348,24 @@ mod tests {
         let p = s.series("heat_w", 0, 200).unwrap();
         assert_eq!(p.len(), 2);
         assert!(s.series("bad", 0, 200).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reading_only_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("hh-ro-{}", std::process::id()));
+        let path = dir.join("x.db");
+        assert!(Store::open_read_only(&path).is_err());
+        assert!(!dir.exists(), "nothing created");
+        let mut w = Store::open(&path).unwrap();
+        w.log_event(5, Level::Info, "a", "", None).unwrap();
+        w.log_event(6, Level::Info, "b", "", None).unwrap();
+        // While the app still has it open.
+        let mut r = Store::open_read_only(&path).unwrap();
+        assert_eq!(r.events_of("a", 5).unwrap().len(), 1);
+        assert!(r.events_of("a", 6).unwrap().is_empty());
+        assert!(r.log_event(7, Level::Info, "a", "", None).is_err());
+        drop((r, w));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
