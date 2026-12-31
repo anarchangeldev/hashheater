@@ -170,7 +170,8 @@ async fn talk(
             }
             _ = changed(latest), if connected => session.say(latest, Instant::now()),
             _ = changed(&mut changes) => {
-                if mqtt.wanted().as_ref() != Some(setup) {
+                // Saved again as it is: the way to say "try that login once more".
+                if refused || mqtt.wanted().as_ref() != Some(setup) {
                     if connected {
                         session.goodbye(&mut events, true).await;
                     }
@@ -593,6 +594,33 @@ pub(crate) mod tests {
         assert!(refusing.published().is_empty(), "nothing is said to a broker that refused");
         let tries = refusing.got().iter().filter(|p| matches!(p, Packet::Connect(_))).count();
         assert_eq!(tries, 1, "the password is not sent again and again");
+    }
+
+    #[tokio::test]
+    async fn saving_the_broker_again_tries_a_refused_login_once_more() {
+        let refusing = Broker::answering(ConnectReturnCode::BadUserNamePassword).await;
+        let mqtt = Mqtt::default();
+        mqtt.set(Some(refusing.setup())).unwrap();
+        let _running = start(&mqtt);
+        let tried = |times: usize| {
+            let refusing = &refusing;
+            let seen = async move {
+                while refusing.got().iter().filter(|p| matches!(p, Packet::Connect(_))).count() != times {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), seen)
+                    .await
+                    .unwrap_or_else(|_| panic!("not tried {times} times"))
+            }
+        };
+        tried(1).await;
+
+        mqtt.set(Some(refusing.setup())).unwrap();
+
+        tried(2).await;
     }
 
     #[tokio::test]
