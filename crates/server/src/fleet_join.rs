@@ -222,7 +222,13 @@ async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
                 break first;
             }
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => anyhow::bail!("not approved in time"),
+                _ = tokio::time::sleep_until(deadline) => {
+                    // Say which side didn't finish: it's what one needs to know.
+                    if matches!(*decided.borrow(), Some(Decision::Approve)) {
+                        anyhow::bail!("approved here, but {} didn't confirm the digits in time", ask.name)
+                    }
+                    anyhow::bail!("nobody approved it here in time")
+                }
                 changed = decided.changed() => changed?,
                 got = ws.recv_within(OPEN_FOR), if hello.is_none() => hello = Some(got?),
             }
