@@ -37,14 +37,31 @@
   // answer to a save can still hold what is about to be started over.
   const learned = $derived(snap?.room.learned)
   let learnedMsg = $state('')
+  let forgetting = false
   async function resetLearned() {
     learnedMsg = ''
+    forgetting = true
     try {
       await patchRoom({ learned: { offset_c: 0, corrections: 0 } })
     } catch (e) {
+      forgetting = false
       learnedMsg = why(e)
     }
   }
+
+  // The core forgets by itself what no longer fits the description: seen when it's gone without a click on "Forget it".
+  let knew = false
+  let startsOver = $state(false)
+  $effect(() => {
+    if (!live || !snap) return
+    const knows = !!learned?.corrections
+    if (knows) startsOver = false
+    else if (knew) {
+      startsOver = !forgetting
+      forgetting = false
+    }
+    knew = knows
+  })
 </script>
 
 <SettingsForm cards={CARDS} edits={EDITS}>
@@ -87,6 +104,8 @@
         <button class="linkish" onclick={resetLearned}>Forget it</button>
         {#if learnedMsg}<span class="warn" role="alert">{learnedMsg}</span>{/if}
       </p>
+    {:else if startsOver}
+      <p class="warn small" role="status">The room is described differently now: learning starts over. 📍 Correct on the Heater page teaches it again.</p>
     {/if}
   </section>
 
