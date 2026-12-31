@@ -214,12 +214,24 @@ async fn join(m: &Machine, member: &Machine, decision: &str) -> JoinState {
     desk.state()
 }
 
+/// Asks where nobody can say yes and returns the reason shown to the person.
+async fn refused(m: &Machine, addr: &str) -> String {
+    let desk = Arc::new(JoinDesk::default());
+    ask(m.hub.clone(), desk.clone(), "PC".into(), addr.into()).await;
+    match desk.state() {
+        JoinState::Failed { error, .. } => error,
+        s => panic!("{s:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_joins_with_six_digits_and_moves_in() {
     let a = Machine::start("ja", &[]).await;
     let (b, c) = (Machine::start("jb", &[&a]).await, Machine::start("jc", &[&a]).await);
     a.patch_room(json!({ "name": "Office", "target_c": 21.5 }));
     b.patch_room(json!({ "name": "Office", "target_c": 19.0 }));
+    let why = refused(&b, &a.addr.to_string()).await;
+    assert!(why.contains("isn't in a fleet yet"), "{why}");
     a.post("/api/fleet/password", json!({ "create": true }));
 
     let end = join(&b, &a, "approve").await;
@@ -237,6 +249,8 @@ async fn a_machine_joins_with_six_digits_and_moves_in() {
     b.until("the office's target", |b| b.room()["target_c"] == 21.5).await;
 
     // At most one attempt per 10 s, so the next one waits.
+    let why = refused(&c, &a.addr.to_string()).await;
+    assert!(why.contains("try again"), "{why}");
     tokio::time::sleep(Duration::from_secs(10)).await;
     let end = join(&c, &a, "reject").await;
     assert!(matches!(end, JoinState::Failed { .. }), "{end:?}");

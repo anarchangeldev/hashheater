@@ -369,11 +369,30 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
             .max_frame_size(Some(MAX_WS));
         let url = format!("ws://{addr}/api/fleet/join");
         let (mut ws, _) =
-            tokio::time::timeout(STEP, tokio_tungstenite::connect_async_with_config(url, Some(config), true)).await??;
+            match tokio::time::timeout(STEP, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
+                .await
+            {
+                Ok(Ok(opened)) => opened,
+                // What a member without a fleet password (or an older version) answers.
+                Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 404 => {
+                    anyhow::bail!("{member} isn't in a fleet yet; start one there first (Fleet page), then ask again")
+                }
+                Ok(Err(e)) => {
+                    tracing::info!("asking {member} to join: {e}");
+                    anyhow::bail!("{member} can't be reached")
+                }
+                Err(_) => anyhow::bail!("{member} didn't answer; is it awake?"),
+            };
         let (joiner, commit) = Joiner::start();
         let me = Ask { id: hub.id().to_string(), name: crate::fleet::host_name(), commit: hex(&commit) };
         ws.put(serde_json::to_vec(&me)?).await?;
-        let theirs: KeyMsg = serde_json::from_slice(&ws.get(STEP).await?)?;
+        // Closed without an answer: another request is open there, the last one
+        // was seconds ago, or this machine is blocked.
+        let answer = ws
+            .get(STEP)
+            .await
+            .map_err(|_| anyhow::anyhow!("{member} isn't taking requests right now; try again in a few seconds"))?;
+        let theirs: KeyMsg = serde_json::from_slice(&answer)?;
         let (pk, agreed): (Key, Agreed) = joiner.reveal(&unhex(&theirs.key)?)?;
         ws.put(serde_json::to_vec(&KeyMsg { key: hex(&pk) })?).await?;
         desk.set(JoinState::Compare { member: member.clone(), digits: agreed.digits.clone() });
