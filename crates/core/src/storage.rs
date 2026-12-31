@@ -322,6 +322,17 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// What learning goes by since `from`, oldest first.
+    pub fn room_history(&self, from: i64) -> anyhow::Result<Vec<Event>> {
+        let mut events = Vec::new();
+        for kind in crate::room::learning::HISTORY {
+            events.extend(self.events_of(kind, from)?);
+        }
+        events.sort_by_key(|e| (e.ts, e.id));
+
+        Ok(events)
+    }
+
     /// Newest first.
     pub fn recent_events(&self, limit: usize) -> anyhow::Result<Vec<Event>> {
         let mut st = self.conn.prepare_cached(

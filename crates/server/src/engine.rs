@@ -732,7 +732,7 @@ impl Engine {
     /// start: a first correction right after installing mostly says how warm
     /// the room already was, not how the description is off.
     fn resume_learning(&mut self, now: f64) {
-        let events = self.store.as_ref().and_then(|s| s.recent_events(5000).ok()).unwrap_or_default();
+        let events = self.store.as_ref().and_then(|s| s.room_history(0).ok()).unwrap_or_default();
         let since = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten()).map(|t| t as f64);
         let model = self.settings.read(|c| c.room.thermal(RoomActivity::default()).model);
         let events = events.iter().map(|e| (e.ts as f64, e.kind.as_str()));
@@ -742,18 +742,17 @@ impl Engine {
     /// Corrections, airing and the heater from before this machine had a
     /// fleet, oldest first.
     fn room_history(&self) -> Vec<(i64, String, serde_json::Value)> {
-        use hashheater_core::room::learning::{CORRECTED, HISTORY};
+        use hashheater_core::room::learning::CORRECTED;
         let Some(store) = &self.store else { return Vec::new() };
         let from = unix_now() as i64 - hashheater_sync::LOG_KEEP_MS / 1000;
-        let mut v: Vec<_> = HISTORY
-            .iter()
-            .flat_map(|kind| store.events_of(kind, from).unwrap_or_default())
+        store
+            .room_history(from)
+            .unwrap_or_default()
+            .into_iter()
             // The switches' data holds people and the cat: that stays here.
             .map(|e| (e.ts, e.data.filter(|_| e.kind == CORRECTED).unwrap_or_default(), e.kind))
             .map(|(ts, data, kind)| (ts, kind, data))
-            .collect();
-        v.sort_by_key(|e| e.0);
-        v
+            .collect()
     }
 
     /// Continue from the last stored room estimate instead of starting over.
@@ -1417,6 +1416,21 @@ mod tests {
         let mut e = engine(Some(store));
         e.resume_learning(now);
         assert!(e.learning.weight > 0.99);
+    }
+
+    #[test]
+    fn a_correction_is_remembered_however_much_happened_since() {
+        let now = 1_000_000.0;
+        let mut store = Store::open_in_memory().unwrap();
+        store.log_event(now as i64 - 5010, Level::Info, "room.observed", "Room set", None).unwrap();
+        for i in 0..5001 {
+            store.log_event(now as i64 - 5000 + i, Level::Info, "workload.start", "Started", None).unwrap();
+        }
+        let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
+
+        e.resume_learning(now);
+
+        assert_eq!(e.learning.last_correction, Some(now - 5010.0));
     }
 
     #[test]
