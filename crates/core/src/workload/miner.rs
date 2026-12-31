@@ -507,6 +507,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lease_already_past_in_real_time_starts_no_miner() {
+        // A tick that reached the workload late: the manager's `now` says the
+        // lease is good, the wall clock says it is over.
+        #[cfg(windows)]
+        let long = "ping -n 30 127.0.0.1 >NUL";
+        #[cfg(unix)]
+        let long = "sleep 30";
+        let mut w = shell_mining(long, no_games());
+        let real = Instant::now();
+        let lease = real.checked_sub(Duration::from_secs(1)).expect("the clock is past one second");
+        let then = lease.checked_sub(Duration::from_secs(5)).expect("and past six");
+        w.poll(then);
+
+        w.start(1.0, lease, then).unwrap();
+        w.renew(lease, then);
+
+        assert!(!w.lanes()[0].started(), "no miner on readings older than the limit");
+        w.stop();
+    }
+
+    #[test]
     fn polling_starts_no_miner_before_the_guard_has_looked() {
         let mut w = shell_mining("exit 3", no_games());
         let now = Instant::now();

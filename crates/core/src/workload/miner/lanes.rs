@@ -177,7 +177,10 @@ impl MiningWorkload {
         if !may_start || !self.on || self.gate.paused() {
             return;
         }
-        let Some(lease) = self.lease.filter(|l| now < *l) else { return };
+        // The lease is checked against real time too: it exists to run out when
+        // the manager hangs, and a tick that arrives late mustn't start a miner
+        // on readings older than the limit.
+        let Some(lease) = self.lease.filter(|l| now < *l && Instant::now() < *l) else { return };
         for i in 0..2 {
             let w = self.lanes()[i];
             if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {

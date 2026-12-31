@@ -149,8 +149,9 @@ pub trait Workload: Send {
     /// Device kinds this workload heats: the guard insists on their temperatures.
     fn heats(&self) -> &'static [DeviceKind];
     /// Start at `intensity` (0..=1). Runs only until `lease` unless renewed.
-    /// `now` is the manager's tick time: decisions about the lease and
-    /// retries go by it, not by the wall clock.
+    /// `now` is the manager's tick time: retries, backoff and waits go by it.
+    /// The lease itself is always checked against real time, because it
+    /// exists to run out when the manager hangs.
     fn start(&mut self, intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()>;
     fn set_intensity(&mut self, intensity: f64);
     /// Keep running until `until` (`now` is the manager's tick time).
