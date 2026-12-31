@@ -637,13 +637,19 @@ impl WorkloadManager {
         self.mode
     }
 
-    /// Stop every started workload.
-    fn stop_all(&mut self, ts: f64, reason: String) {
+    /// Stop the started workloads of every mode but `keep`. Returns their labels.
+    fn stop_started(&mut self, keep: Mode) -> Vec<String> {
         let mut stopped = Vec::new();
-        for (_, w) in self.slots.iter_mut().filter(|(_, w)| w.started()) {
+        for (_, w) in self.slots.iter_mut().filter(|(m, w)| *m != keep && w.started()) {
             w.stop();
             stopped.push(w.label());
         }
+        stopped
+    }
+
+    /// Stop every started workload.
+    fn stop_all(&mut self, ts: f64, reason: String) {
+        let stopped = self.stop_started(Mode::Off);
         if !stopped.is_empty() {
             self.since = None;
             for label in stopped {
@@ -747,15 +753,7 @@ impl WorkloadManager {
 
     /// Only the current mode's workload may run.
     fn stop_strays(&mut self) {
-        let mode = self.mode;
-        let mut strays = Vec::new();
-        for (m, w) in self.slots.iter_mut() {
-            if *m != mode && w.started() {
-                w.stop();
-                strays.push(w.label());
-            }
-        }
-        for label in strays {
+        for label in self.stop_started(self.mode) {
             self.event(Level::Warning, "workload.stop", format!("{label} stopped: not the current mode"));
         }
     }
