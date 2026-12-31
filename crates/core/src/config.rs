@@ -86,6 +86,24 @@ impl LearnedOffset {
         }
         self.weight = 0.0;
     }
+
+    /// How far off the estimate may be, K: nine times out of ten the room is
+    /// within this. Half a degree right after a correction (nobody reads a
+    /// thermometer better), more as the base temperature gets its say again.
+    /// The numbers come from the made-up rooms in `tests/room_sim.rs`, which
+    /// also check that this is neither too narrow nor uselessly wide.
+    /// `weather`: the outdoor temperature is followed, not guessed.
+    pub fn doubt_c(&self, weather: bool) -> f64 {
+        const NEVER_CORRECTED: f64 = 3.4;
+        const JUST_CORRECTED: f64 = 0.5;
+        let later = if weather { 1.2 } else { 1.4 };
+
+        if self.corrections == 0 {
+            NEVER_CORRECTED
+        } else {
+            JUST_CORRECTED + later * self.weight
+        }
+    }
 }
 
 /// What describes a room, without who is in it: what machines in the same
