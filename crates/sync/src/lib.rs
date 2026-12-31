@@ -1493,6 +1493,7 @@ mod tests {
         let batch = Batch { log: "l1".into(), after: 0, upto: 2, entries: entries.clone() };
         let beat =
             Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true, guess: false, room: None };
+        let with_room = Beat { room: Some("r1".into()), ..beat.clone() };
         for (msg, text) in [
             (
                 Msg::Sync { groups: groups.clone(), have: have.clone() },
@@ -1508,9 +1509,16 @@ mod tests {
                 Msg::Beat(beat),
                 r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true}"#.into(),
             ),
+            (
+                Msg::Beat(with_room),
+                r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true,"room":"r1"}"#.into(),
+            ),
             (Msg::Bye { updating: true }, r#"{"type":"bye","updating":true}"#.into()),
         ] {
             assert_eq!(serde_json::to_string(&msg).unwrap(), text);
+            // What a later version adds is passed over.
+            let later = text.replacen('{', r#"{"later":{"x":1},"#, 1);
+            assert_eq!(Msg::parse(&later).as_ref(), Some(&msg));
             assert_eq!(Msg::parse(&text), Some(msg));
         }
         let saved = Saved {
