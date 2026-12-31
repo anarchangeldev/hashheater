@@ -8,24 +8,26 @@
   import SettingsView from './lib/SettingsView.svelte'
   import StartWithComputer from './lib/StartWithComputer.svelte'
   import UpdateBanner from './lib/UpdateBanner.svelte'
+  import { why } from './lib/api'
   import { isDesktop, startCore } from './lib/desktop'
   import { connect } from './lib/connection'
+  import { form } from './lib/form.svelte'
   import { settings } from './lib/settings.svelte'
   import type { Snapshot } from './lib/types'
 
   type Tab = 'heater' | 'room' | 'fleet' | 'workload' | 'devices' | 'settings'
-  const TABS: { id: Tab; label: string; ready: boolean }[] = [
-    { id: 'heater', label: 'Heater', ready: true },
-    { id: 'room', label: 'Room', ready: true },
-    { id: 'fleet', label: 'Fleet', ready: true },
-    { id: 'workload', label: 'Workload', ready: true },
-    { id: 'devices', label: 'Devices', ready: true },
-    { id: 'settings', label: 'Settings', ready: true },
+  const TABS: { id: Tab; label: string }[] = [
+    { id: 'heater', label: 'Heater' },
+    { id: 'room', label: 'Room' },
+    { id: 'fleet', label: 'Fleet' },
+    { id: 'workload', label: 'Workload' },
+    { id: 'devices', label: 'Devices' },
+    { id: 'settings', label: 'Settings' },
   ]
 
   const fromHash = (): Tab => {
     const h = location.hash.slice(1).split('/')[0] as Tab
-    return TABS.some((t) => t.id === h && t.ready) ? h : 'heater'
+    return TABS.some((t) => t.id === h) ? h : 'heater'
   }
   let tab = $state<Tab>(fromHash())
   function onHash() {
@@ -41,35 +43,42 @@
   })
   const version = $derived(snap && !live ? 'demo' : (snap?.version ?? ''))
   let starting = $state(false)
+  let startError = $state('')
   async function start() {
     starting = true
+    startError = ''
     try {
       await startCore()
-    } finally {
       setTimeout(() => (starting = false), 4000)
+    } catch (e) {
+      startError = why(e)
+      starting = false
     }
+  }
+  function onLive(now: boolean) {
+    live = now
+    if (live) startError = ''
   }
   /** A page left open in a browser is still the old version's. */
   const reload = () => !isDesktop() && location.reload()
-  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l), onUpdated: reload })
+  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive, onUpdated: reload })
   onDestroy(stop)
+  const demo = $derived(!live && snap !== null)
+  $effect(() => form.follow(live, demo))
 </script>
 
-<svelte:window onhashchange={onHash} />
+<svelte:document onvisibilitychange={() => document.hidden && form.flush()} />
+<svelte:window onhashchange={onHash} onpagehide={form.flush} />
 
 <main>
   <header>
     <div class="brand">🔥 <b>HashHeater</b></div>
     <nav>
       {#each TABS as t (t.id)}
-        {#if t.ready}
-          <a class={['tab', { active: tab === t.id }]} href="#{t.id}">{t.label}</a>
-        {:else}
-          <span class="tab soon" title="Coming soon">{t.label}</span>
-        {/if}
+        <a class={['tab', { active: tab === t.id }]} href="#{t.id}">{t.label}</a>
       {/each}
     </nav>
-    {#if !live && isDesktop()}<span class="pill">core not running</span><button class="start" disabled={starting} onclick={start}>{starting ? 'Starting…' : 'Start HashHeater'}</button>
+    {#if !live && isDesktop()}<span class="pill">core not running</span><button class="start ember" disabled={starting} onclick={start}>{starting ? 'Starting…' : 'Start HashHeater'}</button>{#if startError}<span class="warn small" role="alert">{startError}</span>{/if}
     {:else if !live && snap}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>
     {:else if !live}<span class="pill" title="HashHeater isn't answering; the page keeps trying">not connected</span>
     {:else if snap?.demo}<span class="pill" title="The core is running on simulated hardware (--sim)">simulated</span>{/if}
@@ -77,21 +86,22 @@
 
   <UpdateBanner />
   <StartWithComputer ask />
+  {#if live && !form.core && form.loadError}<p class="warn small" role="alert">HashHeater's settings couldn't be read: {form.loadError}. Trying again…</p>{/if}
 
-  {#if !snap && (tab === 'heater' || tab === 'devices')}
-    <p class="waiting">Waiting for HashHeater… The numbers appear by themselves once it answers.</p>
-  {:else if tab === 'heater'}
-    <HeaterView {snap} baseC={snap?.room.base_c ?? settings.base_c} {live} />
-  {:else if tab === 'workload'}
+  {#if tab === 'workload'}
     <WorkloadView {snap} {live} />
-  {:else if tab === 'devices'}
-    <DevicesView {snap} />
   {:else if tab === 'fleet'}
     <FleetView {live} />
   {:else if tab === 'room'}
     <RoomView {live} {snap} />
   {:else if tab === 'settings'}
     <SettingsView {live} {version} />
+  {:else if !snap}
+    <p class="waiting">Waiting for HashHeater… The numbers appear by themselves once it answers.</p>
+  {:else if tab === 'devices'}
+    <DevicesView {snap} />
+  {:else}
+    <HeaterView {snap} baseC={snap.room.base_c ?? settings.base_c} {live} />
   {/if}
 
   <footer class="ver">HashHeater {version}</footer>
@@ -105,11 +115,8 @@
   .tab { color: var(--muted); padding: 6px 14px; border-radius: 999px; border: 1px solid transparent; text-decoration: none; }
   .tab:hover { color: var(--text); }
   .tab.active { color: var(--text); border-color: var(--line); background: var(--panel); }
-  .tab.soon { opacity: 0.45; cursor: default; }
-  .tab.soon:hover { color: var(--muted); }
   .ver { margin-top: 32px; text-align: center; font-size: 0.75rem; color: var(--line); }
   .waiting { padding: 32px 8px; color: var(--muted); }
-  .start { font: inherit; font-size: 0.8rem; border: none; border-radius: 999px; padding: 4px 12px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; }
-  .start:disabled { opacity: 0.6; }
+  .start { font-size: 0.8rem; padding: 4px 12px; }
   .pill { margin-left: auto; font-size: 0.75rem; color: var(--warn); border: 1px solid #5a4a1f; padding: 3px 10px; border-radius: 999px; cursor: help; }
 </style>

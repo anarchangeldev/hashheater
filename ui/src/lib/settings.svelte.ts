@@ -1,5 +1,5 @@
-// User settings. Stored in the browser for now; will move to the core's
-// config once the API exists (the core is the source of truth then).
+// What the Room and Settings pages edit. The core's config is the truth (see
+// form.svelte.ts); the copy in this browser is for when no core answers.
 
 import { read, write } from './stored'
 

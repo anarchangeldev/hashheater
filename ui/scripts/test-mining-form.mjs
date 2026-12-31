@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { load, test } from './testing.mjs'
 
-const { withOptionsOf, wholeSetup } = await load('/src/lib/mining-form.ts')
+const { unsaved, withOptionsOf, wholeSetup } = await load('/src/lib/mining-form.ts')
 const { edits } = await load('/src/lib/merge.ts')
 
 const profile = (id, more = {}) => ({ id, name: id, binary: null, pool: 'p', wallet: 'w', worker: '', algorithm: 'a', api_port: null, power_w: 100, ...more })
@@ -42,4 +42,16 @@ await test('the button saves everything, tidied up', () => {
   const sent = edits(loaded, wholeSetup(typed, loaded))
 
   assert.deepEqual(sent, { profiles: [profile('one', { wallet: 'w2', power_w: null })] })
+})
+
+await test('typed and not saved yet: only what the button saves counts', () => {
+  const typed = structuredClone(loaded)
+  assert.equal(unsaved(typed, loaded), false)
+  typed.auto.min_minutes = 30
+  typed.profiles[0].wallet = 'w '
+  assert.equal(unsaved(typed, loaded), false, 'an option, or a space that is not saved')
+  typed.profiles[0].wallet = 'w2'
+  assert.equal(unsaved(typed, loaded), true)
+  assert.equal(unsaved({ ...loaded, profiles: [loaded.profiles[1]] }, loaded), true, 'removed')
+  assert.equal(unsaved({ ...loaded, profiles: loaded.profiles.toReversed() }, loaded), true, 'moved')
 })

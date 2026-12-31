@@ -2,9 +2,10 @@
 // the desktop app injects it; in a browser, paste it once in Settings
 // (`hashheater token` prints it).
 
+import type { CurrencyTotals, Session } from './history'
 import type { Boundary, Construction, Insulation, Settings, Surroundings } from './settings.svelte'
 import { read, write } from './stored'
-import type { GuardLimits, WorkloadMode, WorkloadStatus } from './types'
+import type { GuardLimits, Snapshot, WorkloadMode, WorkloadStatus } from './types'
 
 declare global {
   interface Window {
@@ -32,12 +33,30 @@ export class ApiError extends Error {
   }
 }
 
-async function call(method: string, path: string, body?: unknown): Promise<Response> {
+/** What went wrong, in words. */
+export const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** Saves wait for each other, so one without an answer must not hold up the rest. */
+const TIME_LIMIT_MS = 20_000
+
+async function call(method: string, path: string, body?: unknown, needsToken = method !== 'GET'): Promise<Response> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const token = getToken()
-  if (token && method !== 'GET') headers.authorization = `Bearer ${token}`
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  if (needsToken) {
+    const token = getToken()
+    if (!token) throw new ApiError(401, 'Add the API token in Settings first.')
+    headers.authorization = `Bearer ${token}`
+  }
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    keepalive: method !== 'GET', // a change is sent even if the page closes now
+    signal: AbortSignal.timeout(TIME_LIMIT_MS),
+  }).catch((e) => {
+    throw e?.name === 'TimeoutError' ? new Error("HashHeater didn't answer in time.") : e
+  })
+  if (res.status === 401) throw new ApiError(401, "That isn't this machine's API token. Paste the right one in Settings.")
   if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText)
   return res
 }
@@ -45,23 +64,22 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 // Mirrors crates/core/src/config.rs.
 export interface CoreConfig {
   room: {
-    name?: string
+    name: string
+    /** Left out when it isn't. */
     away?: boolean
     geometry: { width_m: number; length_m: number; height_m: number }
     insulation: Insulation
     construction: Construction
     base_c: number
     target_c: number
-    boundaries?: Boundary[]
-    surroundings?: Surroundings
-    space_heater_w?: number
-    /** What 📍 corrections taught; missing from older cores. */
-    learned?: { offset_c: number; weight: number; corrections: number }
+    boundaries: Boundary[]
+    surroundings: Surroundings
+    space_heater_w: number
   }
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
-  weather?: WeatherConfig
-  room_sensor?: { sensor_id: string | null; offset_c?: number; calibrations?: number }
+  weather: WeatherConfig
+  room_sensor: { sensor_id: string | null }
   workload?: {
     intensity_pct: number
     cpu_threads: number | null
@@ -83,6 +101,8 @@ export interface FoldingSettings {
   /** What folds while Science is on. */
   devices?: FoldDevices
 }
+/** Mirrors HASHHEATER_TEAM in crates/core/src/workload/folding.rs. */
+export const HASHHEATER_TEAM = 1068802
 export type FoldDevices = 'auto' | 'gpu' | 'cpu' | 'client'
 /** Mirrors crates/core/src/workload/miner.rs. Wallet, password and binary
  *  read "(hidden)" when this dashboard runs on another machine. */
@@ -123,11 +143,11 @@ export interface MiningConfig {
   switching: 'manual' | 'auto'
   selected: string | null
   auto: { min_minutes: number; min_gain_pct: number; subtract_power: boolean }
-  prices: { enabled: boolean; refresh_min: number; account_stats?: boolean }
+  prices: { enabled: boolean; refresh_min: number; account_stats: boolean }
   /** A second miner on the processor (CPU-only profiles). */
   cpu_lane: { enabled: boolean; switching: 'manual' | 'auto'; selected: string | null }
   /** Pause while a game runs. */
-  gaming?: GamePause
+  gaming: GamePause
 }
 export interface GamePause {
   enabled: boolean
@@ -229,7 +249,6 @@ export const getScienceStatus = async (): Promise<FoldingDetails> =>
   (await call('GET', '/api/workload/science/status')).json()
 export const getMiningState = async (): Promise<MiningState> =>
   (await call('GET', '/api/workload/mining/status')).json()
-export const MINING_HIDDEN = '(hidden)'
 export const getMining = async (): Promise<MiningConfig> => (await call('GET', '/api/workload/mining')).json()
 /** Change only the parts named; the profiles are one value. */
 export const patchMining = async (change: unknown): Promise<MiningConfig> =>
@@ -239,15 +258,44 @@ export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/a
 /** Change only the fields named, e.g. `{ workload: { on_start: 'resume' } }`;
  * the core keeps everything else as it is now. A list is one value. */
 export const patchConfig = async (change: unknown): Promise<CoreConfig> => (await call('PATCH', '/api/config', change)).json()
-export interface FleetStatus {
-  enabled: boolean
-  listening: string[]
+export interface FleetMember {
+  id?: string
   name: string
+  address: string
+  port: number
+  version: string | null
+  online: boolean
+  last_seen: number | null
   error: string | null
+  snapshot: Snapshot | null
 }
+export interface Fleet {
+  enabled: boolean
+  /** Visible on the network right now (older cores: same as enabled). */
+  active?: boolean
+  pending_networks?: string[]
+  approved_networks?: string[]
+  /** Home-network adapters found now (physical only; VPNs never appear). */
+  candidates?: { interface: string; ip: string; network: string; subnet?: string; router?: string | null; approved: boolean; temporary?: boolean }[]
+  listening?: string[]
+  name?: string
+  error?: string | null
+  /** The page is open on the machine itself: only then may it turn the fleet on or off, or set up mining. */
+  can_change?: boolean
+  /** This machine first. */
+  members: FleetMember[]
+  total_heat_w: number
+  online: number
+}
+export const getFleet = async (): Promise<Fleet> => (await call('GET', '/api/fleet')).json()
 /** `approve`: networks the user left ticked (omit = all found here). */
-export const setFleet = async (enabled: boolean, approve?: string[]): Promise<FleetStatus> =>
-  (await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })).json()
+export const setFleet = async (enabled: boolean, approve?: string[]): Promise<void> => {
+  await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })
+}
+/** Past and current work in a mode, newest first. */
+export const getSessions = async (mode: string, limit: number): Promise<Session[]> =>
+  (await call('GET', `/api/sessions?mode=${mode}&limit=${limit}`)).json()
+export const getSessionTotals = async (mode: string): Promise<CurrencyTotals[]> => (await call('GET', `/api/sessions/totals?mode=${mode}`)).json()
 export interface WeatherConfig {
   enabled: boolean
   label: string
@@ -286,9 +334,6 @@ export interface RoomDescription {
 /** Another fleet machine's room, fetched by this machine. */
 export const getFleetRoom = async (member: string): Promise<RoomDescription> =>
   (await call('GET', `/api/fleet/room/${encodeURIComponent(member)}`)).json()
-/** Fleet members as the Fleet page sees them (this machine first). */
-export const getFleetMembers = async (): Promise<{ name: string; online: boolean; snapshot?: { room?: { name?: string; away?: boolean; width_m: number; length_m: number; height_m: number; detailed?: boolean } } }[]> =>
-  ((await (await fetch('/api/fleet')).json()) as { members?: [] }).members ?? []
 // ---- Fleet password, links and joining (this machine only) ----
 export interface LinksView {
   available: boolean
@@ -303,13 +348,9 @@ export const usePassword = async (password: string): Promise<{ password: string 
 export const leaveFleet = async (): Promise<void> => {
   await call('DELETE', '/api/fleet/password')
 }
-/** Shown on this machine only (needs the token, so it is a POST-like call with the token). */
-export async function showPassword(): Promise<string | null> {
-  const token = getToken()
-  const r = await fetch('/api/fleet/password', { headers: token ? { authorization: `Bearer ${token}` } : {} })
-  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText)
-  return ((await r.json()) as { password: string | null }).password
-}
+/** Shown on this machine only, and only with the token. */
+export const showPassword = async (): Promise<string | null> =>
+  ((await (await call('GET', '/api/fleet/password', undefined, true)).json()) as { password: string | null }).password
 export interface JoinRequest {
   name: string
   id: string
@@ -376,6 +417,8 @@ export const setWorkload = async (change: { mode?: WorkloadMode; intensity_pct?:
 export const startProvider = async (id: string): Promise<void> => {
   await call('POST', `/api/providers/${encodeURIComponent(id)}/start`)
 }
+/** Start the Folding@home client on this machine. */
+export const startFolding = () => startProvider('fah')
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })
 }
@@ -383,7 +426,7 @@ export const observeRoom = async (temp_c: number): Promise<void> => {
 export function fromCore(c: CoreConfig): Settings {
   return {
     room: { ...c.room.geometry },
-    room_name: c.room.name ?? '',
+    room_name: c.room.name,
     room_away: c.room.away ?? false,
     insulation: c.room.insulation,
     construction: c.room.construction,
@@ -391,10 +434,10 @@ export function fromCore(c: CoreConfig): Settings {
     target_c: c.room.target_c,
     price_per_kwh: c.electricity.price_per_kwh,
     currency: c.electricity.currency,
-    boundaries: (c.room.boundaries ?? []).map((b) => ({ ...b })),
-    surroundings: { outdoor_c: 5, unheated_c: 10, heated_c: 20, air_changes_per_h: 0.5, ...c.room.surroundings },
-    space_heater_w: c.room.space_heater_w ?? 2000,
-    room_sensor_id: c.room_sensor?.sensor_id ?? null,
+    boundaries: c.room.boundaries.map((b) => ({ ...b })),
+    surroundings: { ...c.room.surroundings },
+    space_heater_w: c.room.space_heater_w,
+    room_sensor_id: c.room_sensor.sensor_id,
     pc: { ...c.heat },
   }
 }
@@ -418,6 +461,6 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
     },
     heat: s.pc ? { ...s.pc } : base.heat,
     electricity: { price_per_kwh: s.price_per_kwh, currency: s.currency.toUpperCase() },
-    room_sensor: { ...(base.room_sensor ?? {}), sensor_id: s.room_sensor_id },
+    room_sensor: { ...base.room_sensor, sensor_id: s.room_sensor_id },
   }
 }

@@ -132,8 +132,8 @@ impl Field {
         }
     }
 
-    /// Change the value one step in `dir` (−1 or +1).
-    pub fn adjust(self, c: &mut Config, dir: i8) {
+    /// Change the value one step in `dir` (−1 or +1), or say why not.
+    pub fn adjust(self, c: &mut Config, dir: i8) -> Result<(), String> {
         let g = &mut c.room.geometry;
         match self {
             Field::Width => step(&mut g.width_m, 0.1, dir),
@@ -151,13 +151,18 @@ impl Field {
             Field::Target => step(&mut c.room.target_c, 0.5, dir),
             Field::Price => step(&mut c.electricity.price_per_kwh, 0.05, dir),
             Field::Currency => {
-                let cur = CURRENCIES.iter().position(|x| *x == c.electricity.currency).map_or("CZK", |i| CURRENCIES[i]);
-                c.electricity.currency = cycle(&CURRENCIES, cur, dir).to_string();
+                let now = &c.electricity.currency;
+                let Some(listed) = CURRENCIES.into_iter().find(|x| x == now) else {
+                    return Err(format!("{now} isn't on the list here, change it in the app"));
+                };
+                c.electricity.currency = cycle(&CURRENCIES, listed, dir).to_string();
             }
             Field::Psu => step(&mut c.heat.psu_efficiency, 0.01, dir),
             Field::Rest => step(&mut c.heat.rest_of_system_w, 5.0, dir),
             Field::Airflow => step(&mut c.heat.case_airflow_cfm, 5.0, dir),
         }
+
+        Ok(())
     }
 }
 
@@ -177,9 +182,9 @@ mod tests {
         for f in FIELDS {
             let mut c = Config::default();
             let before = f.value(&c);
-            f.adjust(&mut c, 1);
+            f.adjust(&mut c, 1).unwrap();
             assert_ne!(f.value(&c), before, "{f:?} didn't change");
-            f.adjust(&mut c, -1);
+            f.adjust(&mut c, -1).unwrap();
             assert_eq!(f.value(&c), before, "{f:?} didn't come back");
             c.validate().unwrap();
         }

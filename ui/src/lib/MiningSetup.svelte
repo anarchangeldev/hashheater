@@ -1,19 +1,20 @@
 <script lang="ts">
   import {
-    ApiError,
+    getFleet,
     getMining,
     getMiningState,
-    getToken,
-    MINING_HIDDEN,
     patchMining,
+    why,
     type MinerKind,
     type MinerProfile,
     type MiningConfig,
     type MiningState,
     type Revenue,
   } from './api'
+  import { money, sats } from './format'
   import { edits } from './merge'
-  import { withOptionsOf, wholeSetup } from './mining-form'
+  import { poll } from './poll'
+  import { lines, unsaved, withOptionsOf, wholeSetup } from './mining-form'
   import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
   import Hashrate from './Hashrate.svelte'
@@ -27,10 +28,6 @@
 
   const PLACEHOLDERS = '{pool} {wallet} {worker} {password} {algorithm} {api_port}'
   const API_LIKE = MINERS.filter((m) => m.kind !== 'custom')
-  const argsText = (p: MinerProfile) => p.extra_args.join('\n')
-  function setArgs(p: MinerProfile, v: string) {
-    p.extra_args = v.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)
-  }
 
   /** hashrate.no's figure in CZK (2026-12-29, 22.98 CZK/USD); other currencies start at 0. */
   const czk = (v: number) => ((cfgCurrency() ?? 'CZK') === 'CZK' ? v : 0)
@@ -43,28 +40,43 @@
   let cfg = $state<MiningConfig | null>(null)
   let ms = $state<MiningState | null>(null)
   let busy = $state(false)
-  let message = $state('')
-  let saved = $state('')
+  /** How the last save went, said in the part of the page it came from. */
+  let said = $state<{ by: 'table' | 'profiles' | 'options'; ok: boolean; text: string } | null>(null)
   let open = $state<string | null>(null)
-  const remote = $derived(
-    cfg?.profiles.some((p) => p.wallet === MINING_HIDDEN || p.binary === MINING_HIDDEN) ?? false,
-  )
+  /** Open on another machine: the core takes a mining setup only from its own. */
+  let remote = $state(true)
+  let remoteKnown = false
 
   // The setup as the core has it; only what differs from it is saved.
-  let loaded: MiningConfig | null = null
+  let loaded = $state.raw<MiningConfig | null>(null)
   function adopt(c: MiningConfig) {
     cfg = c
     loaded = structuredClone(c)
   }
 
+  const waiting = $derived(cfg !== null && loaded !== null && unsaved($state.snapshot(cfg) as MiningConfig, loaded))
+
+  let loadError = $state('')
+  let loading = false
   async function load() {
+    if (loading) return
+    loading = true
     try {
       const c = await getMining()
-      c.gaming ??= { enabled: true, detect_libraries: true, programs: [], ignore: [], resume_after_s: 60 }
-      c.prices.account_stats ??= false
       adopt(c)
+      loadError = ''
+    } catch (e) {
+      loadError = why(e)
+    } finally {
+      loading = false
+    }
+  }
+  async function findOutWhose() {
+    try {
+      remote = !(await getFleet()).can_change
+      remoteKnown = true
     } catch {
-      cfg = null
+      // asked again; until then it counts as another machine's
     }
   }
   async function refresh() {
@@ -76,11 +88,12 @@
   }
   $effect(() => {
     if (!live) return
-    // Once: a reconnect must not replace what is being edited.
-    if (!cfg) load()
-    refresh()
-    const t = setInterval(refresh, 5000)
-    return () => clearInterval(t)
+    return poll(() => {
+      // Until it came: later it must not replace what is being edited.
+      if (!cfg) load()
+      if (!remoteKnown) findOutWhose()
+      refresh()
+    }, 5000)
   })
 
   function newId() {
@@ -145,20 +158,15 @@
   }
 
   /** Send a change of the setup; the core answers with the whole setup. */
-  async function send(change: unknown, done: (now: MiningConfig) => void, success = 'Saved.') {
-    message = ''
-    saved = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
+  async function send(by: NonNullable<typeof said>['by'], change: unknown, done: (now: MiningConfig) => void) {
+    said = null
     busy = true
     try {
       if (change !== undefined) done(await patchMining(change))
-      saved = success
+      said = { by, ok: true, text: 'Saved.' }
       refresh()
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      said = { by, ok: false, text: why(e) }
     } finally {
       busy = false
     }
@@ -167,7 +175,7 @@
   async function save() {
     if (!cfg) return
     const whole = wholeSetup($state.snapshot(cfg), loaded)
-    await send(edits(loaded, whole), adopt)
+    await send('profiles', edits(loaded, whole), adopt)
   }
 
   /** Saved as they change; profiles being edited are neither saved nor lost. */
@@ -175,20 +183,23 @@
     if (!cfg || !loaded) return
     const { cpu_lane, profiles: _, selected: __, ...options } = withOptionsOf($state.snapshot(cfg), loaded)
     Object.assign(cfg, options)
-    await send(edits(loaded, { ...loaded, ...options, cpu_lane }), (now) => {
+    await send('options', edits(loaded, { ...loaded, ...options, cpu_lane }), (now) => {
       loaded = { ...structuredClone(now), profiles: loaded!.profiles, selected: loaded!.selected }
-    }, 'Options saved.')
+    })
   }
 
   /** Only the choice is sent: profiles being edited are neither saved nor lost. */
   const runThis = (id: string, lane: 'main' | 'cpu') => {
     const choice = { switching: 'manual', selected: id }
-    return send(lane === 'cpu' ? { cpu_lane: choice } : choice, (now) => {
-      for (const c of [cfg, loaded]) {
-        if (!c) continue
-        Object.assign(c, { switching: now.switching, selected: now.selected })
-        Object.assign(c.cpu_lane, { switching: now.cpu_lane.switching, selected: now.cpu_lane.selected })
-      }
+    return send('table', lane === 'cpu' ? { cpu_lane: choice } : choice, (now) => {
+      const chosen = (c: MiningConfig) => ({
+        ...c,
+        switching: now.switching,
+        selected: now.selected,
+        cpu_lane: { ...c.cpu_lane, switching: now.cpu_lane.switching, selected: now.cpu_lane.selected },
+      })
+      if (cfg) cfg = chosen(cfg)
+      if (loaded) loaded = chosen(loaded)
     })
   }
   /** Both lanes' profiles, for the table. */
@@ -199,14 +210,17 @@
   const cpuOnly = (p: MinerProfile) => p.miner === 'xmrig' || (p.miner === 'custom' && p.custom_heats === 'cpu')
 
   const cur = $derived(ms?.currency ?? 'CZK')
-  const money = (v: number | null | undefined) =>
-    v == null ? '—' : `${Math.abs(v) < 10 ? v.toFixed(2) : v.toFixed(0)} ${cur}`
-  const btc = (v: number | null | undefined) => (v == null ? '' : `${(v * 1e8).toFixed(0)} sat`)
   const when = (ts: number) => new Date(ts * 1000).toLocaleString()
   const nameOf = (id: string | null) => rows.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
 
-{#if live && cfg}
+{#snippet told(by: string)}
+  {#if said?.by === by}<p class={['small', said.ok ? 'ok' : 'warn']} role="status">{said.text}</p>{/if}
+{/snippet}
+
+{#if live && !cfg && loadError}
+  <section class="card"><p class="warn" role="alert">The mining setup couldn't be read: {loadError}. Trying again…</p></section>
+{:else if live && cfg}
   <section class="card mining">
     <h3>Mining</h3>
 
@@ -234,9 +248,9 @@
                 </td>
                 <td class="num">{hashrate(p.estimate.hashrate_hs)}{#if p.estimate.hashrate_measured}<span class="est">measured</span>{/if}</td>
                 <td class="num">{p.estimate.power_w != null ? `${Math.round(p.estimate.power_w)} W` : '—'}</td>
-                <td class="num">{money(p.estimate.revenue_day)} <span class="muted small">{btc(p.estimate.revenue_btc_day)}</span></td>
-                <td class="num">{money(p.estimate.power_cost_day)}</td>
-                <td class={['num', { ok: (p.estimate.profit_day ?? 0) > 0, warn: (p.estimate.profit_day ?? 0) < 0 }]}>{money(p.estimate.profit_day)}</td>
+                <td class="num">{money(p.estimate.revenue_day, cur)} <span class="muted small">{p.estimate.revenue_btc_day != null ? sats(p.estimate.revenue_btc_day) : ''}</span></td>
+                <td class="num">{money(p.estimate.power_cost_day, cur)}</td>
+                <td class={['num', { ok: (p.estimate.profit_day ?? 0) > 0, warn: (p.estimate.profit_day ?? 0) < 0 }]}>{money(p.estimate.profit_day, cur)}</td>
                 <td>
                   {#if !remote && !(p.lms.switching === 'manual' && p.id === p.lms.active)}
                     <button class="ghost small" disabled={busy} onclick={() => runThis(p.id, p.lane)}>Run this</button>
@@ -246,6 +260,7 @@
             {/each}
           </tbody>
         </table></div>
+        {@render told('table')}
       {/if}
       <p class="muted small">
         {#if !ms.prices.enabled}
@@ -263,7 +278,7 @@
     {#if remote}
       <p class="muted">Mining is set up on that machine itself — wallets and miner paths stay private there.</p>
     {:else}
-      <h4>Profiles</h4>
+      <h4>Profiles <span class="muted small">· saved with the button below them</span></h4>
       <p class="muted small">
         HashHeater never downloads miners: get one from its official release page, unzip it and enter the path to the
         executable. Antivirus programs often flag miners; add an exception only for a file from that page. The wallet goes only
@@ -277,7 +292,7 @@
           </summary>
           <div class="miners">
             {#each MINERS as m (m.kind)}
-              <button class={['miner', { active: p.miner === m.kind }]} onclick={() => (p.miner = m.kind)} disabled={busy}>{m.name} <small>{m.device}</small></button>
+              <button class={['miner', { ember: p.miner === m.kind }]} onclick={() => (p.miner = m.kind)} disabled={busy}>{m.name} <small>{m.device}</small></button>
             {/each}
           </div>
           {#if presetOf(p.miner)}
@@ -289,7 +304,7 @@
             {#if p.miner === 'custom'}
               <label class="tall">
                 <span>Command line<br /><small class="muted">one argument per line; {PLACEHOLDERS} are filled in from the fields below</small></span>
-                <textarea rows="6" value={argsText(p)} onchange={(e) => setArgs(p, e.currentTarget.value)} spellcheck="false" placeholder={'-o\n{pool}\n-u\n{wallet}.{worker}'}></textarea>
+                <textarea rows="6" value={p.extra_args.join('\n')} onchange={(e) => (p.extra_args = lines(e.currentTarget.value))} spellcheck="false" placeholder={'-o\n{pool}\n-u\n{wallet}.{worker}'}></textarea>
               </label>
               <label>
                 <span>It heats</span>
@@ -330,7 +345,7 @@
               <label><span>Script</span><input bind:value={p.revenue.command} placeholder="full path to the program" spellcheck="false" /></label>
               <label class="tall">
                 <span>Its arguments<br /><small class="muted">one per line</small></span>
-                <textarea rows="2" value={p.revenue.args.join('\n')} onchange={(e) => { if (p.revenue.source === 'script') p.revenue.args = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+                <textarea rows="2" value={p.revenue.args.join('\n')} onchange={(e) => { if (p.revenue.source === 'script') p.revenue.args = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
               </label>
               <p class="muted small">
                 HashHeater runs it every {cfg.prices.refresh_min} min (20 s at most) and reads the first number it prints as the
@@ -363,7 +378,6 @@
           <div class="row">
             <button class="ghost small" onclick={() => move(i, -1)} disabled={i === 0}>↑</button>
             <button class="ghost small" onclick={() => move(i, 1)} disabled={i === cfg.profiles.length - 1}>↓</button>
-            <button class="ghost small" onclick={() => (cfg!.selected = p.id)}>Select</button>
             <button class="ghost small danger" onclick={() => remove(p.id)}>Remove</button>
           </div>
         </details>
@@ -373,11 +387,16 @@
         {#each TEMPLATES as t (t.label)}<button class="ghost small" title={t.hint} onclick={() => add(t)} disabled={busy || cfg.profiles.length >= 16}>{t.label}</button>{/each}
       </div>
       {#if lastHint}<p class="muted small">{lastHint}</p>{/if}
+      <div class="row add">
+        <button class="primary" onclick={() => save()} disabled={busy || !waiting}>Save profiles</button>
+        {#if waiting}<span class="warn small">Unsaved changes</span>{/if}
+      </div>
+      {@render told('profiles')}
       <h4>How it runs <span class="muted small">· saved as you change it</span></h4>
       <div class="grid" onchange={saveOptions}>
         <fieldset>
           <legend>Choosing the profile</legend>
-          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({cfg.selected ? nameOf(cfg.selected) : 'first ready'})</label>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({cfg.selected ? nameOf(cfg.selected) : 'first ready'}); pick another with “Run this” in the table</label>
           <label class="row"><input type="radio" bind:group={cfg.switching} value="auto" /> Automatically: the most profitable ready profile</label>
           {#if cfg.switching === 'auto'}
             <div class="form small-form">
@@ -415,45 +434,38 @@
           <label class="row"><input type="checkbox" bind:checked={cfg.prices.account_stats} disabled={!cfg.prices.enabled} /> Also show my Kryptex account: workers and unpaid balance</label>
           <p class="muted small">This sends your Kryptex account id (krx…, which the pool knows anyway) to pool.kryptex.com. Other devices never see the figures.</p>
           <div class="form small-form">
-            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
+            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} /> <span class="muted">min</span></label>
           </div>
         </fieldset>
-        {#if cfg.gaming}
-          <fieldset>
-            <legend>Gaming</legend>
-            <label class="row"><input type="checkbox" bind:checked={cfg.gaming.enabled} /> Pause mining while a game runs</label>
-            {#if cfg.gaming.enabled}
-              <label class="row"><input type="checkbox" bind:checked={cfg.gaming.detect_libraries} /> Recognise games from Steam, Epic, GOG, Xbox, EA, Ubisoft and Riot by where they are installed</label>
-              <label class="form tall-label">
-                <span>Also these programs<br /><small class="muted">one name per line, e.g. cs2.exe</small></span>
-                <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.programs = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
-              </label>
-              <label class="form tall-label">
-                <span>Never these<br /><small class="muted">a launcher that sits in a games folder</small></span>
-                <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.ignore = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
-              </label>
-              <div class="form small-form">
-                <label><span>Resume after the game closes</span><input type="number" min="0" max="3600" bind:value={cfg.gaming.resume_after_s} /> <span class="muted">s</span></label>
-              </div>
-            {/if}
-            <p class="muted small">
-              HashHeater only looks at program names and paths every few seconds and only stops its own miner — nothing on
-              your system, your graphics card or your games is changed.
-            </p>
-          </fieldset>
-        {/if}
+        <fieldset>
+          <legend>Gaming</legend>
+          <label class="row"><input type="checkbox" bind:checked={cfg.gaming.enabled} /> Pause mining while a game runs</label>
+          {#if cfg.gaming.enabled}
+            <label class="row"><input type="checkbox" bind:checked={cfg.gaming.detect_libraries} /> Recognise games from Steam, Epic, GOG, Xbox, EA, Ubisoft and Riot by where they are installed</label>
+            <label class="form tall-label">
+              <span>Also these programs<br /><small class="muted">one name per line, e.g. cs2.exe</small></span>
+              <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg) cfg.gaming.programs = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
+            </label>
+            <label class="form tall-label">
+              <span>Never these<br /><small class="muted">a launcher that sits in a games folder</small></span>
+              <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg) cfg.gaming.ignore = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
+            </label>
+            <div class="form small-form">
+              <label><span>Resume after the game closes</span><input type="number" min="0" max="3600" bind:value={cfg.gaming.resume_after_s} /> <span class="muted">s</span></label>
+            </div>
+          {/if}
+          <p class="muted small">
+            HashHeater only looks at program names and paths every few seconds and only stops its own miner — nothing on
+            your system, your graphics card or your games is changed.
+          </p>
+        </fieldset>
       </div>
-
-      <button class="primary" onclick={() => save()} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>
-      {#if message}<p class="warn">{message}</p>{/if}
+      {@render told('options')}
     {/if}
   </section>
 {/if}
 
 <style>
-  .small { font-size: 0.8rem; }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
   .mining a { color: var(--ember-2); }
   h4 { margin: 18px 0 4px; }
   table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin: 10px 0; }
@@ -465,15 +477,11 @@
   fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: grid; gap: 6px; align-content: start; }
   legend { color: var(--muted); font-size: 0.85rem; padding: 0 6px; }
   details { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
-  summary { cursor: pointer; }
   .miners { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
-  button { font: inherit; border-radius: 999px; padding: 6px 14px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.45; cursor: default; }
   .miner small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 4px; }
-  .miner.active { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border-color: transparent; color: #1a0e08; font-weight: 600; }
-  .primary { color: var(--text); border-color: var(--ember); margin-top: 10px; }
-  .ghost.small { padding: 3px 10px; font-size: 0.8rem; }
+  .miner.ember { border: 1px solid transparent; }
+  .primary { color: var(--text); border-color: var(--ember); }
+  .ghost.small { padding: 3px 10px; }
   .danger:hover:not(:disabled) { color: var(--warn); }
   .form { display: grid; gap: 8px; margin: 10px 0; max-width: 680px; }
   .form label { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: center; font-size: 0.9rem; }
@@ -482,7 +490,7 @@
   @media (max-width: 560px) { .form:not(.small-form) label:not(.row) { grid-template-columns: minmax(0, 1fr); gap: 3px; } }
   textarea { width: 100%; font-family: var(--mono, monospace); font-size: 0.85rem; background: var(--panel-2); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .small-form label { grid-template-columns: minmax(0, 1fr) 80px auto; }
-  .small-form input { min-width: 0; width: 100%; box-sizing: border-box; }
+  .small-form input:not([type='checkbox']) { min-width: 0; width: 100%; box-sizing: border-box; }
   .small-form label.row { display: flex; }
   .tall-label { display: grid; gap: 4px; font-size: 0.9rem; }
   .tall-label > span { color: var(--muted); }

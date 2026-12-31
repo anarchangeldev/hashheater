@@ -35,8 +35,11 @@ member sends the password, encrypted.
 The new machine commits to its key before it sees the member's key, so a
 machine in the middle can't search for keys that give matching digits. Each
 try succeeds with a chance of one in a million. One request can be open at a
-time, for 2 minutes, and a new attempt starts at most every 10 s. Attempts
-that stop halfway are counted and shown. "Block" lasts until the app restarts.
+time, for 2 minutes, and a new attempt starts at most every 10 s. After a
+minute without an approval the request gives way if another machine asks.
+Attempts that stop halfway are counted and shown. "Block" is by address and
+lasts until the app restarts; a blocked machine with a new address can ask
+again.
 
 This holds only if the person really compares the digits.
 
@@ -73,8 +76,8 @@ who was in the room.
 **Weather.** Whether it's used, and the place rounded to 0.1° (about 10 km), one
 for the whole fleet. Every machine asks Open-Meteo for itself.
 
-**Beats.** Heat, the estimated temperature, the newest correction it includes,
-and whether the estimate can be trusted yet.
+**Beats.** Heat, the estimated temperature and the room it is of, the newest
+correction it includes, and whether the estimate can be trusted yet.
 
 **Never shared:** what a machine runs and how hard, its limits, mining and
 wallets, folding accounts, tokens, and the name you gave the place for the
@@ -86,8 +89,8 @@ Everything goes to every member, and each one uses what concerns its room.
 
 Every machine runs its own model. In each room the others follow one of them:
 
-1. only machines heard from in the last 20 s, whose estimate is settled (not
-   just started or woken up);
+1. only machines heard from in the last 20 s, whose estimate is of this room
+   and settled (not just started or woken up);
 2. of those, the ones with the newest correction;
 3. then the ones that kept running: a machine that started or woke up less than
    an hour ago and found nobody to ask gives way to them;
@@ -106,10 +109,19 @@ The heat of a machine that went silent still counts for 60 s.
   edits win over later ones made elsewhere until the others catch up; a new
   edit of a value always gets a later time than the one it replaces.
 - Received values pass the same checks as a config file, but a member can
-  still set a wrong temperature or description for its fleet.
-- Small changes to a room's description add up until what was learned no
-  longer fits. A machine without a fleet forgets the sum when it restarts;
-  what stays is off by less than 0.5 °C, and the next correction removes it.
+  still set a wrong temperature or description for its fleet. A machine that
+  can't take an edit gives everyone its own value back, so they stay equal.
+- Machines of one room should all have the weather on, or all off. While they
+  differ, a restart can make one start learning over, and a correction typed on
+  one is noted in the other's own log as a new description.
+- Versions up to 0.3.4 don't say which room a temperature is of. With one of
+  them in the fleet, a room can still take over the temperature of the room
+  another machine just left.
+- Two machines must not share one profile: a copied profile has to get a new
+  id, or the two keep replacing each other.
+- The name of a machine that has been silent for 15 s can be taken over by
+  another one in the list of machines. Links are not affected: they need the
+  fleet password.
 - A file or message of a newer version is set aside or skipped, not guessed.
 
 ## Tests

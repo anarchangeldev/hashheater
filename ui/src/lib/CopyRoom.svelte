@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { getFleetMembers, getFleetRoom, getRooms, type RoomDescription } from './api'
+  import { getFleet, getFleetRoom, getRooms, type RoomDescription } from './api'
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
 
@@ -18,8 +18,7 @@
     try {
       shared = (await getRooms()).rooms.length > 0
       if (shared) return
-      const ms = await getFleetMembers()
-      fleetRooms = ms.slice(1).flatMap((m) => {
+      fleetRooms = (await getFleet()).members.slice(1).flatMap((m) => {
         const r = m.snapshot?.room
         if (!r) return []
         return [{ machine: m.name, online: m.online, name: r.name ?? '', away: r.away ?? false, size: `${r.width_m} × ${r.length_m} × ${r.height_m} m`, detailed: r.detailed ?? false }]
@@ -84,5 +83,4 @@
   ul { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
   li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .badge { font-size: 0.75rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
-  .scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
 </style>

@@ -33,6 +33,26 @@ body {
 .num { font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .est { color: var(--muted); font-size: 0.75em; margin-left: 0.25em; }
+.small { font-size: 0.8rem; }
+.warn { color: var(--warn); }
+.ok { color: var(--ok); }
+code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
+summary { cursor: pointer; }
+
+/* `:where` keeps hover and disabled weak: a button's own colour wins. */
+button { font: inherit; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--muted); cursor: pointer; }
+button:where(:hover:not(:disabled)) { color: var(--text); }
+button:where(:disabled) { opacity: 0.45; cursor: default; }
+/* What the page suggests doing, or what is chosen now. */
+.ember { border: none; border-radius: 999px; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; text-decoration: none; }
+.ember:where(:disabled) { opacity: 0.6; }
+.linkish { padding: 0; border: none; text-decoration: underline; }
+
+.kv { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 0.9rem; }
+.kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
+.kv li span { color: var(--muted); }
+.kv li b { text-align: right; font-weight: 500; }
+.scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
 
 /* A phone scrolls the table, not the page. */
 .wide { overflow-x: auto; }

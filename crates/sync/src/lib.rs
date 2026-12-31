@@ -19,6 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Room temperatures that are taken from another machine.
@@ -107,6 +108,9 @@ pub struct Beat {
     /// sleep: one that kept running knows better. Older versions don't say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guess: bool,
+    /// The room this temperature is of. Older versions don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129,7 +133,8 @@ pub enum Msg {
         batch: Batch,
     },
     Beat(Beat),
-    /// Going away on purpose. `updating`: back in a moment.
+    /// Going away on purpose. `updating` is always false: older versions
+    /// don't read the message without it.
     Bye {
         updating: bool,
     },
@@ -422,7 +427,7 @@ impl Replica {
     /// This machine is in the fleet no more: off the list everywhere.
     pub fn leave(&mut self, now: Now) -> Out {
         let mut out = self.set(&machine_key(&self.me.clone()), Value::Null, now);
-        out.extend(self.goodbye(false));
+        out.extend(self.goodbye());
         out
     }
 
@@ -455,13 +460,6 @@ impl Replica {
         v.into_iter().map(|(id, _)| id).collect()
     }
 
-    /// The first of a room's [`order`](Self::order) that is there now.
-    pub fn leader(&self, room: &str) -> Option<String> {
-        let here = |id: &String| *id == self.me || self.peers.get(id).is_some_and(|p| p.here);
-
-        self.order(room).into_iter().find(here)
-    }
-
     // ------------------------------------------------------------ log
 
     /// Something happened on this machine. Ignored when `data` is larger than
@@ -470,7 +468,8 @@ impl Replica {
         if data.to_string().len() > MAX_DATA {
             return Vec::new();
         }
-        let n = self.s.have.get(&self.log_id).copied().unwrap_or(0) + 1;
+        let have = self.s.have.get(&self.log_id).copied().unwrap_or(0);
+        let Some(n) = have.checked_add(1) else { return Vec::new() };
         let e = Entry { n, ms: now.utc_ms, by: self.me.clone(), room: room.map(Into::into), kind: kind.into(), data };
         self.s.have.insert(self.log_id.clone(), n);
         self.s.logs.entry(self.log_id.clone()).or_default().push(e.clone());
@@ -527,8 +526,8 @@ impl Replica {
         }
     }
 
-    pub fn goodbye(&self, updating: bool) -> Out {
-        self.to_all(Msg::Bye { updating }, None)
+    pub fn goodbye(&self) -> Out {
+        self.to_all(Msg::Bye { updating: false }, None)
     }
 
     /// All groups in messages of a bounded size; the last one also asks for
@@ -579,12 +578,9 @@ impl Replica {
                 }
                 Vec::new()
             }
-            Msg::Bye { updating } => {
+            Msg::Bye { .. } => {
                 if let Some(p) = self.peers.get_mut(from) {
-                    p.here = false;
-                    if !updating {
-                        p.beat = None;
-                    }
+                    *p = Peer::default();
                 }
                 Vec::new()
             }
@@ -653,6 +649,31 @@ impl Replica {
         self.awake_since = now.mono_ms;
     }
 
+    /// The last beat of another machine, if it is there now.
+    fn heard(&self, id: &str, now: Now) -> Option<&Beat> {
+        let (beat, at) = self.peers.get(id).filter(|p| p.here)?.beat.as_ref()?;
+
+        (now.mono_ms - at <= SILENT_MS).then_some(beat)
+    }
+
+    /// The machine whose temperature counts in `room`, as seen from here.
+    pub fn source(&self, room: &str, now: Now) -> Option<String> {
+        let order = self.order(room);
+        let ranked = order.iter().enumerate().filter_map(|(place, id)| {
+            let (settled, guess, correction) = if *id == self.me {
+                (self.settled, self.guess, &self.s.room.correction)
+            } else {
+                // Just moved in, it may have spoken last of the room it was in.
+                let here = |b: &&Beat| b.room.as_deref().is_none_or(|r| r == room);
+                self.heard(id, now).filter(here).map(|b| (b.settled, b.guess, &b.correction))?
+            };
+            // Newest correction first, then who kept running, then the user's order.
+            settled.then_some(((correction, !guess, Reverse(place)), id))
+        });
+        // With nobody to go by, the own estimate is the best there is.
+        ranked.max().map(|(_, id)| id).or_else(|| order.iter().find(|id| **id == self.me)).cloned()
+    }
+
     /// Call every ~2 s with the own model's temperature and heat.
     pub fn tick(&mut self, temp_c: f64, heat_w: f64, now: Now) -> Tick {
         if now.mono_ms - self.last_tick > SLEEP_GAP_MS {
@@ -663,52 +684,26 @@ impl Replica {
         let room = me.room.filter(|_| !me.away);
         let order = room.as_deref().map(|r| self.order(r)).unwrap_or_default();
 
-        let mut best: Option<((&Stamp, bool, usize), &str, f64)> = None;
         let mut others_w = 0.0;
         let mut silent = Vec::new();
-        for (place, id) in order.iter().enumerate() {
-            let (beat, fresh) = if *id == self.me {
-                (None, true)
-            } else {
-                let p = self.peers.get(id);
-                let b = p.and_then(|p| p.beat.as_ref());
-                let age = b.map_or(i64::MAX, |(_, at)| now.mono_ms - at);
-                if age <= HEAT_HOLD_MS {
-                    others_w += b.map_or(0.0, |(b, _)| b.heat_w);
-                }
-                (b.map(|(b, _)| b), p.is_some_and(|p| p.here) && age <= SILENT_MS)
-            };
-            if !fresh {
-                silent.push(id.clone());
-                continue;
+        for id in order.iter().filter(|id| **id != self.me) {
+            if let Some((b, at)) = self.peers.get(id).and_then(|p| p.beat.as_ref()) {
+                others_w += if now.mono_ms - at <= HEAT_HOLD_MS { b.heat_w } else { 0.0 };
             }
-            let (settled, guess, correction, temp) = match beat {
-                Some(b) => (b.settled, b.guess, &b.correction, b.temp_c),
-                None => (self.settled, self.guess, &self.s.room.correction, temp_c),
-            };
-            // Newest correction first, then who kept running, then the user's order.
-            let rank = (correction, !guess, usize::MAX - place);
-            if settled && best.is_none_or(|(b, ..)| rank > b) {
-                best = Some((rank, id, temp));
+            if self.heard(id, now).is_none() {
+                silent.push(id.clone());
             }
         }
 
-        let mut adopt_c = None;
-        let mut source = self.me.clone();
-        let mut correction = None;
-        if let Some(((c, known, _), id, temp)) = best {
-            if id != self.me {
-                adopt_c = Some(temp);
-                source = id.to_string();
-                correction = Some((c.clone(), !known));
-            }
-        }
+        let source = room.as_ref().and_then(|r| self.source(r, now)).unwrap_or_else(|| self.me.clone());
+        let followed = self.heard(&source, now).cloned(); // none when it's this machine
+        let adopt_c = followed.as_ref().map(|b| b.temp_c);
         let awake_ms = now.mono_ms - self.awake_since;
-        if let Some((c, guess)) = correction {
-            self.changes.save |= self.s.room.correction != c;
-            self.s.room.correction = c;
+        if let Some(b) = followed {
+            self.changes.save |= self.s.room.correction != b.correction;
+            self.s.room.correction = b.correction;
             self.settled = true;
-            self.guess = guess;
+            self.guess = b.guess;
         } else {
             // Nobody to learn from: the own estimate is the best there is.
             self.settled |= awake_ms >= SILENT_MS;
@@ -721,8 +716,10 @@ impl Replica {
             // The others drop a beat out of range, and this machine's heat with it.
             temp_c: adopt_c.unwrap_or(temp_c).clamp(*TEMPS_C.start(), *TEMPS_C.end()),
             correction: self.s.room.correction.clone(),
-            settled: self.settled,
+            // Away, it says nothing about the room it will come back to.
+            settled: self.settled && room.is_some(),
             guess: self.guess,
+            room,
         };
         Tick { out: self.to_all(Msg::Beat(beat), None), source, adopt_c, others_w, silent }
     }
@@ -922,6 +919,39 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_that_moves_in_leaves_its_old_rooms_temperature_behind() {
+        let mut net = joined(3);
+        net.act(2, |f, now| (f.set_me("Machine 2", Some("r2"), false, now), ()));
+        net.run(20);
+        net.correct(0, 25.0);
+        net.run(4);
+        net.correct(2, 12.0); // the newest correction, but of another room
+        net.run(4);
+
+        net.act(2, |f, now| (f.set_me("Machine 2", Some("r1"), false, now), ()));
+        net.deliver(); // they know it is here before it says how warm it is here
+        net.run(20);
+
+        assert_eq!([0, 1, 2].map(|i| net.nodes[i].temp), [25.0; 3]);
+    }
+
+    #[test]
+    fn a_machine_that_comes_home_leaves_the_temperature_from_outside_behind() {
+        let mut net = joined(3);
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r1"), true, now), ()));
+        net.run(GUESS_MS / 1000 + 60);
+        let at_home = net.nodes[1].temp;
+        net.nodes[0].temp = 5.0;
+        net.run(4);
+
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r1"), false, now), ()));
+        net.deliver();
+        net.step(2000);
+
+        assert_eq!([0, 1, 2].map(|i| net.nodes[i].temp), [at_home; 3], "not even for a moment");
+    }
+
+    #[test]
     fn everyone_shows_the_main_machines_temperature() {
         let net = joined(3);
         for i in 0..3 {
@@ -954,16 +984,14 @@ mod tests {
     }
 
     #[test]
-    fn a_goodbye_ends_heat_at_once_unless_updating() {
-        for (updating, watts) in [(false, 0.0), (true, 100.0)] {
-            let mut net = joined(2);
-            let out = net.nodes[1].f.goodbye(updating);
-            net.send(1, out);
-            net.nodes[1].up = false;
-            net.run(4);
-            assert_eq!(net.source(0), "m0");
-            assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, watts);
-        }
+    fn a_goodbye_ends_heat_at_once() {
+        let mut net = joined(2);
+        let out = net.nodes[1].f.goodbye();
+        net.send(1, out);
+        net.nodes[1].up = false;
+        net.run(4);
+        assert_eq!(net.source(0), "m0");
+        assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, 0.0);
     }
 
     #[test]
@@ -978,6 +1006,20 @@ mod tests {
         net.run(60);
         assert_eq!(net.source(1), "m0");
         assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (23.5, 23.5));
+    }
+
+    #[test]
+    fn the_machine_named_is_the_one_followed() {
+        let mut net = joined(2);
+        let saved = net.nodes[0].f.s.clone();
+        net.stop(0);
+        net.run(3600);
+        net.start(0, saved, "log-m0", 5.0);
+        net.link_all();
+        net.run(2);
+
+        assert_eq!(net.source(1), "m1", "the main one asks first");
+        assert_eq!(net.nodes[1].f.source("r1", net.now(1)).as_deref(), Some("m1"));
     }
 
     #[test]
@@ -1260,11 +1302,56 @@ mod tests {
         f.receive("stranger", Msg::Groups { groups: [("z".into(), g(1, "q", json!(1)))].into() }, now);
         assert_eq!(f.s, before);
         for (heat_w, temp_c) in [(f64::NAN, 20.0), (-5.0, 20.0), (1e9, 20.0), (100.0, f64::INFINITY), (100.0, 900.0)] {
-            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true, guess: false };
+            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true, guess: false, room: None };
             f.receive("m1", Msg::Beat(b), now);
         }
         assert_eq!(f.tick(20.0, 0.0, now).others_w, 100.0);
         assert_eq!(Msg::parse(r#"{"type":"from_the_future","x":1}"#), None);
+    }
+
+    #[test]
+    fn a_full_log_takes_no_more() {
+        let now = Now { mono_ms: 0, utc_ms: T0 };
+        let saved = Saved { have: [("log".to_string(), u64::MAX)].into(), ..Default::default() };
+        let mut f = Replica::new("m0", "log", saved.clone(), now);
+
+        f.log("airing", None, Value::Null, now);
+
+        assert_eq!(f.s, saved);
+    }
+
+    #[test]
+    fn entries_lost_here_come_back_from_the_others() {
+        let mut net = joined(2);
+        let old = net.nodes[0].f.s.clone();
+        net.log(0, "one");
+        net.log(0, "two");
+        net.run(4);
+        net.stop(0);
+        net.start(0, old, "log-m0", 20.0);
+        net.link_all();
+        net.run(4);
+        net.log(0, "three");
+        net.run(4);
+        net.assert_same();
+        assert_eq!(net.nodes[1].f.history().len(), 3);
+    }
+
+    #[test]
+    fn a_count_that_fell_behind_catches_up_over_entries_too_old_to_keep() {
+        let mut net = joined(2);
+        let now = net.now(0);
+        let f = &mut net.nodes[0].f;
+        let mut hear = |upto, entries| {
+            let batch = Batch { log: "log-m0".into(), after: 0, upto, entries };
+            f.receive("m1", Msg::Log { batch }, now);
+            f.log("airing", None, Value::Null, now);
+            f.s.have["log-m0"]
+        };
+        let kept = Entry { n: 5, ms: now.utc_ms, by: "m0".into(), room: None, kind: "x".into(), data: Value::Null };
+
+        assert_eq!(hear(5, vec![kept]), 6, "1 to 4 were dropped for their age");
+        assert_eq!(hear(9, vec![]), 10, "all of them were");
     }
 
     #[test]
@@ -1404,7 +1491,9 @@ mod tests {
         const E: &str = r#"[{"n":1,"ms":5,"by":"m1","room":"r1","kind":"airing","data":{"on":true}},{"n":2,"ms":6,"by":"m1","kind":"x"}]"#;
         let entries = vec![entry, bare];
         let batch = Batch { log: "l1".into(), after: 0, upto: 2, entries: entries.clone() };
-        let beat = Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true, guess: false };
+        let beat =
+            Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true, guess: false, room: None };
+        let with_room = Beat { room: Some("r1".into()), ..beat.clone() };
         for (msg, text) in [
             (
                 Msg::Sync { groups: groups.clone(), have: have.clone() },
@@ -1420,9 +1509,16 @@ mod tests {
                 Msg::Beat(beat),
                 r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true}"#.into(),
             ),
+            (
+                Msg::Beat(with_room),
+                r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true,"room":"r1"}"#.into(),
+            ),
             (Msg::Bye { updating: true }, r#"{"type":"bye","updating":true}"#.into()),
         ] {
             assert_eq!(serde_json::to_string(&msg).unwrap(), text);
+            // What a later version adds is passed over.
+            let later = text.replacen('{', r#"{"later":{"x":1},"#, 1);
+            assert_eq!(Msg::parse(&later).as_ref(), Some(&msg));
             assert_eq!(Msg::parse(&text), Some(msg));
         }
         let saved = Saved {

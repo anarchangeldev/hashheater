@@ -1,7 +1,7 @@
 // The room's box: which surface is on which side, and their real areas.
 // Mirrors `physics::resolve_areas` in the core.
 
-import type { Boundary, BoundaryKind, Face, Side } from './settings.svelte'
+import type { Boundary, BoundaryKind, Face, Side, Surroundings } from './settings.svelte'
 
 export interface Geometry {
   width_m: number
@@ -95,6 +95,10 @@ export function describedShare(g: Geometry, bs: Boundary[]): number {
 }
 /** The core uses the surfaces once they describe this much of the box. */
 export const MIN_DESCRIBED_SHARE = 0.5
+export const usesSurfaces = (g: Geometry, bs: Boundary[]) => describedShare(g, bs) >= MIN_DESCRIBED_SHARE
+
+/** How warm it is behind surfaces of a kind. */
+export const behind = (s: Surroundings, kind: BoundaryKind) => s[`${kind}_c`]
 
 /** Something else is behind a surface now: a temperature typed for what was there before goes. */
 export function setKind(b: Boundary, kind: BoundaryKind) {

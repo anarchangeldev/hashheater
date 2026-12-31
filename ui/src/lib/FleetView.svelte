@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
   import Flame from './Flame.svelte'
   import FleetJoin from './FleetJoin.svelte'
   import FleetRooms from './FleetRooms.svelte'
-  import { ApiError, forgetMember, getLinks, getRooms, getToken, setFleet } from './api'
+  import { forgetMember, getFleet, getLinks, getRooms, HASHHEATER_TEAM, setFleet, why, type CatalogueRoom, type Fleet, type FleetMember as Member, type LinksView } from './api'
+  import { poll } from './poll'
   import type { Snapshot } from './types'
-  import { fmtWorkStat } from './fun'
+  import { ago, fmtWorkStat } from './format'
 
   const MODE_LABEL: Record<string, string> = { heat: '🔥 Heat', science: '🧬 Science', mining: '⛏️ Mining' }
   /** What a member is working on, for its card (nothing when off). */
@@ -15,7 +15,7 @@
     const mi = wl.modes?.find((x) => x.mode === wl.mode)
     const parts = [wl.workload ?? '']
     if (wl.state !== 'running') parts.push(wl.state)
-    if (mi?.client?.team) parts.push(`team ${mi.client.team === 1068802 ? 'HashHeater' : mi.client.team}`)
+    if (mi?.client?.team) parts.push(`team ${mi.client.team === HASHHEATER_TEAM ? 'HashHeater' : mi.client.team}`)
     if (mi?.client?.user) parts.push(mi.client.user)
     return { mode: wl.mode, line: parts.filter(Boolean).join(' · '), stats: mi?.stats ?? [] }
   }
@@ -50,41 +50,14 @@
       })
   })
 
-  let linkedIds = $state(new Set<string>())
-  let roomOf = $state(new Map<string, string>())
+  let links = $state<LinksView | null>(null)
+  let catalogue = $state<CatalogueRoom[]>([])
+  const linkedIds = $derived(new Set((links?.links ?? []).map((x) => x.id)))
+  const roomOf = $derived(new Map(catalogue.flatMap((room) => room.machines.map((m) => [m.id, room.name] as const))))
   const linked = (m: Member) => m.id != null && linkedIds.has(m.id)
 
-  interface Member {
-    id?: string
-    name: string
-    address: string
-    port: number
-    version: string | null
-    online: boolean
-    last_seen: number | null
-    error: string | null
-    snapshot: Snapshot | null
-  }
-  interface FleetView {
-    enabled: boolean
-    /** Visible on the network right now (older cores: same as enabled). */
-    active?: boolean
-    pending_networks?: string[]
-    approved_networks?: string[]
-    /** Home-network adapters found now (physical only; VPNs never appear). */
-    candidates?: { interface: string; ip: string; network: string; subnet?: string; router?: string | null; approved: boolean; temporary?: boolean }[]
-    listening?: string[]
-    name?: string
-    error?: string | null
-    /** Only requests from this machine may turn the fleet on/off. */
-    can_change?: boolean
-    members: Member[]
-    total_heat_w: number
-    online: number
-  }
-
-  let view = $state<FleetView | null>(null)
-  let failed = $state(false)
+  let view = $state<Fleet | null>(null)
+  let failed = $state('')
   let busy = $state(false)
   let confirming = $state(false)
   let message = $state('')
@@ -101,38 +74,26 @@
 
   async function load() {
     try {
-      const res = await fetch('/api/fleet')
-      if (!res.ok) throw new Error(String(res.status))
-      view = await res.json()
-      failed = false
+      view = await getFleet()
+      failed = ''
       // This machine only: which machines are linked and which shared room
       // each is in (also when a slow network keeps their snapshot from coming).
-      if (view?.can_change) {
-        try {
-          const [l, r] = await Promise.all([getLinks(), getRooms()])
-          linkedIds = new Set((l.links ?? []).map((x) => x.id))
-          roomOf = new Map(r.rooms.flatMap((room) => room.machines.map((m) => [m.id, room.name] as [string, string])))
-        } catch {
-          // not in a fleet, or an older core
-        }
+      if (view.can_change) {
+        const [l, r] = await Promise.all([getLinks(), getRooms()])
+        links = l
+        catalogue = r.rooms
       }
-    } catch {
-      failed = true
+    } catch (e) {
+      failed = why(e)
     }
   }
 
   $effect(() => {
-    if (live) load()
+    if (live) return poll(() => !busy && load(), 2000)
   })
-  const timer = setInterval(() => live && !busy && load(), 2000)
-  onDestroy(() => clearInterval(timer))
 
   async function toggle(on: boolean, approve?: string[]) {
     message = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     if (on && approve && approve.length === 0) {
       message = 'Tick at least one network, or cancel.'
       return
@@ -142,7 +103,7 @@
       await setFleet(on, approve)
       confirming = false
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       busy = false
       load()
@@ -153,7 +114,7 @@
     try {
       await forgetMember(name)
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     }
     load()
   }
@@ -162,11 +123,6 @@
   /** Found on the network but not polled yet (just after a restart). */
   const connecting = (m: { online: boolean; last_seen: number | null; error?: string | null }) =>
     !m.online && m.last_seen == null && !m.error
-  const ago = (ts: number | null) => {
-    if (!ts) return 'never'
-    const s = Math.max(0, Date.now() / 1000 - ts)
-    return s < 10 ? 'just now' : s < 120 ? `${Math.round(s)} s ago` : `${Math.round(s / 60)} min ago`
-  }
   const fmtKw = (w: number) => (w >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`)
 </script>
 
@@ -189,6 +145,7 @@
 {/snippet}
 
 <div class="fleet">
+  {#if live && failed && view}<p class="err small" role="alert">The fleet couldn't be refreshed: {failed}. Trying again…</p>{/if}
   {#if !live}
     <section class="card empty">
       <h3>🌐 Fleet</h3>
@@ -197,7 +154,7 @@
   {:else if failed && !view}
     <section class="card empty">
       <h3>🌐 Fleet</h3>
-      <p class="muted">This HashHeater doesn't support fleets yet — update it.</p>
+      <p class="muted">The fleet couldn't be read: {failed}. Trying again…</p>
     </section>
   {:else if view && !view.enabled}
     <section class="card empty">
@@ -209,12 +166,12 @@
             <b>Before you turn it on:</b> everyone on the networks you tick below will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything. On other networks (office, café…) HashHeater pauses and asks again. VPN connections are never used.
             {@render networkList()}
             <div class="actions">
-              <button class="primary" disabled={busy || !view.candidates?.length} onclick={() => toggle(true, ticked)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
+              <button class="primary ember" disabled={busy || !view.candidates?.length} onclick={() => toggle(true, ticked)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
               <button class="ghost" disabled={busy} onclick={() => (confirming = false)}>Cancel</button>
             </div>
           </div>
         {:else}
-          <button class="primary" onclick={openConsent}>Turn on Fleet</button>
+          <button class="primary ember" onclick={openConsent}>Turn on Fleet</button>
         {/if}
         <p class="muted small">Turn it on on each computer. Your system may ask once whether HashHeater may use the network — allow it for private networks. On a terminal: <code>hashheater serve --lan</code>.</p>
       {:else}
@@ -233,7 +190,7 @@
             {@render networkList()}
           {/if}
           <div class="actions">
-            <button class="primary" disabled={busy} onclick={() => (confirming ? toggle(true, ticked) : openConsent())}>{busy ? 'Sharing…' : confirming ? 'Share on the ticked networks' : 'Share on this network too…'}</button>
+            <button class="primary ember" disabled={busy} onclick={() => (confirming ? toggle(true, ticked) : openConsent())}>{busy ? 'Sharing…' : confirming ? 'Share on the ticked networks' : 'Share on this network too…'}</button>
             <button class="ghost" disabled={busy} onclick={() => toggle(false)}>Turn Fleet off</button>
           </div>
           <p class="muted small">Everyone on this network would see this computer's heat, devices, room size and temperature.</p>
@@ -266,8 +223,8 @@
     {#if message}<p class="err small">{message}</p>{/if}
 
     {#if view.can_change}
-      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, you: i === 0 }))} />
-      <FleetRooms />
+      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, you: i === 0 }))} {links} reload={load} />
+      <FleetRooms rooms={catalogue} linked={linkedIds} reload={load} />
     {/if}
     {#each rooms as room (room.name)}
     {#if rooms.length > 1 || room.name}
@@ -317,7 +274,7 @@
             {#if m.snapshot.demo}<div class="small warn">simulated</div>{/if}
           {/if}
           <div class="muted small foot">
-            {#if connecting(m)}connecting…{:else if !m.online && linked(m)}linked · no details over this network right now{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{/if}{m.version ? ` · ${m.version}` : ''}{linked(m) && m.online ? ' · linked' : ''}
+            {#if connecting(m)}connecting…{:else if !m.online && linked(m)}linked · no details over this network right now{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {m.last_seen ? ago(m.last_seen) : 'never'}{/if}{m.version ? ` · ${m.version}` : ''}{linked(m) && m.online ? ' · linked' : ''}
             {#if !m.online && !connecting(m) && !linked(m) && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
           </div>
         </article>
@@ -331,14 +288,10 @@
   .fleet { padding-top: 16px; }
   .room-head { margin: 20px 0 10px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
   .empty { max-width: 640px; }
-  code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
-  .small { font-size: 0.8rem; }
   .err { color: var(--warn); }
   p { margin: 10px 0 0; }
-  button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button.primary { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; margin-top: 14px; }
+  button { padding: 7px 16px; }
+  .primary { margin-top: 14px; }
   .warnbox { margin-top: 14px; padding: 12px 14px; border: 1px solid #5a4a1f; border-radius: 12px; background: rgba(255, 204, 77, 0.06); font-size: 0.9rem; line-height: 1.5; }
   .actions { display: flex; gap: 10px; }
   .nets { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
@@ -369,6 +322,6 @@
   .devices li { display: flex; gap: 8px; align-items: center; }
   .devices li .muted { margin-left: auto; }
   .kind { font-size: 0.65rem; font-weight: 700; color: var(--ember); border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; }
-  .warn { color: var(--warn); margin-top: 6px; }
+  .warn { margin-top: 6px; }
   .foot { margin-top: 12px; }
 </style>

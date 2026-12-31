@@ -36,9 +36,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
-/// 7878, or `HASHHEATER_PORT` (development: run a second app next to the real one).
+/// The usual port, or `HASHHEATER_PORT` (development: run a second app next to the real one).
 fn port() -> u16 {
-    std::env::var("HASHHEATER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7878)
+    std::env::var("HASHHEATER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(hashheater_core::DEFAULT_PORT)
 }
 
 /// Given when the computer starts the app: no window, only the tray.

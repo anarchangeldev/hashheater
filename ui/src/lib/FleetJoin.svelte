@@ -3,26 +3,25 @@
   // machine in (6 digits on both screens), approve requests here.
   import { onMount } from 'svelte'
   import {
-    ApiError,
     askToJoin,
     confirmJoin,
     decideRequest,
     getJoining,
-    getLinks,
     getRequests,
     leaveFleet,
     showPassword,
     startFleet,
     usePassword,
+    why,
     type JoinRequest,
     type JoinState,
     type LinksView,
   } from './api'
+  import { poll } from './poll'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { members }: { members: { name: string; you: boolean }[] } = $props()
+  let { members, links, reload }: { members: { name: string; you: boolean }[]; links: LinksView | null; reload: () => Promise<void> } = $props()
 
-  let links = $state<LinksView | null>(null)
   let joining = $state<JoinState>({ state: 'idle' })
   let request = $state<JoinRequest | null>(null)
   let abandoned = $state(0)
@@ -31,12 +30,10 @@
   let msg = $state('')
   let busy = $state(false)
 
-  const err = (e: unknown) => (e instanceof ApiError ? e.message : String(e))
   async function refresh() {
     try {
-      links = await getLinks()
       joining = await getJoining()
-      if (links.password) {
+      if (links?.password) {
         const r = await getRequests()
         request = r.request
         abandoned = r.abandoned
@@ -47,20 +44,17 @@
       // The core may be restarting; try again on the next round.
     }
   }
-  onMount(() => {
-    refresh()
-    const t = setInterval(refresh, 1500)
-    return () => clearInterval(t)
-  })
+  onMount(() => poll(refresh, 1500))
   async function act(f: () => Promise<unknown>) {
     msg = ''
     busy = true
     try {
       await f()
     } catch (e) {
-      msg = err(e)
+      msg = why(e)
     } finally {
       busy = false
+      await reload() // `refresh` goes by whether there is a password now
       refresh()
     }
   }
@@ -88,7 +82,7 @@
             <b>{request.name} wants to join.</b>
             <span>Does its screen show <b class="digits">{spaced(request.digits)}</b>? Approve only if it does.</span>
             <div class="row">
-              <button disabled={busy} onclick={() => act(() => decideRequest('approve', request!.digits!))}>Approve</button>
+              <button class="ember" disabled={busy} onclick={() => act(() => decideRequest('approve', request!.digits!))}>Approve</button>
               <button class="ghost" disabled={busy} onclick={() => act(() => decideRequest('reject', request!.digits!))}>Reject</button>
               <button class="ghost" disabled={busy} onclick={() => act(() => decideRequest('block', request!.digits!))}>Block</button>
             </div>
@@ -117,7 +111,7 @@
           <b>Do both screens show <span class="digits">{spaced(joining.digits)}</span>?</b>
           <span class="muted small">Look at {joining.member}. Only if they match, say so here and approve there, within 2 minutes:</span>
           <div class="row">
-            <button disabled={busy} onclick={() => act(() => confirmJoin(true))}>Yes, the same</button>
+            <button class="ember" disabled={busy} onclick={() => act(() => confirmJoin(true))}>Yes, the same</button>
             <button class="ghost" disabled={busy} onclick={() => act(() => confirmJoin(false))}>No</button>
           </div>
         </div>
@@ -132,7 +126,7 @@
           <p class="muted small">Ask a machine that's already in the fleet to let this one in. Both screens will show the same 6 digits.</p>
           <div class="row">
             {#each others as m (m.name)}
-              <button disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to let me in</button>
+              <button class="ember" disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to let me in</button>
             {/each}
           </div>
         {/if}
@@ -143,7 +137,7 @@
           <summary class="muted small">Type a fleet password instead</summary>
           <div class="row">
             <input placeholder="ABCD-EFGH-JKLM-NPQR" bind:value={typed} maxlength="24" />
-            <button disabled={busy || typed.trim().length < 16} onclick={() => act(async () => { await usePassword(typed); typed = '' })}>Join</button>
+            <button class="ember" disabled={busy || typed.trim().length < 16} onclick={() => act(async () => { await usePassword(typed); typed = '' })}>Join</button>
           </div>
         </details>
       {/if}
@@ -158,13 +152,7 @@
   .request { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
   .digits { white-space: nowrap; font-size: 1.4rem; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
   .pw { font-size: 1.1rem; letter-spacing: 0.06em; padding: 4px 8px; border-radius: 6px; background: var(--panel-2); }
-  .small { font-size: 0.8rem; }
-  .muted { color: var(--muted); }
-  .warn { color: var(--warn); }
-  button { font: inherit; font-size: 0.85rem; font-weight: 600; border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; }
-  button.ghost { background: none; border-color: var(--line); color: var(--muted); font-weight: 400; }
-  button.ghost:hover { color: var(--text); }
-  button:disabled { opacity: 0.6; cursor: default; }
+  button { font-size: 0.85rem; }
+  .ember { border: 1px solid transparent; }
   input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 16rem; }
-  summary { cursor: pointer; }
 </style>

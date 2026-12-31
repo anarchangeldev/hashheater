@@ -29,6 +29,7 @@ pub struct Moment {
 pub struct Shown {
     pub room_c: f64,
     pub learned: LearnedOffset,
+    pub learning: Learning,
 }
 
 /// What the app would have shown in `room`, starting at `start_c`.
@@ -36,7 +37,7 @@ pub fn replay(room: &RoomConfig, start_c: f64, past: &[Moment], learning: bool) 
     let mut room = room.clone();
     let mut room_c = start_c;
     let mut airing = false;
-    let mut state = Learning { weight: room.learned.weight, ..Default::default() };
+    let mut state = Learning::default();
     let thermal = |room: &RoomConfig, airing| room.thermal(RoomActivity { airing, ..Default::default() });
     let mut now = thermal(&room, airing);
     past.iter()
@@ -49,7 +50,7 @@ pub fn replay(room: &RoomConfig, start_c: f64, past: &[Moment], learning: bool) 
             room_c = now.after(room_c, m.heat_w, m.seconds);
             let activity = RoomActivity { airing, space_heater: m.space_heater, ..Default::default() };
             state.passed(m.seconds, &now.model, activity);
-            let shown = Shown { room_c, learned: state.with(room.learned) };
+            let shown = Shown { room_c, learned: room.learned, learning: state };
             if let Some(typed_c) = m.typed_c {
                 if learning {
                     room.learned = state.corrected(room.learned, typed_c - room_c);

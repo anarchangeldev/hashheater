@@ -26,8 +26,7 @@
 <button class={{ asked }} {disabled} onclick={click}>{asked ? sure : label}</button>
 
 <style>
-  button { font: inherit; font-size: 0.85rem; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.4; cursor: default; }
-  button.asked { color: var(--warn); border-color: var(--warn); }
+  button { font-size: 0.85rem; }
+  .asked { border-color: var(--warn); }
+  .asked:not(:hover) { color: var(--warn); }
 </style>
