@@ -129,16 +129,17 @@ struct Trip {
     name: String,
     kind: DeviceKind,
     stop_c: f64,
-    peak_c: f64,
+    /// The last temperature seen.
+    last_c: f64,
 }
 
-/// How long a guarded sensor (other than a required one) may be missing
-/// before it counts as removed, not failed.
+/// How long a guarded temperature may be missing before it counts as gone,
+/// not failed. One of a part that is still there and heated never does.
 const FORGET_MISSING_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Default)]
 pub struct ComponentGuard {
-    trip: Option<Trip>,
+    trips: Vec<Trip>,
     /// Devices whose temperature we have seen: id → (name, missing since).
     seen: HashMap<String, (String, Option<Instant>)>,
 }
@@ -179,50 +180,40 @@ impl ComponentGuard {
             if guarded.iter().any(|(d, _, _)| &d.id == id) {
                 return true;
             }
+            let still_here = devices.iter().find(|d| &d.id == id);
+            let heated = still_here.is_some_and(|d| required.contains(&d.kind));
             let since = *since.get_or_insert(now);
-            if now.duration_since(since) >= FORGET_MISSING_AFTER {
-                return false; // removed (or gone for good): stop waiting for it
+            if !heated && now.duration_since(since) >= FORGET_MISSING_AFTER {
+                return still_here.is_some(); // stop waiting, but know it when it gets heated
             }
             missing.get_or_insert_with(|| format!("{name}: temperature reading lost — paused until it's back"));
             true
         });
 
-        // Tripped: stay off until the tripped part and every other part are
-        // back below their limits, the tripped one below the re-arm point.
-        if let Some(trip) = &mut self.trip {
-            let current = guarded.iter().find(|(d, _, _)| d.id == trip.device).map(|(_, t, _)| *t);
-            if let Some(t) = current {
-                trip.peak_c = t;
-            }
-            // Limits may have been changed meanwhile: use the current ones.
-            trip.stop_c = limits.stop_c(trip.kind).unwrap_or(trip.stop_c);
-            let rearm_c = trip.stop_c - limits.rearm_drop_c;
-            let others_fine = guarded.iter().all(|(_, t, stop)| t < stop);
-            match current {
-                Some(t) if t <= rearm_c && others_fine => self.trip = None,
-                _ => {
-                    return GuardState::Tripped {
-                        device: trip.device.clone(),
-                        name: trip.name.clone(),
-                        temp_c: trip.peak_c,
-                        stop_c: trip.stop_c,
-                        rearm_c,
-                    }
-                }
+        // A part that got too hot stays tripped until it has cooled below the
+        // re-arm point itself, whatever the others do.
+        for (d, t, stop) in &guarded {
+            if t >= stop && !self.trips.iter().any(|trip| trip.device == d.id) {
+                let (device, name) = (d.id.clone(), d.name.clone());
+                self.trips.push(Trip { device, name, kind: d.kind, stop_c: *stop, last_c: *t });
             }
         }
+        self.trips.retain_mut(|trip| {
+            // Limits may have been changed meanwhile: use the current ones.
+            trip.stop_c = limits.stop_c(trip.kind).unwrap_or(trip.stop_c);
+            let current = guarded.iter().find(|(d, _, _)| d.id == trip.device).map(|(_, t, _)| *t);
+            trip.last_c = current.unwrap_or(trip.last_c);
 
-        if let Some((d, t, stop)) =
-            guarded.iter().filter(|(_, t, stop)| t >= stop).max_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)))
-        {
-            self.trip =
-                Some(Trip { device: d.id.clone(), name: d.name.clone(), kind: d.kind, stop_c: *stop, peak_c: *t });
+            current.is_none_or(|t| t > trip.stop_c - limits.rearm_drop_c)
+        });
+        let over = |trip: &Trip| trip.last_c - trip.stop_c;
+        if let Some(worst) = self.trips.iter().max_by(|a, b| over(a).total_cmp(&over(b))) {
             return GuardState::Tripped {
-                device: d.id.clone(),
-                name: d.name.clone(),
-                temp_c: *t,
-                stop_c: *stop,
-                rearm_c: stop - limits.rearm_drop_c,
+                device: worst.device.clone(),
+                name: worst.name.clone(),
+                temp_c: worst.last_c,
+                stop_c: worst.stop_c,
+                rearm_c: worst.stop_c - limits.rearm_drop_c,
             };
         }
 
@@ -341,6 +332,34 @@ mod tests {
         assert!(!g.check(&limits, &cpu_only, FRESH, CPU, t0 + Duration::from_secs(10)).is_ok());
         let later = t0 + Duration::from_secs(10) + FORGET_MISSING_AFTER;
         assert!(g.check(&limits, &cpu_only, FRESH, CPU, later).is_ok(), "removed for good");
+    }
+
+    #[test]
+    fn a_heated_part_that_is_still_there_is_never_given_up() {
+        let (mut g, limits, t0) = (ComponentGuard::new(), GuardLimits::default(), Instant::now());
+        const GPU: &[DeviceKind] = &[DeviceKind::Gpu];
+        let cards =
+            |second: Option<f64>| [dev("gpu:0", DeviceKind::Gpu, Some(60.0)), dev("gpu:1", DeviceKind::Gpu, second)];
+        assert!(g.check(&limits, &cards(Some(60.0)), FRESH, GPU, t0).is_ok());
+        assert!(!g.check(&limits, &cards(None), FRESH, GPU, t0).is_ok());
+
+        let later = t0 + FORGET_MISSING_AFTER * 2;
+
+        assert!(!g.check(&limits, &cards(None), FRESH, GPU, later).is_ok(), "it would heat unwatched");
+        assert!(g.check(&limits, &cards(None), FRESH, &[], later).is_ok(), "nothing heats it");
+        assert!(!g.check(&limits, &cards(None), FRESH, GPU, later).is_ok(), "not forgotten meanwhile");
+        assert!(g.check(&limits, &cards(None)[..1], FRESH, GPU, later).is_ok(), "taken out for good");
+    }
+
+    #[test]
+    fn every_hot_part_has_to_cool_down() {
+        let mut g = ComponentGuard::new();
+        let at = |cpu, drive| [dev("cpu", DeviceKind::Cpu, Some(cpu)), dev("ssd", DeviceKind::Storage, Some(drive))];
+        assert!(!check(&mut g, &at(95.0, 71.0)).is_ok());
+
+        assert!(matches!(check(&mut g, &at(75.0, 69.9)), GuardState::Tripped { ref device, .. } if device == "ssd"));
+
+        assert!(check(&mut g, &at(75.0, 60.0)).is_ok());
     }
 
     #[test]

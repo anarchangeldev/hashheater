@@ -220,6 +220,7 @@
         {:else if w.state === 'failed'}
           <div class="big paused">Failed</div>
           <p class="warn">{w.stopped?.reason}</p>
+          <p class="muted">Tries again every 30 seconds.</p>
         {:else}
           <div class="big off">Off</div>
           {#if curBlocked}

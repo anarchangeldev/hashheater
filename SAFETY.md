@@ -8,13 +8,16 @@ That is what computers are built to survive, but please read this.
 - **Off after every start** — by default heating never resumes by itself
   after HashHeater (or the PC) restarts. You can opt in to "resume the last
   mode"; even then it starts only after a fresh guard check.
+- **One at a time** — only one HashHeater heats with a computer. The terminal
+  version next to the app only shows numbers.
 - **Watchdog** — the heat load and the miner stop when HashHeater exits,
   crashes or hangs.
 - **Folding@home is different** — it is a separate program that HashHeater
-  only tells to fold or pause. It is paused when you close HashHeater or when
-  its engine hangs. If HashHeater *crashes*, folding goes on until HashHeater
-  runs again, or until you pause it in the Folding@home client.
-- **Fail cold** — if temperature data goes stale (default 5 s) or a sensor
+  only tells to fold or pause. It is paused when you close HashHeater (or
+  the terminal it runs in) or when its engine hangs. If HashHeater *crashes*,
+  folding goes on until HashHeater runs again, or until you pause it in the
+  Folding@home client.
+- **Fail cold** — if no temperature data comes in (default 5 s) or a sensor
   disappears, heating stops instead of guessing. The CPU heat load needs a
   CPU temperature: on Windows that means LibreHardwareMonitor must be running;
   a Mac reports it by itself, without admin rights.

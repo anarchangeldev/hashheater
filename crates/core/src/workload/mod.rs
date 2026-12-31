@@ -6,6 +6,7 @@
 //! workload's lease (a dead man's switch: no renewal → the workload idles).
 //! Every state change becomes a [`WorkloadEvent`] for the event log.
 
+pub mod claim;
 pub mod cpu_load;
 pub mod folding;
 pub mod gaming;
@@ -429,6 +430,9 @@ pub const FAILED_TO_START: &str = "failed to start";
 
 const MODES: [Mode; 3] = [Mode::Heat, Mode::Science, Mode::Mining];
 
+/// How long until a start that failed is tried again.
+const RETRY_START_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// How long after the first tick the last run's mode may still be resumed.
 const RESUME_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -452,6 +456,8 @@ pub struct WorkloadManager {
     pending_resume: Option<Mode>,
     /// When a resume that still can't happen is given up.
     resume_until: Option<Instant>,
+    /// The last start failed; when to try again.
+    retry_at: Option<Instant>,
     events: Vec<WorkloadEvent>,
 }
 
@@ -481,6 +487,7 @@ impl WorkloadManager {
             blocked: Vec::new(),
             pending_resume: None,
             resume_until: None,
+            retry_at: None,
             events: Vec::new(),
         };
         if cfg.on_start == OnStart::Resume && cfg.last_mode != Mode::Off {
@@ -488,6 +495,18 @@ impl WorkloadManager {
             m.try_resume();
         }
         m
+    }
+
+    /// For a HashHeater next to one that heats already: no mode can be used.
+    pub fn idle_beside_another(cfg: &WorkloadConfig) -> Self {
+        let nothing = || {
+            Box::new(NotBuilt::new(
+                "another HashHeater on this computer does the heating",
+                "Another HashHeater on this computer does the heating. Close it, then start this one again.",
+            ))
+        };
+
+        Self::new(nothing(), cfg).with_workload(Mode::Science, nothing()).with_workload(Mode::Mining, nothing())
     }
 
     /// Put `workload` behind `mode` (Science, Mining; Heat replaces the heat load).
@@ -590,9 +609,11 @@ impl WorkloadManager {
                 self.event(Level::Info, "workload.intensity", format!("Intensity set to {p:.0} %"));
             }
         }
-        // Whatever the person chose now counts, not the last run's mode.
+        // Whatever the person chose now counts, not the last run's mode, and
+        // choosing a mode that failed tries it again at once.
         if mode.is_some() {
             self.pending_resume = None;
+            self.retry_at = None;
         }
         if let Some(m) = mode.filter(|m| *m != self.mode) {
             let before = self.mode;
@@ -705,17 +726,18 @@ impl WorkloadManager {
         // What the work adds is told against the idle machine: look at that first.
         let idle_known = self.baseline_w.is_some() || heat_w.is_none();
         if want {
-            let failed = self.state == RunState::Failed;
+            let may_start = idle_known && self.retry_at.is_none_or(|at| now >= at);
             let Some(w) = self.slot_mut(mode) else { return };
             if w.started() {
                 w.set_intensity(intensity);
                 w.renew(lease);
                 self.state = if w.running() { RunState::Running } else { RunState::Waiting };
-            } else if !failed && idle_known {
+            } else if may_start {
                 let label = w.label();
                 match w.start(intensity, lease) {
                     Ok(()) => {
                         self.state = if w.running() { RunState::Running } else { RunState::Waiting };
+                        self.retry_at = None;
                         self.since = Some(ts);
                         self.event(
                             Level::Info,
@@ -725,7 +747,9 @@ impl WorkloadManager {
                     }
                     Err(e) => {
                         self.state = RunState::Failed;
-                        self.event(Level::Critical, "workload.failed", format!("{label} failed to start: {e}"));
+                        if self.retry_at.replace(now + RETRY_START_AFTER).is_none() {
+                            self.event(Level::Critical, "workload.failed", format!("{label} failed to start: {e}"));
+                        }
                         self.stopped = Some(StopInfo { ts, reason: format!("{FAILED_TO_START}: {e}") });
                     }
                 }
@@ -742,7 +766,9 @@ impl WorkloadManager {
             };
         }
 
-        // Added heat = heat now − heat while idle.
+        // Added heat = heat now − heat while idle. While the work waits, any
+        // extra heat is someone else's (a game's): neither ours nor idle.
+        let running = self.slots.iter().any(|(_, w)| w.running());
         match (heat_w, self.any_started()) {
             (Some(h), false) => {
                 let a = if self.baseline_w.is_none() { 1.0 } else { (dt / BASELINE_TAU_S).clamp(0.0, 1.0) };
@@ -750,7 +776,10 @@ impl WorkloadManager {
                 self.added_w = None;
             }
             (Some(h), true) => {
-                self.added_w = self.baseline_w.map(|b| Reading { value: (h.value - b).max(0.0), quality: h.quality });
+                self.added_w = self
+                    .baseline_w
+                    .filter(|_| running)
+                    .map(|b| Reading { value: (h.value - b).max(0.0), quality: h.quality });
             }
             (None, _) => self.added_w = None,
         }
@@ -828,6 +857,8 @@ mod tests {
         on: Arc<std::sync::atomic::AtomicBool>,
         /// Started, but nothing heats (a miner waiting for a game to close).
         idle: Arc<std::sync::atomic::AtomicBool>,
+        /// Can't be started (a client that is restarting).
+        broken: Arc<std::sync::atomic::AtomicBool>,
     }
     struct Fake(Probe, f64);
     impl Workload for Fake {
@@ -845,6 +876,7 @@ mod tests {
         }
         fn start(&mut self, i: f64, _: Instant) -> anyhow::Result<()> {
             self.0.starts.fetch_add(1, Ordering::SeqCst);
+            anyhow::ensure!(!self.0.broken.load(Ordering::SeqCst), "not there");
             self.0.on.store(true, Ordering::SeqCst);
             self.1 = i;
             Ok(())
@@ -1151,6 +1183,80 @@ mod tests {
         p.idle.store(false, Ordering::SeqCst);
         tick(&mut m, 50.0, t0 + Duration::from_secs(2), 100.0);
         assert_eq!(m.status().state, RunState::Running);
+    }
+
+    #[test]
+    fn a_failed_start_is_tried_again() {
+        let (mut m, p, t0) = setup();
+        p.broken.store(true, Ordering::SeqCst);
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        for s in 0..3 {
+            tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
+        }
+        assert_eq!((m.status().state, p.starts.load(Ordering::SeqCst)), (RunState::Failed, 1), "not every second");
+
+        p.broken.store(false, Ordering::SeqCst);
+        for s in 3..=RETRY_START_AFTER.as_secs() {
+            tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
+        }
+
+        assert_eq!(m.status().state, RunState::Running);
+    }
+
+    #[test]
+    fn one_event_for_a_start_that_keeps_failing() {
+        let (mut m, p, t0) = setup();
+        p.broken.store(true, Ordering::SeqCst);
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+
+        for s in 0..=2 * RETRY_START_AFTER.as_secs() {
+            tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
+        }
+
+        assert_eq!(p.starts.load(Ordering::SeqCst), 3);
+        assert_eq!(m.take_events().iter().filter(|e| e.kind == "workload.failed").count(), 1);
+    }
+
+    #[test]
+    fn choosing_the_failed_mode_again_tries_at_once() {
+        let (mut m, p, t0) = setup();
+        p.broken.store(true, Ordering::SeqCst);
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0, 100.0);
+        p.broken.store(false, Ordering::SeqCst);
+
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+
+        assert_eq!(m.status().state, RunState::Running);
+    }
+
+    #[test]
+    fn a_games_heat_is_not_ours_while_waiting() {
+        let (mut m, p, t0) = setup();
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0, 100.0);
+        p.idle.store(true, Ordering::SeqCst);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 300.0);
+        assert_eq!(m.status().added_w, None);
+
+        p.idle.store(false, Ordering::SeqCst);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(2), 160.0);
+
+        assert_eq!(m.status().added_w.expect("runs again").value, 60.0, "against the idle machine, not the game");
+    }
+
+    #[test]
+    fn beside_another_hashheater_nothing_can_be_turned_on() {
+        let cfg = WorkloadConfig { on_start: OnStart::Resume, last_mode: Mode::Heat, ..Default::default() };
+        let mut m = WorkloadManager::idle_beside_another(&cfg);
+
+        tick(&mut m, 50.0, Instant::now(), 100.0);
+
+        assert_eq!(m.mode(), Mode::Off, "nor resumed");
+        for mode in MODES {
+            assert!(m.set(Some(mode), None, 0.0).unwrap_err().contains("another HashHeater"), "{mode:?}");
+        }
     }
 
     #[test]

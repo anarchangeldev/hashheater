@@ -2077,6 +2077,7 @@ dependencies = [
  "clap",
  "hashheater-core",
  "hashheater-server",
+ "libc",
  "rand",
  "ratatui",
  "tokio",

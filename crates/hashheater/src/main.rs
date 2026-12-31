@@ -284,18 +284,73 @@ fn serve(
     Ok(())
 }
 
-/// Ctrl-C, or the system ending the program.
+/// Ctrl-C, the terminal being closed, or the system ending the program. What
+/// heats is stopped then; Folding@home would go on otherwise.
+#[cfg(unix)]
 async fn asked_to_stop() {
-    #[cfg(unix)]
-    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
-        return;
-    }
+    use tokio::signal::unix::{signal, SignalKind};
 
-    let _ = tokio::signal::ctrl_c().await;
+    let asked = |kind| async move {
+        match signal(kind) {
+            Ok(mut signal) => signal.recv().await,
+            Err(_) => std::future::pending().await,
+        }
+    };
+    let closed = async {
+        match hangup_ignored() {
+            true => std::future::pending().await,
+            false => asked(SignalKind::hangup()).await,
+        }
+    };
+
+    tokio::select! {
+        _ = asked(SignalKind::interrupt()) => {}
+        _ = asked(SignalKind::terminate()) => {}
+        _ = closed => {}
+    }
+}
+
+/// Started with `nohup`: it is meant to outlive its terminal.
+#[cfg(unix)]
+fn hangup_ignored() -> bool {
+    // SAFETY: with no new action given, sigaction only writes the current one.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut current) == 0 && current.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+/// Ctrl-C, the console being closed, or the system shutting down. What heats
+/// is stopped then; Folding@home would go on otherwise.
+#[cfg(windows)]
+async fn asked_to_stop() {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+
+    let (Ok(mut c), Ok(mut stop), Ok(mut close), Ok(mut shutdown)) =
+        (ctrl_c(), ctrl_break(), ctrl_close(), ctrl_shutdown())
+    else {
+        return std::future::pending().await;
+    };
+
+    tokio::select! {
+        _ = c.recv() => {}
+        _ = stop.recv() => {}
+        _ = close.recv() => {}
+        _ = shutdown.recv() => {}
+    }
+}
+
+/// Do `leave` and end the program when it is asked to stop, whatever the main
+/// thread is busy with: one that waits for a key never hears of a closed terminal.
+fn when_asked_to_stop(leave: impl FnOnce() + Send + 'static) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    std::thread::spawn(move || {
+        runtime.block_on(asked_to_stop());
+        leave();
+        std::process::exit(0);
+    });
+
+    Ok(())
 }
 
 async fn broken(running: &hashheater_server::app::Running) {

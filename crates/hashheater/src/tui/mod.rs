@@ -12,7 +12,7 @@ use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
 use hashheater_server::app;
-use hashheater_server::engine::{set_workload, ActivityHandle, Engine, LatestSnapshot, RoomObservation};
+use hashheater_server::engine::{set_workload, ActivityHandle, Engine, EngineThread, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -20,7 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Gauge, Padding, Paragraph, Row, Sparkline, Table, Tabs, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const EMBER: Color = Color::Rgb(255, 122, 47);
@@ -84,7 +84,12 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> any
     let observation = engine.observation();
     let activity = engine.activity();
     let workload = engine.workload();
-    let engine = engine.spawn();
+    let engine = Arc::new(Mutex::new(Some(engine.spawn())));
+    let closing = engine.clone();
+    crate::when_asked_to_stop(move || {
+        stop(&closing);
+        let _ = ratatui::try_restore();
+    })?;
     let mut app = App {
         latest,
         settings,
@@ -104,8 +109,17 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> any
     let mut terminal = ratatui::init();
     let result = app.run(&mut terminal);
     ratatui::restore();
-    engine.stop();
+    stop(&engine);
+
     result
+}
+
+/// Whoever comes first stops the engine; the other one waits until that is done.
+fn stop(engine: &Mutex<Option<EngineThread>>) {
+    let mut running = engine.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(engine) = running.take() {
+        engine.stop();
+    }
 }
 
 fn reset_notice(reset: &[&str]) -> Option<String> {

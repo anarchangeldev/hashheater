@@ -816,6 +816,8 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         } else {
             decide(g.started, leased, g.owned, view.folding)
         };
+        // Told to fold but not confirmed yet: it may be about to.
+        let action = if action == Action::Release && last_fold.is_some() { Action::Pause } else { action };
         let due = |last: Option<Instant>| last.is_none_or(|t| now.duration_since(t) >= RESEND);
         let settings = g.settings.clone();
         let exiting = g.exit;
@@ -1047,7 +1049,7 @@ impl Workload for FoldingAtHome {
 
     fn running(&self) -> bool {
         let g = self.shared.lock();
-        g.started && g.lease.is_some_and(|l| Instant::now() < l)
+        g.started && g.connected && g.lease.is_some_and(|l| Instant::now() < l)
     }
 
     fn started(&self) -> bool {
@@ -1435,6 +1437,18 @@ mod tests {
     }
 
     fn fake_client_in(state: Value) -> (SocketAddr, mpsc::Receiver<Value>) {
+        fake_client_that(Told::Obeys, state)
+    }
+
+    /// What the fake client does when told to fold or pause.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Told {
+        Obeys,
+        SaysNothing,
+        HangsUp,
+    }
+
+    fn fake_client_that(told: Told, state: Value) -> (SocketAddr, mpsc::Receiver<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
@@ -1448,7 +1462,10 @@ mod tests {
                     while let Ok(msg) = ws.read() {
                         let Ok(t) = msg.to_text() else { continue };
                         let Ok(cmd) = serde_json::from_str::<Value>(t) else { continue };
-                        if cmd["cmd"] == "state" {
+                        if cmd["cmd"] == "state" && told == Told::HangsUp {
+                            return;
+                        }
+                        if cmd["cmd"] == "state" && told == Told::Obeys {
                             let p = cmd["state"] == "pause";
                             let upd = json!(["groups", "", "config", "paused", p]);
                             let _ = ws.send(tungstenite::Message::Text(upd.to_string().into()));
@@ -1494,6 +1511,35 @@ mod tests {
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
         w.stop();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
+    }
+
+    #[test]
+    fn stopping_before_the_client_confirms_pauses_it() {
+        let mut paused = initial();
+        paused["groups"][""]["config"]["paused"] = json!(true);
+        let (addr, rx) = fake_client_that(Told::SaysNothing, paused);
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
+
+        w.stop();
+
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "it may be about to fold");
+    }
+
+    #[test]
+    fn a_client_that_is_gone_folds_nothing() {
+        let mut paused = initial();
+        paused["groups"][""]["config"]["paused"] = json!(true);
+        let (addr, _rx) = fake_client_that(Told::HangsUp, paused);
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+
+        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        std::thread::sleep(Duration::from_secs(1)); // it hangs up; connecting again takes 2 s
+
+        assert!(w.started() && !w.running(), "on, but waiting for the client");
     }
 
     /// A client just installed folds on nothing yet: Science sets that up, so
