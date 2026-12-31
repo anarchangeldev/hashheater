@@ -14,7 +14,7 @@
   import { money, sats } from './format'
   import { edits } from './merge'
   import { poll } from './poll'
-  import { lines, withOptionsOf, wholeSetup } from './mining-form'
+  import { lines, unsaved, withOptionsOf, wholeSetup } from './mining-form'
   import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
   import Hashrate from './Hashrate.svelte'
@@ -40,18 +40,20 @@
   let cfg = $state<MiningConfig | null>(null)
   let ms = $state<MiningState | null>(null)
   let busy = $state(false)
-  let message = $state('')
-  let saved = $state('')
+  /** How the last save went, said in the part of the page it came from. */
+  let said = $state<{ by: 'table' | 'profiles' | 'options'; ok: boolean; text: string } | null>(null)
   let open = $state<string | null>(null)
   /** Open on another machine: the core takes a mining setup only from its own. */
   let remote = $state(false)
 
   // The setup as the core has it; only what differs from it is saved.
-  let loaded: MiningConfig | null = null
+  let loaded = $state.raw<MiningConfig | null>(null)
   function adopt(c: MiningConfig) {
     cfg = c
     loaded = structuredClone(c)
   }
+
+  const waiting = $derived(cfg !== null && loaded !== null && unsaved($state.snapshot(cfg) as MiningConfig, loaded))
 
   let loadError = $state('')
   async function load() {
@@ -142,16 +144,15 @@
   }
 
   /** Send a change of the setup; the core answers with the whole setup. */
-  async function send(change: unknown, done: (now: MiningConfig) => void, success = 'Saved.') {
-    message = ''
-    saved = ''
+  async function send(by: NonNullable<typeof said>['by'], change: unknown, done: (now: MiningConfig) => void) {
+    said = null
     busy = true
     try {
       if (change !== undefined) done(await patchMining(change))
-      saved = success
+      said = { by, ok: true, text: 'Saved.' }
       refresh()
     } catch (e) {
-      message = why(e)
+      said = { by, ok: false, text: why(e) }
     } finally {
       busy = false
     }
@@ -160,7 +161,7 @@
   async function save() {
     if (!cfg) return
     const whole = wholeSetup($state.snapshot(cfg), loaded)
-    await send(edits(loaded, whole), adopt)
+    await send('profiles', edits(loaded, whole), adopt)
   }
 
   /** Saved as they change; profiles being edited are neither saved nor lost. */
@@ -168,20 +169,23 @@
     if (!cfg || !loaded) return
     const { cpu_lane, profiles: _, selected: __, ...options } = withOptionsOf($state.snapshot(cfg), loaded)
     Object.assign(cfg, options)
-    await send(edits(loaded, { ...loaded, ...options, cpu_lane }), (now) => {
+    await send('options', edits(loaded, { ...loaded, ...options, cpu_lane }), (now) => {
       loaded = { ...structuredClone(now), profiles: loaded!.profiles, selected: loaded!.selected }
-    }, 'Options saved.')
+    })
   }
 
   /** Only the choice is sent: profiles being edited are neither saved nor lost. */
   const runThis = (id: string, lane: 'main' | 'cpu') => {
     const choice = { switching: 'manual', selected: id }
-    return send(lane === 'cpu' ? { cpu_lane: choice } : choice, (now) => {
-      for (const c of [cfg, loaded]) {
-        if (!c) continue
-        Object.assign(c, { switching: now.switching, selected: now.selected })
-        Object.assign(c.cpu_lane, { switching: now.cpu_lane.switching, selected: now.cpu_lane.selected })
-      }
+    return send('table', lane === 'cpu' ? { cpu_lane: choice } : choice, (now) => {
+      const chosen = (c: MiningConfig) => ({
+        ...c,
+        switching: now.switching,
+        selected: now.selected,
+        cpu_lane: { ...c.cpu_lane, switching: now.cpu_lane.switching, selected: now.cpu_lane.selected },
+      })
+      if (cfg) cfg = chosen(cfg)
+      if (loaded) loaded = chosen(loaded)
     })
   }
   /** Both lanes' profiles, for the table. */
@@ -195,6 +199,10 @@
   const when = (ts: number) => new Date(ts * 1000).toLocaleString()
   const nameOf = (id: string | null) => rows.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
+
+{#snippet told(by: string)}
+  {#if said?.by === by}<p class={['small', said.ok ? 'ok' : 'warn']} role="status">{said.text}</p>{/if}
+{/snippet}
 
 {#if live && !cfg && loadError}
   <section class="card"><p class="warn" role="alert">The mining setup couldn't be read: {loadError}. Trying again…</p></section>
@@ -238,6 +246,7 @@
             {/each}
           </tbody>
         </table></div>
+        {@render told('table')}
       {/if}
       <p class="muted small">
         {#if !ms.prices.enabled}
@@ -255,7 +264,7 @@
     {#if remote}
       <p class="muted">Mining is set up on that machine itself — wallets and miner paths stay private there.</p>
     {:else}
-      <h4>Profiles</h4>
+      <h4>Profiles <span class="muted small">· saved with the button below them</span></h4>
       <p class="muted small">
         HashHeater never downloads miners: get one from its official release page, unzip it and enter the path to the
         executable. Antivirus programs often flag miners; add an exception only for a file from that page. The wallet goes only
@@ -355,7 +364,6 @@
           <div class="row">
             <button class="ghost small" onclick={() => move(i, -1)} disabled={i === 0}>↑</button>
             <button class="ghost small" onclick={() => move(i, 1)} disabled={i === cfg.profiles.length - 1}>↓</button>
-            <button class="ghost small" onclick={() => (cfg!.selected = p.id)}>Select</button>
             <button class="ghost small danger" onclick={() => remove(p.id)}>Remove</button>
           </div>
         </details>
@@ -365,11 +373,16 @@
         {#each TEMPLATES as t (t.label)}<button class="ghost small" title={t.hint} onclick={() => add(t)} disabled={busy || cfg.profiles.length >= 16}>{t.label}</button>{/each}
       </div>
       {#if lastHint}<p class="muted small">{lastHint}</p>{/if}
+      <div class="row add">
+        <button class="primary" onclick={() => save()} disabled={busy || !waiting}>Save profiles</button>
+        {#if waiting}<span class="warn small">Unsaved changes</span>{/if}
+      </div>
+      {@render told('profiles')}
       <h4>How it runs <span class="muted small">· saved as you change it</span></h4>
       <div class="grid" onchange={saveOptions}>
         <fieldset>
           <legend>Choosing the profile</legend>
-          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({cfg.selected ? nameOf(cfg.selected) : 'first ready'})</label>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({cfg.selected ? nameOf(cfg.selected) : 'first ready'}); pick another with “Run this” in the table</label>
           <label class="row"><input type="radio" bind:group={cfg.switching} value="auto" /> Automatically: the most profitable ready profile</label>
           {#if cfg.switching === 'auto'}
             <div class="form small-form">
@@ -433,9 +446,7 @@
           </p>
         </fieldset>
       </div>
-
-      <button class="primary" onclick={() => save()} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>
-      {#if message}<p class="warn">{message}</p>{/if}
+      {@render told('options')}
     {/if}
   </section>
 {/if}
@@ -455,7 +466,7 @@
   .miners { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
   .miner small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 4px; }
   .miner.ember { border: 1px solid transparent; }
-  .primary { color: var(--text); border-color: var(--ember); margin-top: 10px; }
+  .primary { color: var(--text); border-color: var(--ember); }
   .ghost.small { padding: 3px 10px; }
   .danger:hover:not(:disabled) { color: var(--warn); }
   .form { display: grid; gap: 8px; margin: 10px 0; max-width: 680px; }
