@@ -125,6 +125,11 @@ fn open_data_folder(app: tauri::AppHandle) -> Result<(), String> {
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
+/// `tauri.conf.json`, the capabilities and the icons (the macro may be used once only).
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 /// Window title that tells test and simulated instances apart from the real one.
 fn window_title() -> String {
     let sim = std::env::args().any(|a| a == "--sim");
@@ -294,7 +299,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while starting HashHeater")
         .run(move |app, event| match event {
             RunEvent::Exit => core_for_exit.shutdown(),
@@ -330,5 +335,32 @@ mod tests {
         assert!(starts_hidden(args(&["hashheater-gui", "--background"]), false));
         assert!(!starts_hidden(args(&["hashheater-gui"]), false));
         assert!(!starts_hidden(args(&["hashheater-gui", "--background"]), true), "just updated: show it");
+    }
+
+    /// Every link out of the dashboard goes through the opener plugin, which
+    /// does nothing without this permission. Asked with addresses it must
+    /// refuse, so that the test opens no browser: "not on the list" means the
+    /// command itself is allowed.
+    #[test]
+    fn links_may_open_in_the_browser_but_only_https() {
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_opener::init()).build(context()).unwrap();
+        let page: tauri::Url = "http://localhost:7878".parse().unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(page.clone())).build().unwrap();
+        let refusal = |url: &str| {
+            let request = tauri::webview::InvokeRequest {
+                cmd: "plugin:opener|open_url".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: page.clone(),
+                body: serde_json::json!({ "url": url }).into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            };
+            tauri::test::get_ipc_response(&window, request).unwrap_err().to_string()
+        };
+
+        for url in ["http://example.org/", "file:///etc/hosts", "mailto:me@example.org"] {
+            assert!(refusal(url).contains("Not allowed to open url"), "{url}: {}", refusal(url));
+        }
     }
 }
