@@ -2,7 +2,7 @@
   // What is around the room: walls, windows, floors, and how warm it is behind them.
   import { form } from './form.svelte'
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, firstArea, parseRoomPlan, resolveAreas, setKind, usesSurfaces, withScan, type ScanResult } from './room'
+  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, firstArea, hugeDoors, parseRoomPlan, resolveAreas, setKind, usesSurfaces, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
   import { read, write } from './stored'
   import WeatherPlace from './WeatherPlace.svelte'
@@ -112,6 +112,9 @@
       because "everything else passes no heat" would make the room look far better insulated than it is.
     </p>
   {/if}
+  {#each hugeDoors(settings.boundaries) as b (b)}
+    <p class="warn small">"{b.name}" has {b.area_m2.toFixed(1)} m², a lot for a door: check its size.</p>
+  {/each}
   {#if !irregular}
     <RoomBox changed={form.changed} />
     {#if settings.boundaries.some((b: Boundary) => faceOf(b) === 'wall' && !b.side)}

@@ -131,3 +131,9 @@ test('a door picked from the list is as big as a door, not as the wall that is l
   assert.equal(room.firstArea(g, [{ name: 'Walls', kind: 'heated', face: 'wall', area_m2: 45, u_value: 1 }], wall), 10)
   assert.equal(room.firstArea(g, [], preset('Roof')), 20)
 })
+
+test('a door larger than any door is pointed out, a wall or a window is not', () => {
+  const surface = (name, area_m2, opening) => ({ name, kind: 'heated', face: 'wall', area_m2, u_value: 2, opening })
+  const doors = [surface('Inner door', 45, true), surface('Balcony door', 4, true), surface('Window', 6, true), surface('Wall by the door', 10)]
+  assert.deepEqual(room.hugeDoors(doors).map((b) => b.name), ['Inner door'])
+})

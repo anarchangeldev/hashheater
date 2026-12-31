@@ -109,6 +109,9 @@ export function setKind(b: Boundary, kind: BoundaryKind) {
 /** A window or door: the stored flag, or (older configs) its name. */
 export const isOpening = (b: Boundary) => b.opening === true || /window|door|okno|dveř|dvere/i.test(b.name)
 
+/** Doors no door is as large as. The list of surfaces used to add them as large as the wall. */
+export const hugeDoors = (bs: Boundary[]) => bs.filter((b) => b.opening && /door|dveř|dvere/i.test(b.name) && b.area_m2 > 4)
+
 // Typical U-values, W/(m²·K). Rough guides; calibration refines the room later.
 export interface Preset {
   group: string
