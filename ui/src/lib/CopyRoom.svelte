@@ -1,18 +1,23 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import { getFleetMembers, getFleetRoom, type RoomDescription } from './api'
+  import { untrack } from 'svelte'
+  import { getFleetMembers, getFleetRoom, getRooms, type RoomDescription } from './api'
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
 
   let { live }: { live: boolean } = $props()
 
-  // Rooms of the other fleet machines: see them, copy one to this machine.
+  // Rooms of the other machines: see them, copy one to this machine. With a
+  // fleet password a room is shared: a copy would change it for everyone in
+  // it, so there this machine moves on the Fleet page instead.
   type FleetRoom = { machine: string; online: boolean; name: string; away: boolean; size: string; detailed: boolean }
   let fleetRooms = $state<FleetRoom[]>([])
+  let shared = $state(false)
   let copying = $state<{ machine: string; room: RoomDescription } | null>(null)
   let copyMsg = $state('')
   async function loadFleetRooms() {
     try {
+      shared = (await getRooms()).rooms.length > 0
+      if (shared) return
       const ms = await getFleetMembers()
       fleetRooms = ms.slice(1).flatMap((m) => {
         const r = m.snapshot?.room
@@ -46,12 +51,15 @@
     form.changed()
   }
   const sameRoom = (n: string) => n.trim() !== '' && n.trim().toLocaleLowerCase() === settings.room_name.trim().toLocaleLowerCase()
-  onMount(() => {
-    if (live) loadFleetRooms()
+  // Not at mount: a page opened directly is there before the core answers.
+  $effect(() => {
+    if (live) untrack(loadFleetRooms)
   })
 </script>
 
-{#if fleetRooms.length}
+{#if shared}
+  <p class="muted small">This room is shared with your fleet: what you change here changes for every machine in it. To put this machine in another room, use the <a href="#fleet">Fleet page</a>.</p>
+{:else if fleetRooms.length}
   <h4>Rooms in your fleet</h4>
   <ul>
     {#each fleetRooms as r (r.machine)}

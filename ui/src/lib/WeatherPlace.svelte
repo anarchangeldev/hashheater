@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { untrack } from 'svelte'
   import { getWeather, searchPlace, type WeatherConfig, type WeatherStatus } from './api'
   import { form } from './form.svelte'
 
@@ -44,8 +44,9 @@
       placeMsg = e instanceof Error ? e.message : String(e)
     }
   }
-  onMount(() => {
-    if (live) loadWeather()
+  // Not at mount: a page opened directly is there before the core answers.
+  $effect(() => {
+    if (live) untrack(loadWeather)
   })
 </script>
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   // Past work sessions of one mode: all-time totals, days and sessions.
-  import { onMount } from 'svelte'
+  import { untrack } from 'svelte'
 
   interface Session {
     id: number
@@ -30,9 +30,10 @@
       error = e instanceof Error ? e.message : String(e)
     }
   }
-  onMount(() => {
+  // Not at mount: a page opened directly is there before the core answers.
+  $effect(() => {
     if (!live) return
-    load()
+    untrack(load)
     const t = setInterval(load, 60_000)
     return () => clearInterval(t)
   })
