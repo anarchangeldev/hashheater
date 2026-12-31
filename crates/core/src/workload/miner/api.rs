@@ -14,12 +14,14 @@ pub struct MinerStats {
     pub uptime_s: Option<f64>,
 }
 
-pub(super) fn f(v: &Value) -> Option<f64> {
+/// A JSON number, or a string holding one; never NaN or infinite. The one
+/// number reader for what pools and miners answer (`profit` may use it too).
+pub(crate) fn num(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|x| x.is_finite())
 }
 
 pub(super) fn u(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| f(v).filter(|x| *x >= 0.0).map(|x| x as u64))
+    v.as_u64().or_else(|| num(v).filter(|x| *x >= 0.0).map(|x| x as u64))
 }
 
 /// `"Mh/s"` → 1e6 etc.
@@ -46,14 +48,14 @@ pub fn parse_stats(kind: MinerKind, v: &Value) -> MinerStats {
             // GET / → {"Session":{"Uptime"},"Workers":[{"Power"}],"Algorithms":[{"Total_Performance",
             // "Performance_Unit","Performance_Factor","Total_Accepted","Total_Rejected"}]}
             let algo = &v["Algorithms"][0];
-            let factor = f(&algo["Performance_Factor"])
+            let factor = num(&algo["Performance_Factor"])
                 .unwrap_or_else(|| unit_scale(algo["Performance_Unit"].as_str().unwrap_or("")));
             MinerStats {
-                hashrate_hs: f(&algo["Total_Performance"]).map(|h| h * factor),
+                hashrate_hs: num(&algo["Total_Performance"]).map(|h| h * factor),
                 accepted: u(&algo["Total_Accepted"]),
                 rejected: u(&algo["Total_Rejected"]),
-                power_w: v["Workers"].as_array().and_then(|w| sum(w.iter().map(|w| f(&w["Power"])))),
-                uptime_s: f(&v["Session"]["Uptime"]),
+                power_w: v["Workers"].as_array().and_then(|w| sum(w.iter().map(|w| num(&w["Power"])))),
+                uptime_s: num(&v["Session"]["Uptime"]),
             }
         }
         MinerKind::OneZeroMiner => {
@@ -61,13 +63,13 @@ pub fn parse_stats(kind: MinerKind, v: &Value) -> MinerStats {
             // "total_accepted_shares","total_rejected_shares"}],"devices":[{"power"}]}
             // Only `algos[].pool_hashrate` is documented; the rest is read leniently.
             let algo = &v["algos"][0];
-            let pick = |keys: &[&str]| keys.iter().find_map(|k| f(&algo[*k]));
+            let pick = |keys: &[&str]| keys.iter().find_map(|k| num(&algo[*k]));
             MinerStats {
                 hashrate_hs: pick(&["total_hashrate", "hashrate", "pool_hashrate"]),
                 accepted: ["total_accepted_shares", "accepted_shares", "accepted"].iter().find_map(|k| u(&algo[*k])),
                 rejected: ["total_rejected_shares", "rejected_shares", "rejected"].iter().find_map(|k| u(&algo[*k])),
-                power_w: v["devices"].as_array().and_then(|d| sum(d.iter().map(|d| f(&d["power"])))),
-                uptime_s: f(&v["uptime_seconds"]).or_else(|| f(&v["uptime"])),
+                power_w: v["devices"].as_array().and_then(|d| sum(d.iter().map(|d| num(&d["power"])))),
+                uptime_s: num(&v["uptime_seconds"]).or_else(|| num(&v["uptime"])),
             }
         }
         MinerKind::SrbMiner => {
@@ -76,13 +78,13 @@ pub fn parse_stats(kind: MinerKind, v: &Value) -> MinerStats {
             let algo = &v["algorithms"][0];
             let h = &algo["hashrate"];
             MinerStats {
-                hashrate_hs: f(&h["now"]).or_else(|| f(&h["gpu"]["total"])).or_else(|| f(&h["total"])),
+                hashrate_hs: num(&h["now"]).or_else(|| num(&h["gpu"]["total"])).or_else(|| num(&h["total"])),
                 accepted: u(&algo["shares"]["accepted"]),
                 rejected: u(&algo["shares"]["rejected"]),
                 power_w: v["gpu_devices"]
                     .as_array()
-                    .and_then(|d| sum(d.iter().map(|d| f(&d["asic_power"]).or_else(|| f(&d["power"]))))),
-                uptime_s: f(&v["mining_time"]).or_else(|| f(&v["miner_uptime"])),
+                    .and_then(|d| sum(d.iter().map(|d| num(&d["asic_power"]).or_else(|| num(&d["power"]))))),
+                uptime_s: num(&v["mining_time"]).or_else(|| num(&v["miner_uptime"])),
             }
         }
         MinerKind::Xmrig => {
@@ -91,11 +93,11 @@ pub fn parse_stats(kind: MinerKind, v: &Value) -> MinerStats {
             let total = &v["hashrate"]["total"];
             let good = u(&v["results"]["shares_good"]);
             MinerStats {
-                hashrate_hs: f(&total[0]).or_else(|| f(&total[1])),
+                hashrate_hs: num(&total[0]).or_else(|| num(&total[1])),
                 accepted: good,
                 rejected: u(&v["results"]["shares_total"]).zip(good).map(|(t, g)| t.saturating_sub(g)),
                 power_w: None,
-                uptime_s: f(&v["uptime"]),
+                uptime_s: num(&v["uptime"]),
             }
         }
     }

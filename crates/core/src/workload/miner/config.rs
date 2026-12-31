@@ -512,6 +512,18 @@ impl Default for PriceFeedConfig {
     }
 }
 
+impl PriceFeedConfig {
+    /// The minutes `refresh_min` may be set to.
+    pub const REFRESH_MIN: std::ops::RangeInclusive<f64> = 2.0..=1440.0;
+
+    /// How often to fetch, kept within [`Self::REFRESH_MIN`].
+    pub fn refresh(&self) -> Duration {
+        let (lo, hi) = (*Self::REFRESH_MIN.start(), *Self::REFRESH_MIN.end());
+        let min = if self.refresh_min.is_finite() { self.refresh_min.clamp(lo, hi) } else { lo };
+        Duration::from_secs_f64(min * 60.0)
+    }
+}
+
 /// Saved mining settings (`workload.mining` in the config file).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "MiningConfigFile")]
@@ -655,7 +667,7 @@ impl MiningConfig {
             return Err("switch gain must be 0–100 %".into());
         }
         self.gaming.validate()?;
-        if !(self.prices.refresh_min.is_finite() && (2.0..=1440.0).contains(&self.prices.refresh_min)) {
+        if !(self.prices.refresh_min.is_finite() && PriceFeedConfig::REFRESH_MIN.contains(&self.prices.refresh_min)) {
             return Err("price refresh must be 2–1440 minutes".into());
         }
         Ok(())

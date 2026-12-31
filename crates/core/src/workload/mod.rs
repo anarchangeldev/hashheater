@@ -189,6 +189,8 @@ pub trait Workload: Send {
     fn identity(&self) -> Option<ClientIdentity> {
         None
     }
+    /// The person chose this mode again: what waits for a retry tries now.
+    fn try_now(&mut self) {}
     /// Things the workload decided by itself (e.g. a miner switching
     /// profiles), for the event log. Drained after every poll.
     fn take_events(&mut self) -> Vec<WorkloadEvent> {
@@ -421,6 +423,12 @@ pub struct WorkloadEvent {
 
 pub type SharedWorkload = Arc<Mutex<WorkloadManager>>;
 
+/// Some device of this kind reports a temperature (what a workload that
+/// heats it needs before it may run).
+pub(crate) fn has_temp(devices: &[DeviceSample], kind: DeviceKind) -> bool {
+    devices.iter().any(|d| d.kind == kind && d.temp_c.is_some_and(|t| t.value.is_finite()))
+}
+
 /// Baseline heat follows idle power with this time constant, s.
 const BASELINE_TAU_S: f64 = 30.0;
 
@@ -615,6 +623,11 @@ impl WorkloadManager {
             self.pending_resume = None;
             self.retry_at = None;
         }
+        if let Some(m) = mode.filter(|m| *m == self.mode && *m != Mode::Off) {
+            if let Some(w) = self.slot_mut(m) {
+                w.try_now();
+            }
+        }
         if let Some(m) = mode.filter(|m| *m != self.mode) {
             let before = self.mode;
             self.mode = m;
@@ -656,28 +669,49 @@ impl WorkloadManager {
         ts: f64,
     ) {
         self.limits = cfg.guard;
+        self.poll_all(cfg);
+        self.resume_or_give_up(now);
+        self.update_blocked(devices);
+        let dt = self.check_guard(devices, now);
+        self.stop_strays();
+        if !self.start_or_renew(heat_w, now, ts) {
+            return;
+        }
+        self.track_heat(devices, heat_w, dt);
+    }
+
+    /// Hand every workload the settings and let it look around.
+    fn poll_all(&mut self, cfg: &WorkloadConfig) {
         for (_, w) in self.slots.iter_mut() {
             w.configure(cfg);
             w.poll();
             self.events.extend(w.take_events());
         }
+    }
+
+    fn resume_or_give_up(&mut self, now: Instant) {
         self.try_resume();
         // Resuming is for the start: work must not begin by itself hours
         // later, when what was missing turns up.
         if self.pending_resume.is_some() && now > *self.resume_until.get_or_insert(now + RESUME_WITHIN) {
             self.pending_resume = None;
         }
-        // Can each mode run here at all? Known even while off, so UIs can say so.
-        let has_temp =
-            |k: &DeviceKind| devices.iter().any(|d| d.kind == *k && d.temp_c.is_some_and(|t| t.value.is_finite()));
+    }
+
+    /// Can each mode run here at all? Known even while off, so UIs can say so.
+    fn update_blocked(&mut self, devices: &[DeviceSample]) {
         self.blocked = self
             .slots
             .iter()
             .filter_map(|(m, w)| {
-                let k = w.heats().iter().find(|k| !has_temp(k))?;
-                Some((*m, Blocked { code: guard::missing_code(*k), message: guard::missing_message(*k) }))
+                let k = w.heats().iter().copied().find(|k| !has_temp(devices, *k))?;
+                Some((*m, Blocked { code: guard::missing_code(k), message: guard::missing_message(k) }))
             })
             .collect();
+    }
+
+    /// Run the guard and tell of its changes. Returns the seconds since the last tick.
+    fn check_guard(&mut self, devices: &[DeviceSample], now: Instant) -> f64 {
         let age = self.last_tick.map(|t| now.saturating_duration_since(t)).unwrap_or_default();
         let dt = age.as_secs_f64().max(0.0);
         self.last_tick = Some(now);
@@ -707,8 +741,18 @@ impl WorkloadManager {
                 }
             }
         }
+        dt
+    }
 
-        // Only the current mode's workload may run.
+    /// The work runs: since when, and the event.
+    fn started(&mut self, label: &str, ts: f64) {
+        self.since = Some(ts);
+        let pct = self.intensity * 100.0;
+        self.event(Level::Info, "workload.start", format!("{label} started at {pct:.0} %"));
+    }
+
+    /// Only the current mode's workload may run.
+    fn stop_strays(&mut self) {
         let mode = self.mode;
         let mut strays = Vec::new();
         for (m, w) in self.slots.iter_mut() {
@@ -720,7 +764,12 @@ impl WorkloadManager {
         for label in strays {
             self.event(Level::Warning, "workload.stop", format!("{label} stopped: not the current mode"));
         }
+    }
 
+    /// Start, renew or stop the current mode's workload as the guard
+    /// allows. False when the mode has no workload (the tick ends there).
+    fn start_or_renew(&mut self, heat_w: Option<Reading>, now: Instant, ts: f64) -> bool {
+        let mode = self.mode;
         let lease = now + std::time::Duration::from_secs_f64(self.limits.stale_after_s);
         let want = mode != Mode::Off && self.guard_state.is_ok();
         let intensity = self.intensity;
@@ -728,23 +777,28 @@ impl WorkloadManager {
         let idle_known = self.baseline_w.is_some() || heat_w.is_none();
         if want {
             let may_start = idle_known && self.retry_at.is_none_or(|at| now >= at);
-            let Some(w) = self.slot_mut(mode) else { return };
+            let Some(w) = self.slot_mut(mode) else { return false };
             if w.started() {
                 w.set_intensity(intensity);
                 w.renew(lease);
-                self.state = if w.running() { RunState::Running } else { RunState::Waiting };
+                let running = w.running();
+                let label = w.label();
+                self.state = if running { RunState::Running } else { RunState::Waiting };
+                // On but waiting until now (a miner's next try): it starts heating.
+                if running && self.since.is_none() {
+                    self.started(&label, ts);
+                }
             } else if may_start {
                 let label = w.label();
                 match w.start(intensity, lease) {
                     Ok(()) => {
-                        self.state = if w.running() { RunState::Running } else { RunState::Waiting };
+                        let running = w.running();
+                        self.state = if running { RunState::Running } else { RunState::Waiting };
                         self.retry_at = None;
-                        self.since = Some(ts);
-                        self.event(
-                            Level::Info,
-                            "workload.start",
-                            format!("{label} started at {:.0} %", intensity * 100.0),
-                        );
+                        // Only work that runs has started; on but waiting is told by the workload.
+                        if running {
+                            self.started(&label, ts);
+                        }
                     }
                     Err(e) => {
                         self.state = RunState::Failed;
@@ -766,9 +820,12 @@ impl WorkloadManager {
                 _ => RunState::Paused,
             };
         }
+        true
+    }
 
-        // Added heat = heat now − heat while idle. While the work waits, any
-        // extra heat is someone else's (a game's): neither ours nor idle.
+    /// Added heat = heat now − heat while idle. While the work waits, any
+    /// extra heat is someone else's (a game's): neither ours nor idle.
+    fn track_heat(&mut self, devices: &[DeviceSample], heat_w: Option<Reading>, dt: f64) {
         let running = self.slots.iter().any(|(_, w)| w.running());
         match (heat_w, self.any_started()) {
             (Some(h), false) => {
@@ -784,7 +841,7 @@ impl WorkloadManager {
             }
             (None, _) => self.added_w = None,
         }
-        let shown = if mode == Mode::Off { Mode::Heat } else { mode };
+        let shown = if self.mode == Mode::Off { Mode::Heat } else { self.mode };
         self.hint_max_w = self.slot(shown).and_then(|w| w.power_hint_w(devices, 1.0));
     }
 
@@ -1247,6 +1304,27 @@ mod tests {
     }
 
     #[test]
+    fn choosing_mining_again_tries_its_miners_at_once() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-try-again-{}", std::process::id()));
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining_that_cannot_start(&dir)));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0, 100.0);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+        let tries =
+            |m: &mut WorkloadManager| m.take_events().iter().filter(|e| e.message.contains("didn't start")).count();
+        assert_eq!(tries(&mut m), 1);
+
+        m.set(Some(Mode::Mining), None, 2.0).unwrap();
+        tick(&mut m, 50.0, t0 + Duration::from_secs(2), 100.0);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(3), 100.0);
+
+        assert_eq!(tries(&mut m), 1, "tried again at once, not after the lane's wait");
+        m.set(Some(Mode::Off), None, 4.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_games_heat_is_not_ours_while_waiting() {
         let (mut m, p, t0) = setup();
         m.set(Some(Mode::Heat), None, 0.0).unwrap();
@@ -1272,6 +1350,148 @@ mod tests {
         for mode in MODES {
             assert!(m.set(Some(mode), None, 0.0).unwrap_err().contains("another HashHeater"), "{mode:?}");
         }
+    }
+
+    /// Mining whose only miner can't start: a file that is there but is no program.
+    fn mining_that_cannot_start(dir: &std::path::Path) -> miner::MiningWorkload {
+        std::fs::create_dir_all(dir).unwrap();
+        let bin = dir.join("miner.txt");
+        std::fs::write(&bin, "not a program").unwrap();
+        let p = miner::MinerProfile {
+            id: "sh".into(),
+            miner: miner::MinerKind::Custom,
+            binary: Some(bin),
+            extra_args: vec!["--run".into()],
+            custom_heats: miner::CustomHeats::Cpu,
+            ..Default::default()
+        };
+        let ctx = miner::MiningContext {
+            mining: miner::MiningConfig {
+                selected: Some("sh".into()),
+                profiles: vec![p],
+                gaming: gaming::GamePause { enabled: false, ..Default::default() },
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+        miner::MiningWorkload::new(Box::new(move || ctx.clone()))
+    }
+
+    #[test]
+    fn mining_that_cannot_start_is_not_running_and_retries_on_the_lanes_backoff() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-not-a-miner-{}", std::process::id()));
+        let mining = mining_that_cannot_start(&dir);
+        let handle = mining.handle();
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+
+        for s in 0..=60 {
+            tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
+            let st = m.status();
+            assert!(st.state != RunState::Running && !st.running, "{s} s: {:?}", st.state);
+            assert_eq!(m.retry_at, None, "{s} s: only the lane plans its next try");
+        }
+
+        let restart = handle.lock().unwrap().restart.clone().expect("the failed try is shown");
+        assert!(restart.reason.contains("could not start miner"), "why it failed is told here: {}", restart.reason);
+        // The lanes keep real time: within these simulated seconds only the
+        // first try happened, and the next is on the lane's own backoff.
+        assert_eq!(restart.attempt, 1, "the manager adds no tries of its own");
+        assert!((25.0..=30.0).contains(&restart.in_s), "{}", restart.in_s);
+        m.set(Some(Mode::Off), None, 61.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_failed_try_is_told_and_nothing_is_said_to_have_started() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-first-try-{}", std::process::id()));
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining_that_cannot_start(&dir)));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+
+        tick(&mut m, 50.0, t0, 100.0);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+
+        let events = m.take_events();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
+        assert!(!kinds.contains(&"workload.start"), "nothing runs: {kinds:?}");
+        let told = events.iter().find(|e| e.kind == "workload.mining.restart").expect("the first try is told");
+        assert!(told.message.contains("didn't start"), "{}", told.message);
+        assert!(m.status().since.is_none(), "not heating since anything");
+        m.set(Some(Mode::Off), None, 2.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Mining with one stand-in miner on the CPU that runs until stopped.
+    fn mining_that_runs() -> miner::MiningWorkload {
+        #[cfg(windows)]
+        let (bin, args) = (
+            std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()))
+                .join("System32\\cmd.exe"),
+            vec!["/C".to_string(), "ping -n 30 127.0.0.1 >NUL".to_string()],
+        );
+        #[cfg(unix)]
+        let (bin, args) = (std::path::PathBuf::from("/bin/sh"), vec!["-c".to_string(), "sleep 30".to_string()]);
+        let p = miner::MinerProfile {
+            id: "sh".into(),
+            miner: miner::MinerKind::Custom,
+            binary: Some(bin),
+            extra_args: args,
+            custom_heats: miner::CustomHeats::Cpu,
+            ..Default::default()
+        };
+        let ctx = miner::MiningContext {
+            mining: miner::MiningConfig {
+                selected: Some("sh".into()),
+                profiles: vec![p],
+                gaming: gaming::GamePause { enabled: false, ..Default::default() },
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+        miner::MiningWorkload::new(Box::new(move || ctx.clone()))
+    }
+
+    #[test]
+    fn a_guard_trip_stops_what_runs_and_mining_starts_nothing_until_it_rearms() {
+        // A plain workload.
+        let (mut m, p, t0) = setup();
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 60.0, t0, 100.0);
+        assert!(p.on.load(Ordering::SeqCst));
+        tick(&mut m, 95.0, t0 + Duration::from_secs(1), 100.0);
+        assert!(!p.on.load(Ordering::SeqCst), "stopped by the trip");
+        assert_eq!(p.stops.load(Ordering::SeqCst), 1);
+
+        // Mining, with a real (stand-in) miner.
+        let (m, _, t0) = setup();
+        let mining = mining_that_runs();
+        let handle = mining.handle();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        tick(&mut m, 60.0, t0, 100.0);
+        assert!(m.status().running, "the stand-in miner runs");
+        tick(&mut m, 60.0, t0 + Duration::from_millis(500), 100.0);
+        assert_eq!(handle.lock().unwrap().running.as_deref(), Some("sh"), "shown from the next poll");
+
+        tick(&mut m, 95.0, t0 + Duration::from_secs(1), 100.0);
+        assert!(!m.any_started(), "the miner is stopped and Mining is no longer on");
+        // Still hot: polling every tick starts nothing.
+        for s in 2..5 {
+            tick(&mut m, 85.0, t0 + Duration::from_secs(s), 100.0);
+            assert!(!m.any_started() && !m.status().running, "{s} s");
+            assert_eq!(handle.lock().unwrap().running, None);
+        }
+        assert_eq!(m.status().state, RunState::Paused);
+
+        // Cool again: it starts.
+        tick(&mut m, 70.0, t0 + Duration::from_secs(5), 100.0);
+        assert!(m.status().running);
+        m.set(Some(Mode::Off), None, 6.0).unwrap();
+        assert!(!m.any_started());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::storage::Level;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -463,18 +463,61 @@ mod tests {
 
         for (attempt, wait_s) in [(1, 30), (2, 60), (3, 120)] {
             until_ended(&w);
-            w.supervise(now);
+            w.supervise(now, true);
             let wait = w.retry_at[0].expect("a retry is planned").saturating_duration_since(now);
             assert_eq!((w.attempts[0], wait.as_secs()), (attempt, wait_s));
 
             now += wait - Duration::from_secs(1);
-            w.supervise(now);
+            w.supervise(now, true);
             assert!(w.retry_at[0].is_some(), "not before its time (try {attempt})");
 
             now += Duration::from_secs(2);
-            w.supervise(now);
+            w.supervise(now, true);
             assert!(w.retry_at[0].is_none(), "started again when the wait was over (try {attempt})");
         }
+    }
+
+    #[test]
+    fn a_miner_that_cannot_start_waits_its_backoff_not_the_managers_retry() {
+        // A file that is there but is no program: every start fails.
+        let dir = std::env::temp_dir().join(format!("hh-not-a-miner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("miner.txt");
+        std::fs::write(&bin, "not a program").unwrap();
+        let mut ctx = shell_context("", no_games());
+        ctx.mining.profiles[0].binary = Some(bin);
+        ctx.mining.profiles[0].extra_args = vec!["--run".into()];
+        let mut w = MiningWorkload::new(Box::new(move || ctx.clone()));
+        w.poll();
+
+        let now = Instant::now();
+        w.start(1.0, now + Duration::from_secs(3600)).expect("on: the lane waits for its next try");
+
+        assert!(w.started(), "the manager renews instead of calling start again");
+        assert_eq!(w.attempts[0], 1);
+        let wait = w.retry_at[0].expect("a retry is planned").saturating_duration_since(now);
+        assert!((29..=30).contains(&wait.as_secs()), "{wait:?}");
+        w.renew(now + Duration::from_secs(3600));
+        assert_eq!(w.attempts[0], 1, "not tried again before its time");
+        w.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn polling_starts_no_miner_before_the_guard_has_looked() {
+        let mut w = shell_mining("exit 3", no_games());
+        w.poll();
+        w.start(1.0, Instant::now() + Duration::from_secs(3600)).unwrap();
+        until_ended(&w);
+        w.supervise(Instant::now(), false);
+        w.retry_at[0] = Some(Instant::now()); // due now
+
+        w.poll(); // what the manager does before the guard check
+
+        assert!(!w.lanes()[0].started() && w.retry_at[0].is_some(), "waits for renew, after the guard");
+        w.renew(Instant::now() + Duration::from_secs(3600));
+        assert!(w.retry_at[0].is_none(), "started once the guard said yes");
+        w.stop();
     }
 
     #[test]
@@ -500,7 +543,8 @@ mod tests {
         // Other arguments need another process: at once, and not as a failed try.
         setup.lock().unwrap().mining.profiles[0].extra_args.push("# changed".into());
         w.poll();
-        assert!(w.lanes()[0].started(), "started again in the same poll");
+        w.renew(Instant::now() + Duration::from_secs(3600)); // the same tick, after the guard
+        assert!(w.lanes()[0].started(), "started again in the same tick");
         assert_eq!((w.attempts[0], w.retry_at[0], restarts(&mut w)), (0, None, 0));
         w.stop();
     }
@@ -514,7 +558,7 @@ mod tests {
         let now = Instant::now();
         w.start(1.0, now + Duration::from_secs(3600)).unwrap();
         until_ended(&w);
-        w.supervise(now);
+        w.supervise(now, true);
         assert_eq!((w.attempts[0], w.retry_at[0].is_some()), (1, true), "the wrong setup waits for its retry");
 
         // A new name is not a correction.
@@ -529,6 +573,7 @@ mod tests {
         let long = "sleep 30";
         *setup.lock().unwrap().mining.profiles[0].extra_args.last_mut().unwrap() = long.into();
         w.poll();
+        w.renew(Instant::now() + Duration::from_secs(3600));
 
         assert!(w.lanes()[0].started());
         assert_eq!((w.attempts[0], w.retry_at[0]), (0, None));
@@ -840,6 +885,74 @@ mod tests {
         assert_eq!(w.take_exit(), None, "told once");
     }
 
+    /// A miner that only redraws its progress line (\r, never \n) and
+    /// prints one endless line, read while it still runs.
+    #[test]
+    fn output_with_only_carriage_returns_is_split_and_bounded() {
+        struct Progress {
+            data: Vec<u8>,
+            at: usize,
+            shared: Arc<Mutex<Shared>>,
+            seen_while_running: Option<Vec<String>>,
+        }
+        impl Read for Progress {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.at == self.data.len() {
+                    // Still running (the first time it is asked for more): what is in the tail now.
+                    let shared = &self.shared;
+                    self.seen_while_running.get_or_insert_with(|| lock(shared).tail.iter().cloned().collect());
+                    return Ok(0);
+                }
+                let n = buf.len().min(8 << 10).min(self.data.len() - self.at);
+                buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+                self.at += n;
+                Ok(n)
+            }
+        }
+        let mut data = Vec::new();
+        for i in 0..10_000 {
+            data.extend_from_slice(format!("progress {i}\r").as_bytes());
+        }
+        data.extend_from_slice(&[b'x'; 100_000]);
+        data.extend_from_slice(b"\rprogress done\r");
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut r = Progress { data, at: 0, shared: Arc::clone(&shared), seen_while_running: None };
+
+        lane::read_output(&mut r, &shared, &[]);
+
+        let seen = r.seen_while_running.expect("read to the end");
+        assert_eq!(seen.last().map(String::as_str), Some("progress done"), "split on \\r as it comes");
+        assert!(seen.len() <= TAIL_LINES);
+        let long = seen.iter().find(|l| l.starts_with('x')).expect("the long line, cut");
+        assert_eq!(long.len(), lane::LINE_MAX, "its start is kept");
+        assert!(seen.iter().any(|l| l == "progress 9999"));
+    }
+
+    /// A line longer than is kept: no part of a secret is left in it.
+    #[test]
+    fn a_cut_line_keeps_no_part_of_a_secret() {
+        let secret = "WALLETSECRET123456".to_string();
+        let mut line = "\u{1b}[32m".repeat(10);
+        line.push_str(&secret);
+        // The secret again, across where the kept bytes end.
+        let end = lane::LINE_MAX + secret.len();
+        line.push_str(&"x".repeat(end - 10 - line.len()));
+        line.push_str(&secret);
+        line.push_str(&"x".repeat(1000));
+        line.push('\n');
+        let shared = Arc::new(Mutex::new(Shared::default()));
+
+        lane::read_output(line.as_bytes(), &shared, std::slice::from_ref(&secret));
+
+        let tail: Vec<String> = lock(&shared).tail.iter().cloned().collect();
+        assert_eq!(tail.len(), 1);
+        assert!(tail[0].len() <= lane::LINE_MAX);
+        assert!(tail[0].contains(REDACTED));
+        for n in 4..=secret.len() {
+            assert!(!tail[0].contains(&secret[..n]), "a part of the secret is left: {}", &secret[..n]);
+        }
+    }
+
     /// The watchdog reads the miner's API and stats() shows it.
     #[test]
     fn stats_come_from_the_api() {
@@ -868,6 +981,77 @@ mod tests {
         assert_eq!(st[0].id, "hashrate");
         w.stop();
         assert!(w.stats().is_empty());
+    }
+
+    /// A miner that quit by itself leaves nothing behind that says it runs.
+    #[test]
+    fn a_miner_that_quit_by_itself_is_not_shown_as_running() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let body = serde_json::to_string(&fixture("xmrig-summary.json")).unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let _ = s.read(&mut [0u8; 1024]);
+                let _ =
+                    s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        // Runs a few seconds (the API is first read after 3 s), then quits.
+        #[cfg(windows)]
+        let quits = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "6", "127.0.0.1"]);
+            c
+        };
+        #[cfg(unix)]
+        let quits = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        let mut w = single(cfg(MinerKind::Xmrig));
+        w.poll();
+        w.launch(quits, Instant::now() + Duration::from_secs(60), port, "/1/summary", MinerKind::Xmrig).unwrap();
+        w.poll();
+        assert_eq!(w.handle().lock().unwrap().running.as_deref(), Some("p1"));
+        let t = Instant::now();
+        while w.stats().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(8), "no stats");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        while w.started() {
+            assert!(t.elapsed() < Duration::from_secs(15), "the stand-in should have quit");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        assert!(w.take_exit().is_some_and(|e| e.contains("miner quit")));
+        w.poll();
+
+        assert!(w.stats().is_empty(), "no numbers of a miner that is gone");
+        assert_eq!(w.handle().lock().unwrap().running, None);
+    }
+
+    /// A refresh setting no check would let through (not a number) still
+    /// gives a refresh time, not a panic.
+    #[test]
+    fn a_refresh_that_is_no_number_does_not_stop_polling() {
+        let p = cfg(MinerKind::Xmrig);
+        let ctx = MiningContext {
+            mining: MiningConfig {
+                selected: Some(p.id.clone()),
+                profiles: vec![p],
+                prices: PriceFeedConfig { enabled: false, refresh_min: f64::NAN, account_stats: false },
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+
+        let mut w = MinerWorkload::new(Box::new(move || ctx.clone()));
+        w.poll();
+
+        assert!(w.handle().lock().unwrap().profiles.len() == 1);
     }
 
     #[test]
