@@ -49,7 +49,9 @@
       setTimeout(() => (starting = false), 4000)
     }
   }
-  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l) })
+  /** A page left open in a browser is still the old version's. */
+  const reload = () => !isDesktop() && location.reload()
+  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l), onUpdated: reload })
   onDestroy(stop)
 </script>
 

@@ -17,8 +17,8 @@ async function page(demo, run) {
     }
     close() {}
   }
-  const p = { snap: null, live: false, sockets }
-  const stop = connect({ url: 'ws://core', demo, getSettings: () => DEFAULTS, onSnapshot: (s) => (p.snap = s), onLive: (l) => (p.live = l) })
+  const p = { snap: null, live: false, updated: 0, sockets }
+  const stop = connect({ url: 'ws://core', demo, getSettings: () => DEFAULTS, onSnapshot: (s) => (p.snap = s), onLive: (l) => (p.live = l), onUpdated: () => p.updated++ })
   p.says = (s) => sockets.at(-1).onmessage({ data: JSON.stringify(s) })
   try {
     run(p)
@@ -66,4 +66,17 @@ await test('a core that fell silent counts as gone', () =>
     assert.deepEqual([p.snap, p.live], [null, false])
     mock.timers.tick(1000)
     assert.equal(p.sockets.length, 2, 'and is tried again')
+  }))
+
+await test('a core that comes back in another version is noticed', () =>
+  page(true, (p) => {
+    p.says({ ts: 1, version: '1.0.0' })
+    p.sockets[0].onclose()
+    mock.timers.tick(5000)
+    p.says({ ts: 2, version: '1.0.0' })
+    assert.equal(p.updated, 0, 'only restarted')
+    p.sockets.at(-1).onclose()
+    mock.timers.tick(5000)
+    p.says({ ts: 3, version: '1.0.1' })
+    assert.equal(p.updated, 1)
   }))

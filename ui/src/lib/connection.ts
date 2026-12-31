@@ -17,6 +17,8 @@ export interface ConnectionOptions {
   onSnapshot: (s: Snapshot | null) => void
   /** Whether snapshots come from a real core. */
   onLive: (live: boolean) => void
+  /** The core came back in another version than this page was opened with. */
+  onUpdated: () => void
 }
 
 /** The core sends about one snapshot a second. */
@@ -27,7 +29,7 @@ function defaultUrl(): string {
   return `${proto}//${location.host}/api/ws`
 }
 
-export function connect({ url = defaultUrl(), demo, getSettings, onSnapshot, onLive }: ConnectionOptions): () => void {
+export function connect({ url = defaultUrl(), demo, getSettings, onSnapshot, onLive, onUpdated }: ConnectionOptions): () => void {
   let ws: WebSocket | null = null
   let stopDemo: (() => void) | null = null
   let retry: ReturnType<typeof setTimeout> | undefined
@@ -35,6 +37,7 @@ export function connect({ url = defaultUrl(), demo, getSettings, onSnapshot, onL
   let live = false
   let answered = false
   let heard = 0
+  let version: string | undefined
 
   const setLive = (now: boolean) => {
     if (live !== now) onLive((live = now))
@@ -82,6 +85,8 @@ export function connect({ url = defaultUrl(), demo, getSettings, onSnapshot, onL
       backoff = 1000
       onSnapshot(snap)
       setLive(true)
+      if (version && snap.version && snap.version !== version) onUpdated()
+      version = snap.version ?? version
     }
     ws.onclose = ws.onerror = lost
   }
