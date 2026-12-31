@@ -587,6 +587,28 @@ mod tests {
         w.stop();
     }
 
+    /// Deleting the program does not stop the one that runs: the guard must
+    /// still ask for the temperature of what it heats.
+    #[test]
+    fn a_running_miner_counts_even_when_its_binary_vanished() {
+        let mut ctx = shell_context("x", no_games());
+        let mining = &mut ctx.mining;
+        let gone = std::env::temp_dir().join("hh-no-such-miner");
+        mining.profiles[0].binary = Some(gone);
+        mining.profiles.push(MinerProfile {
+            id: "cpu".into(),
+            binary: Some(std::env::current_exe().unwrap()),
+            ..cfg(MinerKind::Xmrig)
+        });
+        mining.cpu_lane = CpuLane { enabled: true, selected: Some("cpu".into()), ..Default::default() };
+        let mut w = MiningWorkload::new(Box::new(move || ctx.clone()));
+        assert_eq!(w.heats(), &[DeviceKind::Cpu], "only the CPU miner can start");
+        w.main.launch(long_running(), Instant::now() + Duration::from_secs(30), 0, "", MinerKind::None).unwrap();
+        assert!(w.heats().contains(&DeviceKind::Gpu) && w.heats().contains(&DeviceKind::Cpu), "{:?}", w.heats());
+        w.stop();
+        assert_eq!(w.heats(), &[DeviceKind::Cpu]);
+    }
+
     #[test]
     fn a_vanished_binary_points_at_the_antivirus() {
         let dir = std::env::temp_dir().join(format!("hh-vanish-{}", std::process::id()));

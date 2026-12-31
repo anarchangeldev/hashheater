@@ -10,7 +10,7 @@ pub(super) const BINARY_GONE: &str = "miner binary disappeared — an antivirus 
 pub struct MiningWorkload {
     source: MiningSource,
     pub(super) ctx: Arc<Mutex<MiningContext>>,
-    main: MinerWorkload,
+    pub(super) main: MinerWorkload,
     cpu: MinerWorkload,
     lease: Option<Instant>,
     /// A lane that failed to start is tried again only after this.
@@ -91,6 +91,11 @@ impl MiningWorkload {
 
     fn ready(w: &MinerWorkload) -> bool {
         w.availability() == Availability::Available
+    }
+
+    /// Runs or could: a miner goes on heating when its binary is gone.
+    fn in_use(w: &MinerWorkload) -> bool {
+        w.started() || Self::ready(w)
     }
 
     fn lane_mut(&mut self, i: usize) -> &mut MinerWorkload {
@@ -234,11 +239,11 @@ impl Workload for MiningWorkload {
     }
 
     fn label(&self) -> String {
-        let ready: Vec<String> = self.lanes().iter().filter(|w| Self::ready(w)).map(|w| w.label()).collect();
-        if ready.is_empty() {
+        let used: Vec<String> = self.lanes().iter().filter(|w| Self::in_use(w)).map(|w| w.label()).collect();
+        if used.is_empty() {
             self.main.label()
         } else {
-            ready.join(" + ")
+            used.join(" + ")
         }
     }
 
@@ -251,7 +256,7 @@ impl Workload for MiningWorkload {
     }
 
     fn heats(&self) -> &'static [DeviceKind] {
-        let (g, c) = (Self::ready(&self.main), Self::ready(&self.cpu));
+        let (g, c) = (Self::in_use(&self.main), Self::in_use(&self.cpu));
         match (g, c) {
             (true, true) if self.main.heats() == [DeviceKind::Gpu] => &[DeviceKind::Gpu, DeviceKind::Cpu],
             (false, true) => self.cpu.heats(),
