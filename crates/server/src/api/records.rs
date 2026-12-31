@@ -125,6 +125,8 @@ pub(crate) async fn metrics(State(st): State<AppState>) -> Response {
     if let Some(dk) = s.heat.exhaust_delta_k {
         gauge("exhaust_delta_kelvin", "Exhaust air above room temperature.", vec![(String::new(), dk)]);
     }
+    let running = if s.workload.running { 1.0 } else { 0.0 };
+    gauge("load_running", "1 while a heat load, mining or folding works.", vec![(String::new(), running)]);
     let dev = |f: &dyn Fn(&hashheater_core::sensors::DeviceSample) -> Option<f64>| {
         s.devices
             .iter()
