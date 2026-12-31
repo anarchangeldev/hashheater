@@ -46,8 +46,11 @@ impl ActivityHandle {
 
     pub fn update(&self, flip: impl FnOnce(&mut RoomActivity)) -> RoomActivity {
         let now = self.update_live(flip);
-        let here = hashheater_core::config::Presence { people: now.people, cat: now.cat };
-        remember(&self.settings, "who is in the room", |c| c.room.presence = here);
+        // Read again inside the save: of two changes at once, the later one is the one written.
+        remember(&self.settings, "who is in the room", |c| {
+            let live = self.get();
+            c.room.presence = hashheater_core::config::Presence { people: live.people, cat: live.cat };
+        });
 
         now
     }
@@ -71,11 +74,10 @@ pub fn set_workload(
     mode: Option<Mode>,
     intensity_pct: Option<f64>,
 ) -> Result<hashheater_core::workload::WorkloadStatus, String> {
-    let status = {
-        let mut w = workload.lock().map_err(|_| "the heat load is not available".to_string())?;
-        w.set(mode, intensity_pct, unix_now())?;
-        w.status()
-    };
+    // Saved while still held, so two choices at once are written in the order they were made.
+    let mut w = workload.lock().map_err(|_| "the heat load is not available".to_string())?;
+    w.set(mode, intensity_pct, unix_now())?;
+    let status = w.status();
     remember(settings, "the heat load's intensity and mode", |c| {
         c.workload.intensity_pct = status.intensity_pct;
         c.workload.last_mode = status.mode;
