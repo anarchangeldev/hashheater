@@ -302,6 +302,9 @@ pub enum RunState {
     Running,
     /// Mode is on but the guard holds it (too hot, stale or missing data).
     Paused,
+    /// Mode is on and allowed, but nothing heats right now (the miner waits
+    /// for a game to close or for its restart).
+    Waiting,
     /// The workload failed to start.
     Failed,
 }
@@ -413,6 +416,9 @@ const BASELINE_TAU_S: f64 = 30.0;
 
 const MODES: [Mode; 3] = [Mode::Heat, Mode::Science, Mode::Mining];
 
+/// How long after the first tick the last run's mode may still be resumed.
+const RESUME_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub struct WorkloadManager {
     /// One workload per mode, in [`MODES`] order.
     slots: Vec<(Mode, Box<dyn Workload>)>,
@@ -431,6 +437,8 @@ pub struct WorkloadManager {
     blocked: Vec<(Mode, Blocked)>,
     /// `OnStart::Resume` for a mode whose workload is added later.
     pending_resume: Option<Mode>,
+    /// When a resume that still can't happen is given up.
+    resume_until: Option<Instant>,
     events: Vec<WorkloadEvent>,
 }
 
@@ -459,6 +467,7 @@ impl WorkloadManager {
             hint_max_w: None,
             blocked: Vec::new(),
             pending_resume: None,
+            resume_until: None,
             events: Vec::new(),
         };
         if cfg.on_start == OnStart::Resume && cfg.last_mode != Mode::Off {
@@ -568,10 +577,13 @@ impl WorkloadManager {
                 self.event(Level::Info, "workload.intensity", format!("Intensity set to {p:.0} %"));
             }
         }
+        // Whatever the person chose now counts, not the last run's mode.
+        if mode.is_some() {
+            self.pending_resume = None;
+        }
         if let Some(m) = mode.filter(|m| *m != self.mode) {
             let before = self.mode;
             self.mode = m;
-            self.pending_resume = None;
             self.event(Level::Info, "workload.mode", format!("Mode {} → {}", before.label(), m.label()));
             let reason = if m == Mode::Off { "turned off".to_string() } else { format!("switched to {}", m.label()) };
             self.stop_all(ts, reason);
@@ -616,6 +628,11 @@ impl WorkloadManager {
             self.events.extend(w.take_events());
         }
         self.try_resume();
+        // Resuming is for the start: work must not begin by itself hours
+        // later, when what was missing turns up.
+        if self.pending_resume.is_some() && now > *self.resume_until.get_or_insert(now + RESUME_WITHIN) {
+            self.pending_resume = None;
+        }
         // Can each mode run here at all? Known even while off, so UIs can say so.
         let has_temp =
             |k: &DeviceKind| devices.iter().any(|d| d.kind == *k && d.temp_c.is_some_and(|t| t.value.is_finite()));
@@ -678,12 +695,12 @@ impl WorkloadManager {
             if w.started() {
                 w.set_intensity(intensity);
                 w.renew(lease);
-                self.state = RunState::Running;
+                self.state = if w.running() { RunState::Running } else { RunState::Waiting };
             } else if !failed {
                 let label = w.label();
                 match w.start(intensity, lease) {
                     Ok(()) => {
-                        self.state = RunState::Running;
+                        self.state = if w.running() { RunState::Running } else { RunState::Waiting };
                         self.since = Some(ts);
                         self.event(
                             Level::Info,
@@ -794,6 +811,8 @@ mod tests {
         starts: Arc<AtomicUsize>,
         stops: Arc<AtomicUsize>,
         on: Arc<std::sync::atomic::AtomicBool>,
+        /// Started, but nothing heats (a miner waiting for a game to close).
+        idle: Arc<std::sync::atomic::AtomicBool>,
     }
     struct Fake(Probe, f64);
     impl Workload for Fake {
@@ -825,6 +844,9 @@ mod tests {
             }
         }
         fn running(&self) -> bool {
+            self.started() && !self.0.idle.load(Ordering::SeqCst)
+        }
+        fn started(&self) -> bool {
             self.0.on.load(Ordering::SeqCst)
         }
         fn effective(&self) -> f64 {
@@ -1058,6 +1080,45 @@ mod tests {
         assert_eq!(m.mode(), Mode::Off);
         let m = m.with_workload(Mode::Mining, Box::new(GpuFake(Fake(Probe::default(), 0.0))));
         assert_eq!(m.mode(), Mode::Mining);
+    }
+
+    #[test]
+    fn a_resume_that_cannot_happen_at_the_start_is_given_up() {
+        let cfg = WorkloadConfig { on_start: OnStart::Resume, last_mode: Mode::Mining, ..Default::default() };
+        let mut m = WorkloadManager::new(Box::new(Fake(Probe::default(), 0.0)), &cfg);
+        let t0 = Instant::now();
+        tick(&mut m, 50.0, t0, 100.0);
+        assert_eq!(m.pending_resume, Some(Mode::Mining), "still waiting for the miner at the start");
+
+        tick(&mut m, 50.0, t0 + RESUME_WITHIN + Duration::from_secs(1), 100.0);
+
+        assert_eq!(m.pending_resume, None, "mining must not start by itself hours later");
+    }
+
+    #[test]
+    fn choosing_off_while_off_cancels_the_resume() {
+        let cfg = WorkloadConfig { on_start: OnStart::Resume, last_mode: Mode::Mining, ..Default::default() };
+        let mut m = WorkloadManager::new(Box::new(Fake(Probe::default(), 0.0)), &cfg);
+
+        m.set(Some(Mode::Off), None, 0.0).unwrap();
+
+        assert_eq!(m.pending_resume, None);
+    }
+
+    #[test]
+    fn started_but_idle_is_waiting_not_running() {
+        let (mut m, p, t0) = setup();
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0, 100.0);
+        assert_eq!(m.status().state, RunState::Running);
+
+        p.idle.store(true, Ordering::SeqCst);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+
+        assert_eq!((m.status().state, m.status().running), (RunState::Waiting, false));
+        p.idle.store(false, Ordering::SeqCst);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(2), 100.0);
+        assert_eq!(m.status().state, RunState::Running);
     }
 
     #[test]

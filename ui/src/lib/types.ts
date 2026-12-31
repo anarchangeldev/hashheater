@@ -110,7 +110,7 @@ export interface GuardLimits {
 /** Mirrors crates/core/src/workload/mod.rs (WorkloadStatus). */
 export interface WorkloadStatus {
   mode: WorkloadMode
-  state: 'off' | 'running' | 'paused' | 'failed'
+  state: 'off' | 'running' | 'paused' | 'waiting' | 'failed'
   running: boolean
   intensity_pct: number
   effective_pct: number

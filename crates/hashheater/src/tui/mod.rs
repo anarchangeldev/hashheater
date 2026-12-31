@@ -633,6 +633,7 @@ fn workload_line(s: &Snapshot) -> Line<'static> {
             spans.push("paused".fg(WARN).bold());
             spans.push(format!(" · {}", w.guard.describe()).fg(WARN));
         }
+        RunState::Waiting => spans.push("waiting".fg(WARN).bold()),
         RunState::Failed => {
             spans.push("failed".fg(HOT).bold());
             if let Some(st) = &w.stopped {

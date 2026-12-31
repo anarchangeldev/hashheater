@@ -205,6 +205,9 @@
         {:else if w.state === 'paused'}
           <div class="big paused">Paused</div>
           <p class="warn">Guard: {describeGuard(w.guard)}</p>
+        {:else if w.state === 'waiting'}
+          <div class="big paused">Waiting</div>
+          <p class="muted">{w.workload} is on, but nothing is running right now.</p>
         {:else if w.state === 'failed'}
           <div class="big paused">Failed</div>
           <p class="warn">{w.stopped?.reason}</p>
