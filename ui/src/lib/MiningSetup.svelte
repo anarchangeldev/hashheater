@@ -12,7 +12,8 @@
     type MiningState,
     type Revenue,
   } from './api'
-  import { edits, refill } from './merge'
+  import { edits } from './merge'
+  import { withOptionsOf, wholeSetup } from './mining-form'
   import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
   import Hashrate from './Hashrate.svelte'
@@ -165,23 +166,18 @@
 
   async function save() {
     if (!cfg) return
-    // An emptied number is not a change here; in a profile it means "not known".
-    const { profiles: _, ...rest } = $state.snapshot(cfg)
-    Object.assign(cfg, refill(rest, loaded))
-    const clean: MiningConfig = {
-      ...$state.snapshot(cfg),
-      profiles: cfg.profiles.map((p) => ({
-        ...$state.snapshot(p),
-        binary: p.binary?.trim() ? p.binary.trim() : null,
-        pool: p.pool.trim(),
-        wallet: p.wallet.trim(),
-        worker: p.worker.trim(),
-        algorithm: p.algorithm.trim(),
-        api_port: p.api_port ? Number(p.api_port) : null,
-        power_w: p.power_w ? Number(p.power_w) : null,
-      })),
-    }
-    await send(edits(loaded, clean), adopt)
+    const whole = wholeSetup($state.snapshot(cfg), loaded)
+    await send(edits(loaded, whole), adopt)
+  }
+
+  /** Saved as they change; profiles being edited are neither saved nor lost. */
+  async function saveOptions() {
+    if (!cfg || !loaded) return
+    const { cpu_lane, profiles: _, selected: __, ...options } = withOptionsOf($state.snapshot(cfg), loaded)
+    Object.assign(cfg, options)
+    await send(edits(loaded, { ...loaded, ...options, cpu_lane }), (now) => {
+      loaded = { ...structuredClone(now), profiles: loaded!.profiles, selected: loaded!.selected }
+    })
   }
 
   /** Only the choice is sent: profiles being edited are neither saved nor lost. */
@@ -378,7 +374,7 @@
       </div>
       {#if lastHint}<p class="muted small">{lastHint}</p>{/if}
       <h4>How it runs <span class="muted small">· saved as you change it</span></h4>
-      <div class="grid" onchange={() => save()}>
+      <div class="grid" onchange={saveOptions}>
         <fieldset>
           <legend>Choosing the profile</legend>
           <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({cfg.selected ? nameOf(cfg.selected) : 'first ready'})</label>

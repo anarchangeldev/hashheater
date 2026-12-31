@@ -38,7 +38,8 @@
     if (dragging == null) return
     const v = dragging
     await send({ intensity_pct: v })
-    dragging = null
+    // The core's next numbers take a moment; until then the old value would show again.
+    setTimeout(() => { if (dragging === v) dragging = null }, message ? 0 : 2500)
   }
 
   type Sub = 'overview' | 'heat' | 'science' | 'mining'
