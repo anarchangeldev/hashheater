@@ -13,6 +13,8 @@
   import { form } from './form.svelte'
   import type { Snapshot } from './types'
   import { big, duration, fmtWorkStat } from './format'
+  import { rebase } from './merge'
+  import { Note } from './note.svelte'
   import { poll } from './poll'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
@@ -82,9 +84,7 @@
   // ---- identity ----
   const folding = $derived(form.core?.workload?.folding)
   let who = $state<FoldingSettings>({ user: '', team: null, passkey: '', set_on_client: false })
-  let message = $state('')
-  let saved = $state('')
-  let busy = $state(false)
+  const whoNote = new Note()
 
   // Once: what is being edited must not be replaced.
   let filled = $state(false)
@@ -124,24 +124,22 @@
   }
 
   async function save() {
-    message = ''
-    saved = ''
+    whoNote.clear()
     const team = who.team == null || String(who.team) === '' ? null : Number(who.team)
     if (team != null && !(Number.isInteger(team) && team >= 0)) {
-      message = 'The team is a whole number (empty for HashHeater, 0 for none).'
+      whoNote.failed('The team is a whole number (empty for HashHeater, 0 for none).')
       return
     }
-    busy = true
+    const sent = $state.snapshot(who)
     try {
       // Who folds; what folds has its own switch above.
-      const { devices: _, ...identity } = who
-      await form.patch({ workload: { folding: { ...identity, user: who.user.trim(), passkey: who.passkey.trim(), team } } })
-      if (folding) who = { ...folding }
-      saved = 'Saved.'
+      const { devices: _, ...identity } = sent
+      await form.patch({ workload: { folding: { ...identity, user: sent.user.trim(), passkey: sent.passkey.trim(), team } } })
+      // What was typed meanwhile stays.
+      if (folding) who = rebase($state.snapshot(who), sent, $state.snapshot(folding))
+      whoNote.done('Saved.')
     } catch (e) {
-      message = why(e)
-    } finally {
-      busy = false
+      whoNote.failed(e)
     }
   }
 </script>
@@ -259,9 +257,9 @@
             passkey {client.passkey_set ? 'set' : 'not set'}.
           </p>
         {/if}
-        <details bind:open={teamOpen}>
-          <summary>Change</summary>
-          <div class="fields">
+        {#if filled}<details bind:open={teamOpen}>
+          <summary>Change · saved as you change it</summary>
+          <div class="fields" onchange={save}>
             <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={who.user} /></label>
             <div class="team">
               <span>Team</span>
@@ -286,9 +284,8 @@
             team 0 here to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
             None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
           </p>
-          <button class="ghost" disabled={busy || !folding} onclick={save}>Save</button> <span class="ok small">{saved}</span>
-          {#if message}<p class="warn">{message}</p>{/if}
-        </details>
+          {#if whoNote.said}<p class={['small', whoNote.said.ok ? 'ok' : 'warn']} role="status">{whoNote.said.text}</p>{/if}
+        </details>{/if}
       </section>
     </div>
   {/if}

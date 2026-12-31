@@ -6,6 +6,7 @@
   import { fmtWorkStat, money, roughly } from './format'
   import { limitEdits, stopOf, warmth, type TypedLimits } from './guard'
   import { fixable, modeInfo, ready, whyNot } from './modes'
+  import { Note } from './note.svelte'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
   import WorkHistory from './WorkHistory.svelte'
@@ -114,7 +115,7 @@
   /** What the core has; only what is typed over it is kept here. */
   const limits = $derived(form.core?.workload?.guard)
   let typedLimits = $state<TypedLimits>({})
-  let saved = $state('')
+  const limitsNote = new Note()
   /** The menu shows what is saved, also when saving failed. */
   async function setOnStart(menu: HTMLSelectElement) {
     message = ''
@@ -128,18 +129,17 @@
 
   async function saveLimits() {
     if (!limits) return
-    saved = ''
-    message = ''
+    limitsNote.clear()
+    const sent = { ...typedLimits }
     try {
-      const sent = { ...typedLimits }
       const guard = limitEdits(limits, sent)
       if (guard) await form.patch({ workload: { guard } })
-      // What was typed meanwhile stays.
-      for (const { key } of LIMIT_FIELDS) if (typedLimits[key] === sent[key]) delete typedLimits[key]
-      saved = 'Saved.'
+      limitsNote.done('Saved.')
     } catch (e) {
-      message = why(e)
+      limitsNote.failed(e)
     }
+    // The fields show what the guard goes by, also when saving failed. What was typed meanwhile stays.
+    for (const { key } of LIMIT_FIELDS) if (typedLimits[key] === sent[key]) delete typedLimits[key]
   }
   const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string }[] = [
     { key: 'cpu_stop_c', label: 'CPU stops at', unit: '°C' },
@@ -304,8 +304,8 @@
         </ul>
         {#if limits}
           <details>
-            <summary>Limits</summary>
-            <div class="limits" oninput={() => (saved = '')}>
+            <summary>Limits · saved as you change them</summary>
+            <div class="limits" onchange={saveLimits}>
               {#each LIMIT_FIELDS as f (f.key)}
                 <label>
                   <span>{f.label}</span>
@@ -314,7 +314,7 @@
                 </label>
               {/each}
             </div>
-            <button class="ghost" onclick={saveLimits}>Save limits</button> <span class="ok small">{saved}</span>
+            {#if limitsNote.said}<p class={['small', limitsNote.said.ok ? 'ok' : 'warn']} role="status">{limitsNote.said.text}</p>{/if}
           </details>
         {/if}
       </section>
