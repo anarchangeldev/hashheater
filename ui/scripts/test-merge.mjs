@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { load, test } from './testing.mjs'
 
-const { edits, refill, same } = await load('/src/lib/merge.ts')
+const { edits, rebase, refill, same } = await load('/src/lib/merge.ts')
 
 const loaded = { room: { name: 'Office', target_c: 21, walls: [{ a: 1 }, { a: 2 }] }, sensor: 'x', weather: { on: false } }
 const edit = (change) => edits(loaded, change(structuredClone(loaded)))
@@ -36,4 +36,20 @@ test('an emptied number goes back to the saved one, nothing else does', () => {
     sensor: null,
   })
   assert.equal(edits(saved.room, refill({ height_m: null, name: 'Office' }, saved.room)), undefined)
+})
+test('what was sent gives way to what is saved now, what was typed since stays', () => {
+  const sent = { room: { width_m: 999, length_m: 5 }, walls: [{ u: 9 }, { u: 1 }], sensor: 'x' }
+  const saved = { room: { width_m: 4, length_m: 5 }, walls: [{ u: 1 }, { u: 1 }], sensor: null }
+  assert.deepEqual(rebase(sent, sent, saved), saved)
+  assert.deepEqual(rebase({ room: { width_m: 999, length_m: 6 }, walls: [{ u: 9 }, { u: 2 }], sensor: 'x' }, sent, saved), {
+    room: { width_m: 4, length_m: 6 },
+    walls: [{ u: 1 }, { u: 2 }],
+    sensor: null,
+  })
+  const longer = [{ u: 9 }, { u: 1 }, { u: 3 }]
+  assert.deepEqual(rebase({ ...sent, walls: longer }, sent, saved).walls, longer, 'a wall added since: the list stays as typed')
+})
+test('a field that turns up or goes away in what is saved', () => {
+  assert.deepEqual(rebase({ a: 1 }, { a: 1 }, { a: 1, side: 'left' }), { a: 1, side: 'left' })
+  assert.ok(same(rebase({ a: 1, side: 'left' }, { a: 1, side: 'left' }, { a: 1 }), { a: 1 }))
 })

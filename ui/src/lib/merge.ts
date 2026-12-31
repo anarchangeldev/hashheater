@@ -38,3 +38,18 @@ export function refill<T>(typed: T, saved: unknown): T {
   const from = isObject(saved) ? saved : {}
   return Object.fromEntries(Object.entries(typed).map(([k, v]) => [k, refill(v, from[k])])) as T
 }
+
+/**
+ * `typed` with what was `sent` replaced by what is `saved` now; whatever was
+ * typed since stays. Lists of one length go item by item, others are one value.
+ */
+export function rebase<T>(typed: T, sent: unknown, saved: unknown): T {
+  if (Array.isArray(typed) && Array.isArray(sent) && Array.isArray(saved) && typed.length === sent.length && sent.length === saved.length) {
+    return typed.map((v, i) => rebase(v, sent[i], saved[i])) as T
+  }
+  if (isObject(typed) && isObject(sent) && isObject(saved)) {
+    const keys = [...new Set([...Object.keys(typed), ...Object.keys(saved)])]
+    return Object.fromEntries(keys.map((k) => [k, rebase(typed[k], sent[k], saved[k])])) as T
+  }
+  return (same(typed, sent) ? saved : typed) as T
+}

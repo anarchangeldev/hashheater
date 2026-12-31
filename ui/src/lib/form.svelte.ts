@@ -2,7 +2,7 @@
 // the same `settings`; only what was changed here is sent to the core.
 
 import { ApiError, fromCore, getConfig, getToken, patchConfig, toCore, type CoreConfig } from './api'
-import { edits, refill, same } from './merge'
+import { edits, rebase, refill, same } from './merge'
 import { DEFAULTS, saveSettings, settings, type Settings } from './settings.svelte'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'local' | 'needs-token' | 'error'
@@ -22,6 +22,7 @@ class Form {
   #lastEdit = 0
   /** Counts saves, so that a config read before one can't undo it. */
   #saves = 0
+  #pushes = Promise.resolve()
   #timer: ReturnType<typeof setTimeout> | undefined
   #flash: ReturnType<typeof setTimeout> | undefined
 
@@ -29,13 +30,12 @@ class Form {
   #adopt(fresh: CoreConfig, sent: Settings | null) {
     const asSaved = (s: Settings) => fromCore(toCore(s, fresh))
     const now = asSaved(shown())
-    const was = sent && asSaved(sent)
     this.core = fresh
     this.#loaded = fromCore(fresh)
-    for (const k of Object.keys(this.#loaded) as (keyof Settings)[]) {
-      if (was && !same(now[k], was[k])) continue
+    const next = rebase(now, asSaved(sent ?? shown()), fromCore(fresh))
+    for (const k of Object.keys(next) as (keyof Settings)[]) {
       // `now` fills in what this browser never knew (`pc`), so look at that too.
-      if (settings[k] === null || !same(now[k], this.#loaded[k])) Object.assign(settings, { [k]: this.#loaded[k] })
+      if (settings[k] === null || !same(now[k], next[k])) Object.assign(settings, { [k]: next[k] })
     }
     saveSettings()
   }
@@ -73,7 +73,10 @@ class Form {
     }
   }
 
-  async push() {
+  /** One save at a time: an edit is not refused together with an earlier one. */
+  push = () => (this.#pushes = this.#pushes.then(() => this.#push()))
+
+  async #push() {
     clearTimeout(this.#flash)
     if (!this.live || !this.core || !this.#loaded) {
       this.state = 'local'
@@ -84,10 +87,10 @@ class Form {
       return
     }
     this.state = 'saving'
+    const sent = shown()
     try {
       // Only what was edited here: the core keeps the rest as it is now,
       // whatever another window or machine changed meanwhile.
-      const sent = shown()
       const change = edits(toCore(this.#loaded, this.core), toCore(sent, this.core))
       if (change === undefined) {
         this.state = 'idle'
@@ -97,35 +100,34 @@ class Form {
       this.state = 'saved'
       this.#flash = setTimeout(() => (this.state = 'idle'), 1500)
     } catch (e) {
-      this.#failed(e)
+      this.#failed(e, sent)
     }
   }
 
-  #failed(e: unknown) {
+  #failed(e: unknown, sent: Settings) {
     if (e instanceof ApiError && e.status === 401) {
       this.state = 'needs-token'
       return
     }
     this.state = 'error'
     this.error = e instanceof Error ? e.message : String(e)
-    // A refused value goes back to the saved one, so it can't hold up the next edit.
-    if (e instanceof ApiError && e.status === 422) Object.assign(settings, structuredClone(this.#loaded))
+    // What was refused goes back to the saved value, so it can't hold up the next edit.
+    if (e instanceof ApiError && e.status === 422) Object.assign(settings, rebase(shown(), sent, structuredClone(this.#loaded)))
     saveSettings()
   }
 
-  /** Something was edited: save it in a moment. */
+  /**
+   * Something was edited: save it in a moment. For `change` (a choice, Enter,
+   * leaving the field), not `input`: "3" on the way to "3.6" would be a
+   * different room, and "CZ" on the way to "CZK" would be refused.
+   */
   changed = (e?: Event) => {
     this.#lastEdit = Date.now()
     saveSettings()
     clearTimeout(this.#timer)
-    // A number is saved once it is typed whole (Enter, or leaving the
-    // field): "3" on the way to "3.6" would be a different room, and what
-    // the room learned would start over.
-    const number = e?.target instanceof HTMLInputElement && e.target.type === 'number' ? e.target : null
-    if (number && e?.type === 'input') return
     // An emptied number is not a change: the saved value comes back, and
     // the other fields are saved as usual.
-    if (number && number.value.trim() === '') {
+    if (e?.target instanceof HTMLInputElement && e.target.type === 'number' && e.target.value.trim() === '') {
       Object.assign(settings, refill(shown(), this.#loaded ?? DEFAULTS))
       saveSettings()
     }

@@ -25,7 +25,13 @@ let meanwhile = async () => {}
 globalThis.fetch = async (url, { method = 'GET', body } = {}) => {
   assert.ok(String(url).endsWith('/api/config'), String(url))
   if (method === 'PATCH') {
-    if (refuse) return new Response(JSON.stringify({ error: 'refused' }), { status: refuse })
+    const refused = typeof refuse === 'function' ? refuse(JSON.parse(body)) : refuse
+    if (refused) {
+      const during = meanwhile
+      meanwhile = async () => {}
+      await during()
+      return new Response('refused', { status: refused })
+    }
     sent.push(JSON.parse(body))
     core = merged(core, JSON.parse(body))
   }
@@ -115,6 +121,49 @@ await test('a refused value goes back to the saved one', async () => {
   assert.equal(form.state, 'error')
   assert.equal(settings.target_c, 22)
   refuse = null
+})
+
+await test('a refused value takes no other edit back with it', async () => {
+  core.room.boundaries = [{ name: 'a', u_value: 1 }, { name: 'b', u_value: 1 }]
+  await form.load()
+  refuse = 422
+  settings.room = { ...settings.room, width_m: 999 }
+  settings.boundaries = [{ name: 'a', u_value: 999 }, settings.boundaries[1]]
+  meanwhile = async () => {
+    settings.room = { ...settings.room, length_m: 6 }
+    settings.boundaries = [settings.boundaries[0], { name: 'b', u_value: 2 }]
+    settings.room_name = 'Den'
+  }
+  await form.push()
+  refuse = null
+  assert.equal(form.error, 'refused')
+  assert.deepEqual([settings.room.width_m, settings.boundaries[0].u_value], [4, 1])
+  await form.push()
+  assert.deepEqual([core.room.name, core.room.geometry.length_m, core.room.boundaries[1].u_value], ['Den', 6, 2])
+})
+
+await test('an edit saved while an earlier one is being refused is not refused with it', async () => {
+  refuse = (change) => (change.electricity ? 422 : null)
+  settings.currency = 'CZ'
+  let second
+  meanwhile = async () => {
+    settings.target_c = 18
+    second = form.push()
+  }
+  await form.push()
+  await second
+  refuse = null
+  assert.equal(settings.currency, 'CZK')
+  assert.equal(core.room.target_c, 18)
+  assert.equal(settings.target_c, 18)
+})
+
+await test('an edit keeps what others changed right next to it', async () => {
+  settings.room = { ...settings.room, width_m: 5 }
+  core.room.geometry.height_m = 2.5
+  await form.load()
+  await form.push()
+  assert.deepEqual(core.room.geometry, { width_m: 5, length_m: 6, height_m: 2.5 })
 })
 
 await test('without a token the edit waits for one', async () => {

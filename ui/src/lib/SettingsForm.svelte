@@ -38,7 +38,7 @@
 
 <svelte:window onfocus={form.refresh} onhashchange={jumpToHash} />
 
-<div class="settings-form" oninput={form.changed} onchange={form.changed}>
+<div class="settings-form" onchange={form.changed}>
   <nav class="jump" aria-label="Sections of this page">
     {#each cards as c (c.id)}
       <button onclick={() => jump(c.id)}>{c.label}</button>
