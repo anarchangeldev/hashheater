@@ -5,6 +5,7 @@
   import { settings } from './settings.svelte'
   import { fmtWorkStat, money, roughly } from './format'
   import { limitEdits, stopOf, warmth, type TypedLimits } from './guard'
+  import { fixable, modeInfo, ready, whyNot } from './modes'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
   import WorkHistory from './WorkHistory.svelte'
@@ -61,26 +62,15 @@
     { mode: 'science', label: 'Science', icon: '🧬' },
     { mode: 'mining', label: 'Mining', icon: '⛏️' },
   ]
-  const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
-  const modeInfo = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)
-  /** Science has nothing behind it in --sim. (Mining without a workload only needs its setup.) */
-  const notBuilt = (m: WorkloadMode) => m === 'science' && !modeInfo(m)?.workload
-  const blockedFor = (m: WorkloadMode) => {
-    if (w?.mode === m) return null
-    const info = modeInfo(m)
-    if (info && 'blocked' in info) return info.blocked ?? null
-    return m === 'heat' ? (w?.blocked ?? null) : null
-  }
-  const curBlocked = $derived(w ? (w.mode === 'off' ? blockedFor('heat') : (modeInfo(w.mode)?.blocked ?? null)) : null)
-  const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available' && !blockedFor(m)
-  /** Not ready, but one click away: start its program, or open its setup. */
-  const modeFixable = (m: WorkloadMode) => !blockedFor(m) && availability(m)?.state === 'unavailable' && !notBuilt(m) && m !== 'heat'
+  const curBlocked = $derived(w ? (modeInfo(w, w.mode === 'off' ? 'heat' : w.mode)?.blocked ?? null) : null)
+  /** From the newest numbers, also in the middle of a wait. */
+  const modeReady = (m: WorkloadMode) => !!w && ready(w, m)
   let startingMode = $state<WorkloadMode | null>(null)
   async function pickMode(m: WorkloadMode) {
     // Any other choice (Off above all) cancels a pending start-and-switch.
     startingMode = null
     if (modeReady(m)) return send({ mode: m })
-    const action = modeInfo(m)?.action
+    const action = w && modeInfo(w, m)?.action
     if (action?.kind !== 'start') {
       location.hash = `#workload/${m}`
       return
@@ -102,12 +92,6 @@
   }
   // Nor does it start behind the back of someone who left this page.
   onDestroy(() => (startingMode = null))
-  const modeHint = (m: WorkloadMode) => {
-    const b = blockedFor(m)
-    if (b) return b.message
-    const a = availability(m)
-    return a && a.state === 'unavailable' ? (a.hint ?? a.reason) : ''
-  }
 
   const added = $derived(w?.added_w?.value ?? null)
   const costPerHour = (watts: number) => (watts / 1000) * electricity.price_per_kwh
@@ -211,13 +195,15 @@
       <h3>Mode</h3>
       <div class="modes">
         {#each MODES as m (m.mode)}
+          {const info = $derived(modeInfo(w, m.mode))}
+          {const start = $derived(info?.action?.kind === 'start' ? info.action.label : null)}
           <button
             class={['mode', { ember: w.mode === m.mode }]}
-            disabled={busy || (startingMode != null && m.mode !== 'off') || !(modeReady(m.mode) || modeFixable(m.mode))}
-            title={modeInfo(m.mode)?.action?.kind === 'start' ? `${modeInfo(m.mode)?.action?.label} and switch to ${m.label}` : modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
+            disabled={busy || (startingMode != null && m.mode !== 'off') || !(ready(w, m.mode) || fixable(w, m.mode))}
+            title={start ? `${start} and switch to ${m.label}` : whyNot(w, m.mode) || info?.workload || m.label}
             onclick={() => pickMode(m.mode)}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'n/a' : modeInfo(m.mode)?.action?.kind === 'start' ? 'start' : 'set up'}</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if info?.availability.state === 'unavailable'}<small>{!fixable(w, m.mode) ? 'n/a' : start ? 'start' : 'set up'}</small>{/if}
           </button>
         {/each}
       </div>
