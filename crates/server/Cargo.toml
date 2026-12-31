@@ -21,6 +21,8 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 anyhow = "1"
 argon2 = "0.6"
 snow = "0.10.3"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.8", features = ["ws"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }

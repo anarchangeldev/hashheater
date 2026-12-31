@@ -33,6 +33,7 @@ pub mod app;
 mod embedded;
 pub mod engine;
 pub mod fleet;
+pub mod fleet_link;
 pub mod lan;
 pub mod link;
 pub mod security;
@@ -111,6 +112,9 @@ pub struct AppState {
     pub science: Option<hashheater_core::workload::folding::FoldingHandle>,
     /// Outdoor temperature from the weather.
     pub weather: hashheater_core::weather::WeatherHandle,
+    /// Encrypted links to the fleet (`None` for simulated instances, which
+    /// share the real install's id).
+    pub link: Option<Arc<fleet_link::Hub>>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -124,6 +128,9 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/room/activity", post(set_activity))
         .route("/api/fleet", get(fleet_view).put(set_fleet))
         .route("/api/fleet/members/{name}", axum::routing::delete(forget_member))
+        .route("/api/fleet/link", get(fleet_link_ws))
+        .route("/api/fleet/links", get(fleet_links))
+        .route("/api/fleet/password", get(get_fleet_password).post(set_fleet_password).delete(forget_fleet_password))
         .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/workload/mining", get(get_mining).put(put_mining))
         .route("/api/providers/{id}/start", post(start_provider))
@@ -487,6 +494,90 @@ async fn fleet_room(
         Ok(Ok(room)) => Json(room).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Another fleet machine opens its encrypted link here (the fleet password
+/// is the only key; without one this machine takes no links).
+async fn fleet_link_ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    match st.link {
+        Some(hub) if hub.has_password() => upgrade.on_upgrade(move |socket| fleet_link::accept(hub, socket)),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Which machines this one is linked to right now (this machine only).
+async fn fleet_links(State(st): State<AppState>, peer: Peer) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(hub) = st.link else { return Json(serde_json::json!({ "available": false })).into_response() };
+    Json(serde_json::json!({ "available": true, "password": hub.has_password(), "id": hub.id(), "links": hub.links() }))
+        .into_response()
+}
+
+/// The fleet password, to show here and type into another machine.
+async fn get_fleet_password(State(st): State<AppState>, peer: Peer, headers: HeaderMap) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
+    Json(serde_json::json!({ "password": hub.password().map(|p| p.display()) })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SetFleetPassword {
+    /// Start a new fleet with a generated password.
+    #[serde(default)]
+    create: bool,
+    /// Join a fleet with its password.
+    password: Option<String>,
+}
+
+async fn set_fleet_password(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(b): Json<SetFleetPassword>,
+) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
+    let p = match (b.create, b.password) {
+        (true, None) => link::Password::generate(),
+        (false, Some(s)) => match link::Password::parse(&s) {
+            Ok(p) => p,
+            Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+        },
+        _ => return (StatusCode::UNPROCESSABLE_ENTITY, "either create or password").into_response(),
+    };
+    // Stretching the key takes a moment: not on the async threads.
+    let shown = p.display();
+    match tokio::task::spawn_blocking(move || hub.use_password(&p)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "password": shown })).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn forget_fleet_password(State(st): State<AppState>, peer: Peer, headers: HeaderMap) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
+    match hub.forget_password() {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
@@ -889,6 +980,7 @@ mod tests {
             mining: Default::default(),
             science: None,
             weather: Default::default(),
+            link: None,
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),

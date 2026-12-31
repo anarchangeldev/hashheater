@@ -57,7 +57,8 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let guard = Arc::new(security::Guard::new(opts.allow_hosts, token.clone()).with_host_name(&host));
     // Simulated instances get their own name so they can run next to a real one.
     let fleet_name = host + if opts.sim { "-sim" } else { "" };
-    let fleet = Arc::new(crate::lan::FleetControl::new(opts.port, fleet_name, fleet_id()?, guard.clone(), opts.handle));
+    let fleet =
+        Arc::new(crate::lan::FleetControl::new(opts.port, fleet_name, fleet_id()?, guard.clone(), opts.handle.clone()));
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
@@ -78,6 +79,18 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let workload = engine.workload();
     let mining = engine.mining();
     let weather = engine.weather();
+    // Simulated instances share this install's id: they never link.
+    let link = (!opts.sim).then(|| {
+        let path = token_path.with_file_name("fleet-password");
+        let hub = crate::fleet_link::Hub::new(fleet.service_id().to_string(), crate::fleet::host_name(), path);
+        let f = fleet.clone();
+        crate::fleet_link::spawn_dialer(
+            hub.clone(),
+            move || f.fleet().map(|x| x.members()).unwrap_or_default(),
+            opts.handle.clone(),
+        );
+        hub
+    });
     let science = engine.science();
     engine.spawn();
 
@@ -94,6 +107,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         mining,
         science,
         weather,
+        link,
     };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());

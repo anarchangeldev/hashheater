@@ -1,0 +1,468 @@
+//! Encrypted links to the other fleet machines, over WebSocket on the API
+//! port (`/api/fleet/link`), opened with the fleet password.
+//!
+//! The machine with the lower id dials; the other answers. A link counts
+//! only once the other side's first encrypted message (its hello) opened,
+//! so a replayed handshake can't push a real link out. Each link has one
+//! sending task, so the pieces of two messages never interleave.
+
+use crate::link::{self, Inbox, Password, Session};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// Both sides must agree on this, or the handshake fails.
+pub const PROLOGUE: &[u8] = b"hashheater-fleet-link-1";
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+const DIAL_EVERY: Duration = Duration::from_secs(10);
+
+/// The first encrypted message each side sends.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hello {
+    pub proto: u32,
+    /// The machine's stable random id.
+    pub id: String,
+    /// Changes on every start (to notice a cloned profile).
+    pub boot: String,
+    pub name: String,
+    pub version: String,
+}
+
+/// A link that is up.
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Unix seconds it came up.
+    pub since: f64,
+    /// This machine dialled.
+    pub outbound: bool,
+}
+
+struct Live {
+    info: LinkInfo,
+    boot: String,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+    /// Bumped per link, so an old link's end doesn't remove its successor.
+    serial: u64,
+}
+
+/// What a received message is handed to (fleet sync, later).
+pub type OnMessage = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
+pub struct Hub {
+    me: Hello,
+    password_path: PathBuf,
+    psk: RwLock<Option<[u8; 32]>>,
+    links: Mutex<HashMap<String, Live>>,
+    serial: std::sync::atomic::AtomicU64,
+    on_message: RwLock<Option<OnMessage>>,
+}
+
+impl Hub {
+    pub fn new(id: String, name: String, password_path: PathBuf) -> Arc<Self> {
+        let me = Hello {
+            proto: 1,
+            id,
+            boot: format!("{:016x}", rand::random::<u64>()),
+            name,
+            version: hashheater_core::VERSION.into(),
+        };
+        let hub = Arc::new(Self {
+            me,
+            password_path,
+            psk: RwLock::new(None),
+            links: Mutex::default(),
+            serial: 0.into(),
+            on_message: RwLock::new(None),
+        });
+        if let Ok(Some(p)) = Password::load(&hub.password_path) {
+            hub.set_key(&p);
+        }
+        hub
+    }
+
+    pub fn id(&self) -> &str {
+        &self.me.id
+    }
+
+    fn set_key(&self, p: &Password) {
+        match p.key() {
+            Ok(k) => {
+                if let Ok(mut s) = self.psk.write() {
+                    *s = Some(k);
+                }
+            }
+            Err(e) => tracing::warn!("fleet password: {e}"),
+        }
+    }
+
+    fn key(&self) -> Option<[u8; 32]> {
+        self.psk.read().ok().and_then(|k| *k)
+    }
+
+    pub fn has_password(&self) -> bool {
+        self.key().is_some()
+    }
+
+    /// The password, for showing on this machine only.
+    pub fn password(&self) -> Option<Password> {
+        Password::load(&self.password_path).ok().flatten()
+    }
+
+    /// Start a fleet (new password) or join one (given password). Drops the
+    /// links made with the old one.
+    pub fn use_password(&self, p: &Password) -> anyhow::Result<()> {
+        p.save(&self.password_path)?;
+        self.set_key(p);
+        self.drop_all();
+        Ok(())
+    }
+
+    /// Leave: no password, no links.
+    pub fn forget_password(&self) -> anyhow::Result<()> {
+        match std::fs::remove_file(&self.password_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if let Ok(mut s) = self.psk.write() {
+            *s = None;
+        }
+        self.drop_all();
+        Ok(())
+    }
+
+    fn drop_all(&self) {
+        if let Ok(mut l) = self.links.lock() {
+            l.clear(); // dropping the senders ends their tasks
+        }
+    }
+
+    pub fn links(&self) -> Vec<LinkInfo> {
+        let mut v: Vec<LinkInfo> =
+            self.links.lock().map(|l| l.values().map(|x| x.info.clone()).collect()).unwrap_or_default();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
+    }
+
+    pub fn is_linked(&self, id: &str) -> bool {
+        self.links.lock().map(|l| l.contains_key(id)).unwrap_or(false)
+    }
+
+    pub fn set_on_message(&self, f: OnMessage) {
+        if let Ok(mut m) = self.on_message.write() {
+            *m = Some(f);
+        }
+    }
+
+    /// Send to one linked machine; false if there is no link.
+    pub fn send(&self, id: &str, msg: Vec<u8>) -> bool {
+        self.links.lock().ok().and_then(|l| l.get(id).map(|x| x.tx.send(msg).is_ok())).unwrap_or(false)
+    }
+
+    fn check_hello(&self, h: &Hello) -> anyhow::Result<()> {
+        anyhow::ensure!(h.proto == 1, "another link protocol ({})", h.proto);
+        anyhow::ensure!(h.id != self.me.id, "a link to this very machine");
+        anyhow::ensure!(!h.id.is_empty() && h.id.len() <= 64 && h.name.len() <= 100, "bad hello");
+        Ok(())
+    }
+
+    /// Register a link once the hello opened; replaces an older one to the
+    /// same machine. Returns its serial and the outbound queue.
+    fn register(&self, h: &Hello, outbound: bool) -> (u64, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let serial = self.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let info = LinkInfo {
+            id: h.id.clone(),
+            name: h.name.clone(),
+            version: h.version.clone(),
+            since: unix_now(),
+            outbound,
+        };
+        if let Ok(mut l) = self.links.lock() {
+            if let Some(old) = l.get(&h.id) {
+                if old.boot == h.boot {
+                    tracing::info!("fleet link to {} replaced", h.name);
+                } else {
+                    tracing::info!("fleet link to {} (restarted)", h.name);
+                }
+            }
+            l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial });
+        }
+        (serial, rx)
+    }
+
+    fn unregister(&self, id: &str, serial: u64) {
+        if let Ok(mut l) = self.links.lock() {
+            if l.get(id).is_some_and(|x| x.serial == serial) {
+                l.remove(id);
+            }
+        }
+    }
+
+    fn deliver(&self, from: &str, msg: &[u8]) {
+        let f = self.on_message.read().ok().and_then(|f| f.clone());
+        if let Some(f) = f {
+            f(from, msg);
+        }
+    }
+}
+
+/// One side of a link's transport: binary frames in and out.
+trait Frames {
+    async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()>;
+    /// `None` when the other side closed.
+    async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>>;
+}
+
+struct ServerWs(axum::extract::ws::WebSocket);
+
+impl Frames for ServerWs {
+    async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
+        self.0.send(axum::extract::ws::Message::Binary(frame.into())).await?;
+        Ok(())
+    }
+    async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        use axum::extract::ws::Message;
+        loop {
+            match self.0.recv().await {
+                None | Some(Ok(Message::Close(_))) => return Ok(None),
+                Some(Ok(Message::Binary(b))) => return Ok(Some(b.to_vec())),
+                Some(Ok(_)) => continue, // ping, pong, text: ignore
+                Some(Err(e)) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+struct ClientWs(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+
+impl Frames for ClientWs {
+    async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
+        use futures_util::SinkExt;
+        self.0.send(tokio_tungstenite::tungstenite::Message::Binary(frame.into())).await?;
+        Ok(())
+    }
+    async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            match self.0.next().await {
+                None | Some(Ok(Message::Close(_))) => return Ok(None),
+                Some(Ok(Message::Binary(b))) => return Ok(Some(b.to_vec())),
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+async fn recv_in_time<F: Frames>(ws: &mut F) -> anyhow::Result<Vec<u8>> {
+    match tokio::time::timeout(STEP_TIMEOUT, ws.recv()).await {
+        Ok(Ok(Some(f))) => Ok(f),
+        Ok(Ok(None)) => anyhow::bail!("closed"),
+        Ok(Err(e)) => Err(e),
+        Err(_) => anyhow::bail!("timed out"),
+    }
+}
+
+/// Exchange hellos on a fresh session; the other's hello must open in time.
+async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Result<Hello> {
+    for f in s.seal_message(&serde_json::to_vec(&hub.me)?)? {
+        ws.send(f).await?;
+    }
+    let mut inbox = Inbox::default();
+    loop {
+        let f = recv_in_time(ws).await?;
+        if let Some(m) = inbox.push(s, &f)? {
+            let h: Hello = serde_json::from_slice(&m)?;
+            hub.check_hello(&h)?;
+            return Ok(h);
+        }
+    }
+}
+
+/// After the hellos: messages both ways until either side ends.
+async fn run<F: Frames>(hub: Arc<Hub>, mut ws: F, mut s: Session, peer: Hello, outbound: bool) {
+    let (serial, mut rx) = hub.register(&peer, outbound);
+    let mut inbox = Inbox::default();
+    loop {
+        tokio::select! {
+            out = rx.recv() => {
+                let Some(msg) = out else { break }; // dropped: password changed
+                let Ok(frames) = s.seal_message(&msg) else { break };
+                let mut ok = true;
+                for f in frames {
+                    if ws.send(f).await.is_err() { ok = false; break; }
+                }
+                if !ok { break; }
+            }
+            got = ws.recv() => match got {
+                Ok(Some(f)) => match inbox.push(&mut s, &f) {
+                    Ok(Some(m)) => hub.deliver(&peer.id, &m),
+                    Ok(None) => {}
+                    Err(e) => { tracing::warn!("fleet link to {}: {e}", peer.name); break; }
+                },
+                _ => break,
+            }
+        }
+    }
+    hub.unregister(&peer.id, serial);
+    tracing::info!("fleet link to {} closed", peer.name);
+}
+
+/// The answering side, for the `/api/fleet/link` WebSocket.
+pub async fn accept(hub: Arc<Hub>, socket: axum::extract::ws::WebSocket) {
+    let Some(psk) = hub.key() else { return };
+    let mut ws = ServerWs(socket);
+    let result = async {
+        let first = recv_in_time(&mut ws).await?;
+        let (mut s, answer) = link::respond(&psk, PROLOGUE, &first)?;
+        ws.send(answer).await?;
+        let peer = hellos(&hub, &mut ws, &mut s).await?;
+        anyhow::Ok((s, peer))
+    }
+    .await;
+    match result {
+        Ok((s, peer)) => run(hub, ws, s, peer, false).await,
+        Err(e) => tracing::debug!("fleet link refused: {e}"),
+    }
+}
+
+/// The dialling side.
+pub async fn dial(hub: Arc<Hub>, addr: String) -> anyhow::Result<()> {
+    let psk = hub.key().ok_or_else(|| anyhow::anyhow!("no fleet password"))?;
+    let url = format!("ws://{addr}/api/fleet/link");
+    let (stream, _) = tokio::time::timeout(STEP_TIMEOUT, tokio_tungstenite::connect_async(url)).await??;
+    let mut ws = ClientWs(stream);
+    let (init, first) = link::Initiator::start(&psk, PROLOGUE)?;
+    ws.send(first).await?;
+    let answer = recv_in_time(&mut ws).await?;
+    let mut s = init.finish(&answer)?;
+    let peer = hellos(&hub, &mut ws, &mut s).await?;
+    run(hub, ws, s, peer, true).await;
+    Ok(())
+}
+
+/// Keep links to the fleet's members: every 10 s, dial each online member
+/// with a higher id that isn't linked yet.
+pub fn spawn_dialer(
+    hub: Arc<Hub>,
+    members: impl Fn() -> Vec<crate::fleet::Member> + Send + 'static,
+    handle: tokio::runtime::Handle,
+) {
+    let h2 = handle.clone();
+    handle.spawn(async move {
+        loop {
+            tokio::time::sleep(DIAL_EVERY).await;
+            if !hub.has_password() {
+                continue;
+            }
+            for m in members() {
+                let Some(id) = m.id.clone() else { continue };
+                if !m.online || id.as_str() <= hub.id() || hub.is_linked(&id) || m.address.is_empty() {
+                    continue;
+                }
+                let addr = if m.address.contains(':') {
+                    format!("[{}]:{}", m.address, m.port)
+                } else {
+                    format!("{}:{}", m.address, m.port)
+                };
+                let hub = hub.clone();
+                h2.spawn(async move {
+                    if let Err(e) = dial(hub, addr).await {
+                        tracing::debug!("fleet link to {}: {e}", m.name);
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_hub(id: &str, password: &Password) -> Arc<Hub> {
+        let dir = std::env::temp_dir().join(format!("hh-fleet-link-{id}-{}", rand::random::<u32>()));
+        let hub = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
+        hub.use_password(password).unwrap();
+        hub
+    }
+
+    /// A server for `hub` on a free local port, link route only.
+    async fn serve(hub: Arc<Hub>) -> String {
+        use axum::extract::{State, WebSocketUpgrade};
+        let app = axum::Router::new()
+            .route(
+                "/api/fleet/link",
+                axum::routing::get(|State(h): State<Arc<Hub>>, up: WebSocketUpgrade| async move {
+                    up.on_upgrade(move |s| accept(h, s))
+                }),
+            )
+            .with_state(hub);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        addr
+    }
+
+    async fn until(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..100 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn two_machines_link_and_talk() {
+        let p = Password::generate();
+        let (a, b) = (temp_hub("a", &p), temp_hub("b", &p));
+        let got = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let g = got.clone();
+        b.set_on_message(Arc::new(move |from, m| g.lock().unwrap().push((from.to_string(), m.to_vec()))));
+        let addr = serve(b.clone()).await;
+        tokio::spawn(dial(a.clone(), addr.clone()));
+        assert!(until(|| a.is_linked("b") && b.is_linked("a")).await, "linked");
+        assert_eq!(b.links()[0].name, "machine-a");
+        let big = vec![7u8; 200_000];
+        assert!(a.send("b", big.clone()));
+        assert!(until(|| !got.lock().unwrap().is_empty()).await);
+        assert_eq!(got.lock().unwrap()[0], ("a".to_string(), big));
+
+        // A machine with another password gets nowhere.
+        let c = temp_hub("c", &Password::generate());
+        assert!(dial(c.clone(), addr.clone()).await.is_err());
+        assert!(!b.is_linked("c"));
+
+        // A replayed handshake without a hello doesn't push the real link out.
+        let (_init, first) = link::Initiator::start(&p.key().unwrap(), PROLOGUE).unwrap();
+        let (mut raw, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/link")).await.unwrap();
+        use futures_util::SinkExt;
+        raw.send(tokio_tungstenite::tungstenite::Message::Binary(first.into())).await.unwrap();
+        tokio::time::sleep(STEP_TIMEOUT + Duration::from_millis(500)).await;
+        assert!(b.is_linked("a"), "the real link survived");
+        assert_eq!(b.links().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_link_to_itself() {
+        let p = Password::generate();
+        let (a, also_a) = (temp_hub("same", &p), temp_hub("same", &p));
+        let addr = serve(also_a.clone()).await;
+        assert!(dial(a.clone(), addr).await.is_err());
+        assert!(a.links().is_empty() && also_a.links().is_empty());
+    }
+}
