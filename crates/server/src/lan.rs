@@ -492,6 +492,11 @@ impl FleetControl {
         Self { port, name, service_id, guard, handle, router: OnceLock::new(), inner: Mutex::default() }
     }
 
+    /// This install's stable random id.
+    pub fn service_id(&self) -> &str {
+        &self.service_id
+    }
+
     /// The router LAN listeners serve (set once, after it is built).
     pub fn set_router(&self, router: Router) {
         let _ = self.router.set(router);

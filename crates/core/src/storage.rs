@@ -190,6 +190,11 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Unix seconds of the oldest point of a series, at any resolution.
+    pub fn first_ts(&self, series: &str) -> anyhow::Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT MIN(ts) FROM metrics WHERE series = ?1", params![series], |r| r.get(0))?)
+    }
+
     /// The most recent point of a series, at any resolution.
     pub fn latest(&self, series: &str) -> anyhow::Result<Option<Point>> {
         Ok(self

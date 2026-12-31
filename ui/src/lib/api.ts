@@ -270,6 +270,8 @@ export interface WeatherStatus {
   /** The exact request this machine sends (rounded coordinates only). */
   sent: string | null
 }
+/** Change only the named room fields. */
+export const patchRoom = async (change: Record<string, unknown>): Promise<unknown> => (await call('PATCH', '/api/room', change)).json()
 export const getWeather = async (): Promise<WeatherStatus> => (await call('GET', '/api/weather')).json()
 /** City search through Open-Meteo's geocoding (only when you search). */
 export async function searchPlace(name: string): Promise<{ name: string; country?: string; admin1?: string; latitude: number; longitude: number }[]> {

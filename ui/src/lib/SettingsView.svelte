@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, updateConfig, getWeather, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
+  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, updateConfig, getWeather, patchRoom, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
 
   import RoomBox from './RoomBox.svelte'
@@ -215,7 +215,8 @@
   const learned = $derived((core?.room as { learned?: { offset_c: number; corrections: number } } | undefined)?.learned ?? null)
   async function resetLearned() {
     try {
-      core = await updateConfig((c) => ({ ...c, room: { ...c.room, learned: { offset_c: 0, weight: 0, corrections: 0 } } }))
+      await patchRoom({ learned: { offset_c: 0, weight: 0, corrections: 0 } })
+      core = await getConfig()
     } catch (e) {
       copyMsg = e instanceof Error ? e.message : String(e)
     }

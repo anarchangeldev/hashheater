@@ -567,7 +567,9 @@ impl Engine {
     /// Pick up learning where it was: the time since the last correction
     /// counts (a restart in between must not make the next one teach
     /// nothing), and airing or the space heater since then still counts as
-    /// a disturbance. With no correction ever, the base has had its say.
+    /// a disturbance. With no correction ever, count from the app's first
+    /// start: a first correction right after installing mostly says how warm
+    /// the room already was, not how the description is off.
     fn resume_learning(&mut self, now: f64) {
         let events = self.store.as_ref().and_then(|s| s.recent_events(5000).ok()).unwrap_or_default();
         let last = events.iter().position(|e| e.kind == "room.observed");
@@ -577,9 +579,16 @@ impl Engine {
         self.disturbed = since.iter().any(|e| e.kind == "room.airing.start" || e.kind == "room.heater.on");
         let Ok(cfg) = self.config.read().map(|c| c.clone()) else { return };
         let mut l = cfg.room.learned;
+        let model = cfg.room.thermal(RoomActivity::default()).model;
         match self.last_correction_ts {
-            Some(t) => l.advance((now - t).max(0.0), &cfg.room.thermal(RoomActivity::default()).model),
-            None => l.weight = 1.0,
+            Some(t) => l.advance((now - t).max(0.0), &model),
+            None => {
+                l.weight = 0.0;
+                let first = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten());
+                if let Some(t) = first {
+                    l.advance((now - t as f64).max(0.0), &model);
+                }
+            }
         }
         self.learn_weight = Some(l.weight);
     }
@@ -759,6 +768,7 @@ mod tests {
             last_seen: None,
             error: None,
             snapshot: Some(snap),
+            id: None,
         }
     }
     fn snap(room: serde_json::Value, heat: f64, demo: bool) -> serde_json::Value {
@@ -836,9 +846,16 @@ mod tests {
         let mut e = engine(Some(store));
         e.resume_learning(now);
         assert!(e.disturbed);
-        // Never corrected: ready to learn from the first one.
+        // Never corrected, fresh install: the first correction mostly sets
+        // the temperature, it doesn't teach.
         let mut e = engine(None);
         e.resume_learning(now);
-        assert_eq!(e.learn_weight, Some(1.0));
+        assert_eq!(e.learn_weight, Some(0.0));
+        // Never corrected, but running for days: it has had its say.
+        let mut store = Store::open_in_memory().unwrap();
+        store.record((now - 3.0 * 86400.0) as i64, &[("room_c", 20.0)]).unwrap();
+        let mut e = engine(Some(store));
+        e.resume_learning(now);
+        assert!(e.learn_weight.unwrap() > 0.99);
     }
 }

@@ -32,6 +32,9 @@ pub struct Member {
     pub error: Option<String>,
     /// The member's last snapshot, as JSON (members may run other versions).
     pub snapshot: Option<serde_json::Value>,
+    /// Its stable random id, when its version announces one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 #[derive(Default)]
@@ -44,6 +47,8 @@ struct Peer {
     error: Option<String>,
     snapshot: Option<serde_json::Value>,
     discovered: Option<Instant>,
+    /// The machine's stable id (from its mDNS record).
+    id: Option<String>,
 }
 
 /// Shared view of the other members (this machine is added by the API).
@@ -67,6 +72,7 @@ impl Fleet {
                 last_seen: p.last_seen_unix,
                 error: p.error.clone(),
                 snapshot: p.snapshot.clone(),
+                id: p.id.clone(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -221,7 +227,8 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
         daemon.enable_interface(IfKind::Addr(IpAddr::V4(*a)))?;
     }
     let host = format!("hashheater-{service_id}.local.");
-    let props = [("version", hashheater_core::VERSION)];
+    // The id is random per install, never derived from the machine.
+    let props = [("version", hashheater_core::VERSION), ("id", service_id)];
     let ips: Vec<IpAddr> = addrs.iter().map(|a| IpAddr::V4(*a)).collect();
     let info = ServiceInfo::new(SERVICE, &name, &host, &ips[..], port, &props[..])?;
     let fullname = info.get_fullname().to_string();
@@ -245,6 +252,10 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
                     merge_addrs(&mut p.addrs, info.get_addresses().iter().copied());
                     p.port = info.get_port();
                     p.version = info.get_property_val_str("version").map(str::to_owned);
+                    p.id = info
+                        .get_property_val_str("id")
+                        .filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+                        .map(str::to_owned);
                     p.discovered = Some(Instant::now());
                 }
             }

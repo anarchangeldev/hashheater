@@ -260,11 +260,11 @@ async fn put_config(
             new.room.learned = current.room.learned;
             new.weather = current.weather.clone();
         }
-        // What the room learned changes only by learning, or by a reset to zero
-        // (a page holding an older copy must not undo it).
-        if new.room.learned != hashheater_core::config::LearnedOffset::default() {
-            new.room.learned = current.room.learned;
-        }
+        // What the room learned changes only by learning (reset: PATCH
+        // /api/room), unless the room is now described differently enough
+        // that it was learned against something else.
+        new.room.learned =
+            if current.room.description_changed(&new.room) { Default::default() } else { current.room.learned };
         // Mining (wallet, miner binary) changes only through /api/workload/mining.
         new.workload.mining = current.workload.mining.clone();
         // Choosing a room sensor is a setting; its learned offset is not.
@@ -307,6 +307,7 @@ async fn patch_room(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut room = serde_json::to_value(&current.room).unwrap_or_default();
+    let resets_learned = change.contains_key("learned");
     for (k, v) in change {
         if !is_local(&peer) && (k == "presence" || k == "learned") {
             continue;
@@ -321,6 +322,10 @@ async fn patch_room(
         Ok(r) => r,
         Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, format!("room: {e}")).into_response(),
     };
+    // Learned against the old description: start over after a real change.
+    if !resets_learned && current.room.description_changed(&new.room) {
+        new.room.learned = Default::default();
+    }
     if let Err(msg) = new.validate() {
         return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
     }
@@ -390,6 +395,7 @@ async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
                 serde_json::to_value(s.redacted_for_network()).ok()
             }
         }),
+        id: Some(st.fleet.service_id().to_string()),
     }];
     if let Some(f) = st.fleet.fleet() {
         members.extend(f.members());

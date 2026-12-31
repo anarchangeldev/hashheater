@@ -227,6 +227,16 @@ impl RoomConfig {
         t
     }
 
+    /// Whether `other` describes the room differently enough that what was
+    /// learned against this description no longer applies: the described
+    /// base moves by over 0.5 °C or the heat loss by over 10 %.
+    pub fn description_changed(&self, other: &RoomConfig) -> bool {
+        let (a, b) =
+            (self.thermal_described(RoomActivity::default()), other.thermal_described(RoomActivity::default()));
+        let ua = a.model.loss_w_per_k.max(1e-6);
+        (a.base_c - b.base_c).abs() > 0.5 || ((a.model.loss_w_per_k - b.model.loss_w_per_k) / ua).abs() > 0.1
+    }
+
     /// The room model from the description alone (what other machines may
     /// see: the learned offset also carries unentered people's heat).
     pub fn thermal_described(&self, activity: RoomActivity) -> Thermal {
@@ -486,6 +496,21 @@ mod tests {
         let mut l = LearnedOffset { offset_c: 9.5, weight: 1.0, corrections: 9 };
         l.learn(50.0, false);
         assert_eq!(l.offset_c, LearnedOffset::MAX_C);
+    }
+
+    #[test]
+    fn only_a_real_change_of_the_description_resets_learning() {
+        let r = RoomConfig::default();
+        let named = RoomConfig { name: "Office".into(), target_c: 25.0, ..r.clone() };
+        assert!(!r.description_changed(&named), "name and target aren't the description");
+        let tiny =
+            RoomConfig { geometry: RoomGeometry { width_m: r.geometry.width_m + 0.05, ..r.geometry }, ..r.clone() };
+        assert!(!r.description_changed(&tiny));
+        let bigger =
+            RoomConfig { geometry: RoomGeometry { width_m: r.geometry.width_m * 2.0, ..r.geometry }, ..r.clone() };
+        assert!(r.description_changed(&bigger));
+        let warmer = RoomConfig { base_c: r.base_c + 2.0, ..r.clone() };
+        assert!(r.description_changed(&warmer));
     }
 
     #[test]
