@@ -15,7 +15,6 @@
   const active = $derived(ms.profiles.find((p) => p.id === (ms.running ?? ms.active)) ?? null)
   const e = $derived(active?.estimate ?? null)
   const cur = $derived(ms.currency)
-  const countPower = $derived(cfg?.auto.subtract_power ?? true)
   const stat = (id: string) => w?.stats?.find((s) => s.id === id) ?? null
 
   /** Ticks every second for the session counter. */
@@ -25,7 +24,6 @@
     return () => clearInterval(t)
   })
 
-  const headline = $derived(e ? (countPower ? e.profit_day : e.revenue_day) : null)
   /** Earned since mining started this time (estimate × time). */
   const session = $derived(on && w?.since && e?.revenue_day != null ? (e.revenue_day * (now - w.since)) / 86400 : null)
   const runFor = $derived(on && w?.since ? duration(Math.max(0, now - w.since)) : null)
@@ -70,11 +68,9 @@
 
     <div class="hero">
       <div class="main">
-        <span class="label">{countPower ? 'Profit' : 'Earnings'} per day · {active.name}</span>
-        <span class={['big', { neg: (headline ?? 0) < 0 }]}>{money(headline, cur, 1)}</span>
-        <span class="sub">
-          {#if countPower}{money(e.revenue_day, cur, 1)} earned − {money(e.power_cost_day, cur, 1)} electricity{:else}electricity {money(e.power_cost_day, cur, 1)} not counted — the heat is wanted anyway{/if}
-        </span>
+        <span class="label">Profit per day · {active.name}</span>
+        <span class={['big', { neg: (e.profit_day ?? 0) < 0 }]}>{money(e.profit_day, cur, 1)}</span>
+        <span class="sub">{money(e.revenue_day, cur, 1)} earned − {money(e.power_cost_day, cur, 1)} electricity</span>
       </div>
       <div class="side">
         <div><span class="label">in BTC</span><b>{sats(e.revenue_btc_day)}</b><small>/ day</small></div>
