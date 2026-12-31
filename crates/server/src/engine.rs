@@ -25,7 +25,6 @@ mod room_peers;
 mod sessions;
 
 use room_peers::*;
-pub use room_peers::{room_peers, same_room_name};
 
 pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
 
