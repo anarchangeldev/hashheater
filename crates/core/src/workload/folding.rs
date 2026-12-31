@@ -1593,6 +1593,37 @@ mod tests {
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
     }
 
+    /// Through the manager: Science on takes over folding the user started,
+    /// and a guard trip pauses it.
+    #[test]
+    fn manager_takes_over_running_folding_and_pauses_it_on_a_guard_trip() {
+        use crate::sensors::{DeviceSample, Reading};
+        use crate::workload::{Mode, NotBuilt, WorkloadConfig, WorkloadManager};
+        let (addr, rx) = fake_client(false); // the user started it
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        let cfg = WorkloadConfig::default();
+        let mut m = WorkloadManager::new(Box::new(NotBuilt::new("none", "none")), &cfg)
+            .with_workload(Mode::Science, Box::new(w));
+        let devices = |cpu_c: f64, gpu_c: f64| {
+            let mut cpu = DeviceSample::new("cpu", DeviceKind::Cpu, "CPU");
+            cpu.temp_c = Some(Reading::measured(cpu_c));
+            let mut gpu = DeviceSample::new("nvidia:0", DeviceKind::Gpu, "GPU");
+            gpu.temp_c = Some(Reading::measured(gpu_c));
+            vec![cpu, gpu]
+        };
+        let t0 = Instant::now();
+        m.tick(&devices(50.0, 50.0), None, &cfg, t0, 0.0);
+        m.set(Some(Mode::Science), None, 0.0).unwrap();
+        m.tick(&devices(50.0, 50.0), None, &cfg, t0 + Duration::from_secs(1), 1.0);
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"), "taken over");
+
+        m.tick(&devices(50.0, 95.0), None, &cfg, t0 + Duration::from_secs(2), 2.0);
+
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "guard trip");
+        assert!(m.take_events().iter().any(|e| e.kind == "workload.guard.trip"));
+    }
+
     #[test]
     fn folding_already_running_pauses_when_the_lease_runs_out() {
         let (addr, rx) = fake_client(false);
