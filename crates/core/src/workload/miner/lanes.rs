@@ -361,11 +361,11 @@ impl Workload for MiningWorkload {
                 attempt: self.attempts[i],
             })
         });
-        let mut st = self.main.handle().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let handle = self.main.handle();
+        let mut st = handle.lock().unwrap_or_else(|e| e.into_inner());
         st.cpu_lane = cpu_state;
         st.paused = paused;
         st.restart = restart;
-        *self.main.handle().lock().unwrap_or_else(|e| e.into_inner()) = st;
     }
 
     fn take_events(&mut self) -> Vec<WorkloadEvent> {
