@@ -131,10 +131,13 @@ struct Trip {
     stop_c: f64,
     /// The last temperature seen.
     last_c: f64,
+    /// Since when the part is no longer there at all (unplugged).
+    gone_since: Option<Instant>,
 }
 
 /// How long a guarded temperature may be missing before it counts as gone,
 /// not failed. One of a part that is still there and heated never does.
+/// A part that tripped and is then unplugged is let go after the same time.
 const FORGET_MISSING_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Default)]
@@ -195,7 +198,7 @@ impl ComponentGuard {
         for (d, t, stop) in &guarded {
             if t >= stop && !self.trips.iter().any(|trip| trip.device == d.id) {
                 let (device, name) = (d.id.clone(), d.name.clone());
-                self.trips.push(Trip { device, name, kind: d.kind, stop_c: *stop, last_c: *t });
+                self.trips.push(Trip { device, name, kind: d.kind, stop_c: *stop, last_c: *t, gone_since: None });
             }
         }
         self.trips.retain_mut(|trip| {
@@ -203,6 +206,11 @@ impl ComponentGuard {
             trip.stop_c = limits.stop_c(trip.kind).unwrap_or(trip.stop_c);
             let current = guarded.iter().find(|(d, _, _)| d.id == trip.device).map(|(_, t, _)| *t);
             trip.last_c = current.unwrap_or(trip.last_c);
+            if devices.iter().any(|d| d.id == trip.device) {
+                trip.gone_since = None;
+            } else if now.duration_since(*trip.gone_since.get_or_insert(now)) >= FORGET_MISSING_AFTER {
+                return false; // unplugged for good
+            }
 
             current.is_none_or(|t| t > trip.stop_c - limits.rearm_drop_c)
         });
@@ -300,6 +308,28 @@ mod tests {
         assert!(!check(&mut g, &d).is_ok());
         let d = [dev("cpu", DeviceKind::Cpu, Some(60.0))];
         assert!(matches!(check(&mut g, &d), GuardState::Tripped { .. }));
+    }
+
+    #[test]
+    fn tripped_part_unplugged_releases_after_two_minutes() {
+        let (mut g, limits, t0) = (ComponentGuard::new(), GuardLimits::default(), Instant::now());
+        let both = [dev("cpu", DeviceKind::Cpu, Some(60.0)), dev("gpu", DeviceKind::Gpu, Some(90.0))];
+        let cpu_only = [dev("cpu", DeviceKind::Cpu, Some(60.0))];
+        assert!(!g.check(&limits, &both, FRESH, CPU, t0).is_ok());
+        let soon = t0 + FORGET_MISSING_AFTER / 2;
+        assert!(matches!(g.check(&limits, &cpu_only, FRESH, CPU, soon), GuardState::Tripped { .. }));
+        let later = soon + FORGET_MISSING_AFTER;
+        assert!(g.check(&limits, &cpu_only, FRESH, CPU, later).is_ok(), "unplugged for good");
+    }
+
+    #[test]
+    fn tripped_part_without_a_reading_stays_tripped() {
+        let (mut g, limits, t0) = (ComponentGuard::new(), GuardLimits::default(), Instant::now());
+        let hot = [dev("cpu", DeviceKind::Cpu, Some(60.0)), dev("gpu", DeviceKind::Gpu, Some(90.0))];
+        let blind = [dev("cpu", DeviceKind::Cpu, Some(60.0)), dev("gpu", DeviceKind::Gpu, None)];
+        assert!(!g.check(&limits, &hot, FRESH, CPU, t0).is_ok());
+        let later = t0 + FORGET_MISSING_AFTER * 3;
+        assert!(matches!(g.check(&limits, &blind, FRESH, CPU, later), GuardState::Tripped { .. }), "still plugged in");
     }
 
     #[test]
