@@ -690,13 +690,14 @@ impl WorkloadManager {
             let same_kind = std::mem::discriminant(&verdict) == std::mem::discriminant(&self.guard_state);
             let was_ok = self.guard_state.is_ok();
             self.guard_state = verdict.clone();
-            // Temperature updates within the same trip are not new events.
-            if !same_kind || !matches!(verdict, GuardState::Tripped { .. }) {
+            // Nothing to pause while off, and temperature updates within the
+            // same trip are not new events.
+            if self.mode != Mode::Off && !(same_kind && matches!(verdict, GuardState::Tripped { .. })) {
                 if verdict.is_ok() {
-                    if !was_ok && self.mode != Mode::Off {
+                    if !was_ok {
                         self.event(Level::Info, "workload.guard.rearm", "Guard re-armed: temperatures fine".into());
                     }
-                } else if self.mode != Mode::Off || matches!(verdict, GuardState::Tripped { .. }) {
+                } else {
                     let kind = match verdict {
                         GuardState::Tripped { .. } => "workload.guard.trip",
                         GuardState::Stale { .. } => "workload.guard.stale",
@@ -965,6 +966,20 @@ mod tests {
         let kinds: Vec<_> = m.take_events().iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&"workload.guard.trip") && kinds.contains(&"workload.guard.rearm"));
         assert_eq!(kinds.iter().filter(|k| **k == "workload.guard.trip").count(), 1, "one event per trip");
+    }
+
+    #[test]
+    fn a_hot_machine_with_nothing_turned_on_is_not_an_event() {
+        let (mut m, p, t0) = setup();
+        for (s, temp_c) in [(0, 60.0), (1, 95.0), (2, 70.0), (3, 95.0)] {
+            tick(&mut m, temp_c, t0 + Duration::from_secs(s), 100.0);
+        }
+        assert!(m.take_events().is_empty(), "nothing was paused");
+        assert!(!m.status().guard.is_ok(), "still said on the page");
+
+        m.set(Some(Mode::Heat), None, 4.0).unwrap();
+        tick(&mut m, 95.0, t0 + Duration::from_secs(4), 100.0);
+        assert_eq!(p.starts.load(Ordering::SeqCst), 0, "and nothing starts on it");
     }
 
     #[test]
