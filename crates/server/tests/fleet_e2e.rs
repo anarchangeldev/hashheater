@@ -263,7 +263,7 @@ async fn refused(m: &Machine, addr: &str) -> String {
 async fn a_machine_joins_with_six_digits_and_moves_in() {
     let a = Machine::start("ja", &[]).await;
     let (mut b, c) = (Machine::start("jb", &[&a]).await, Machine::start("jc", &[&a]).await);
-    a.patch_room(json!({ "name": "Office", "target_c": 21.5 }));
+    a.patch_room(json!({ "name": "Office", "target_c": 21.5, "base_c": 17.0 }));
     b.patch_room(json!({ "name": "Office", "target_c": 19.0 }));
     let why = refused(&b, &a.addr.to_string()).await;
     assert!(why.contains("isn't in a fleet yet"), "{why}");
@@ -282,6 +282,9 @@ async fn a_machine_joins_with_six_digits_and_moves_in() {
         .await;
     }
     b.until("the office's target", |b| b.room()["target_c"] == 21.5).await;
+    // Another room than B's was: errors from before say nothing about it.
+    let described = |m: &Machine| m.get("/api/events").to_string().matches("room.described").count();
+    b.until("the new description in the log", |b| described(b) == 1).await;
 
     // At most one attempt per 10 s, so the next one waits.
     let why = refused(&c, &a.addr.to_string()).await;

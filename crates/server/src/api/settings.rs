@@ -199,13 +199,7 @@ pub(crate) fn log_described(st: &AppState) {
     let ts =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     if let Ok(mut s) = store.lock() {
-        let _ = s.log_event(
-            ts,
-            hashheater_core::storage::Level::Info,
-            hashheater_core::room::learning::DESCRIBED,
-            "Room description changed",
-            None,
-        );
+        let _ = s.log_described(ts);
     }
 }
 

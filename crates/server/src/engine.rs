@@ -443,14 +443,19 @@ impl Engine {
             // Only the groups that came in, onto the live room and
             // switches: an edit made here meanwhile stays.
             let before = *activity;
+            let mut described = false;
             remember(&self.settings, "the shared room", |live| {
                 *activity = self.activity.update_live(|a| {
                     for (g, v) in &step.incoming {
                         let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
                     }
                 });
+                described = live.room.description_changed(&config.room);
                 config.room = live.room.clone();
             });
+            if described {
+                self.log_described(ts as i64);
+            }
             // Switches flipped elsewhere are logged there, not here.
             if *activity != before {
                 carried.last_activity = *activity;

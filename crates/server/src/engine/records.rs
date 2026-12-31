@@ -73,6 +73,15 @@ impl Engine {
         }
     }
 
+    /// The room is described differently now, changed on another machine or
+    /// by moving into another room.
+    pub(super) fn log_described(&mut self, ts: i64) {
+        let Some(store) = self.store.as_mut() else { return };
+        if let Err(e) = store.log_described(ts) {
+            tracing::warn!("logging the new description failed: {e}");
+        }
+    }
+
     pub(super) fn record(&mut self, ts: i64, snap: &Snapshot) {
         let Some(store) = self.store.as_mut() else { return };
         let mut values: Vec<(String, f64)> =

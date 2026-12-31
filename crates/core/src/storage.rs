@@ -227,6 +227,12 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// The room is described differently now: corrections from before say
+    /// nothing about today's model.
+    pub fn log_described(&mut self, ts: i64) -> anyhow::Result<i64> {
+        self.log_event(ts, Level::Info, crate::room::learning::DESCRIBED, "Room description changed", None)
+    }
+
     /// Save a work session (insert the first time, then update); returns its id.
     pub fn save_session(&mut self, s: &WorkSession) -> anyhow::Result<i64> {
         match s.id {
