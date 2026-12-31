@@ -2,14 +2,14 @@
   // What is around the room: walls, windows, floors, and how warm it is behind them.
   import { form } from './form.svelte'
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, withScan, type ScanResult } from './room'
+  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, usesSurfaces, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
   import { read, write } from './stored'
   import WeatherPlace from './WeatherPlace.svelte'
 
   let { live }: { live: boolean } = $props()
   // Another fixed temperature would make the room forget what it learned.
-  const byWeather = $derived(form.core?.weather?.enabled ?? false)
+  const byWeather = $derived(form.core?.weather.enabled ?? false)
 
   // Room scan import (RoomPlan JSON). Parsed here in the page; nothing is uploaded.
   let scan = $state<ScanResult | null>(null)
@@ -52,7 +52,6 @@
   $effect(() => write(IRREGULAR_KEY, irregular ? '1' : '0'))
   const resolved = $derived(resolveAreas(settings.room, settings.boundaries))
   const share = $derived(describedShare(settings.room, settings.boundaries))
-  const usesSurfaces = $derived(settings.boundaries.length > 0 && share >= MIN_DESCRIBED_SHARE)
   let presetPick = $state('')
 
   function addBoundary() {
@@ -74,8 +73,6 @@
   const totalUA = $derived(settings.boundaries.reduce((s: number, b: Boundary, i: number) => s + resolved[i] * b.u_value, 0))
 
   const FACE_LABEL: Record<Face, string> = { wall: 'walls', floor: 'floor', ceiling: 'ceiling' }
-  const tempOf = (k: BoundaryKind) =>
-    k === 'outdoor' ? settings.surroundings.outdoor_c : k === 'unheated' ? settings.surroundings.unheated_c : settings.surroundings.heated_c
   const countOf = (k: BoundaryKind) => settings.boundaries.filter((b: Boundary) => b.kind === k).length
   /** The room's box vs what the surfaces describe. */
   const missing = $derived.by(() => {
@@ -113,9 +110,9 @@
     </div>
   {/if}
   <label class="inline-check"><input type="checkbox" bind:checked={irregular} /> My room isn't a simple box (slanted ceiling, L-shape…) — describe the surfaces as a list</label>
-  {#if settings.boundaries.length && !usesSurfaces}
+  {#if settings.boundaries.length && !usesSurfaces(settings.room, settings.boundaries)}
     <p class="warn small">
-      {Math.round(share * 100)} % of the room is described. Until it's at least half, HashHeater keeps using the simple insulation guess from the Room card,
+      {Math.round(share * 100)} % of the room is described. Until it's at least half, HashHeater keeps using the insulation picked above,
       because "everything else passes no heat" would make the room look far better insulated than it is.
     </p>
   {/if}
@@ -155,19 +152,19 @@
             </td>
             <td>
               <select bind:value={() => b.kind, (k) => setKind(b, k)}>
-                <option value="outdoor">outdoors · {tempOf('outdoor')} °C</option>
-                <option value="unheated">unheated · {tempOf('unheated')} °C</option>
-                <option value="heated">heated · {tempOf('heated')} °C</option>
+                <option value="outdoor">outdoors · {settings.surroundings.outdoor_c} °C</option>
+                <option value="unheated">unheated · {settings.surroundings.unheated_c} °C</option>
+                <option value="heated">heated · {settings.surroundings.heated_c} °C</option>
               </select>
             </td>
             <td>
               {#if b.auto_area}
                 <button class="linkish" title="Follows the room size; click to type it yourself" onclick={() => { b.area_m2 = Math.round(resolved[i] * 10) / 10; b.auto_area = false; form.changed() }}>{resolved[i].toFixed(1)} auto</button>
               {:else}
-                <input type="number" min="0" max="500" step="0.1" bind:value={b.area_m2} />
+                <input type="number" step="0.1" bind:value={b.area_m2} />
               {/if}
             </td>
-            <td><input type="number" min="0" max="10" step="0.1" bind:value={b.u_value} /></td>
+            <td><input type="number" step="0.1" bind:value={b.u_value} /></td>
             <td><button class="x" title="Remove" onclick={() => removeBoundary(i)}>✕</button></td>
           </tr>
         {/each}
@@ -210,15 +207,12 @@
   </details>
   <h4>Temperatures behind the surfaces</h4>
   <div class="row">
-    <label>Outdoors <small class="muted">({byWeather ? "from the weather" : `${countOf('outdoor')} surface${countOf('outdoor') === 1 ? '' : 's'}, + air exchange`})</small><span><input type="number" min="-50" max="50" step="0.5" disabled={byWeather} bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
-    <label>Unheated space <small class="muted">({countOf('unheated')} surface{countOf('unheated') === 1 ? '' : 's'})</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
-    <label>Heated rooms <small class="muted">({countOf('heated')} surface{countOf('heated') === 1 ? '' : 's'})</small><span><input type="number" min="-10" max="40" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
+    <label>Outdoors <small class="muted">({byWeather ? "from the weather" : `${countOf('outdoor')} surface${countOf('outdoor') === 1 ? '' : 's'}, + air exchange`})</small><span><input type="number" step="0.5" disabled={byWeather} bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
+    <label>Unheated space <small class="muted">({countOf('unheated')} surface{countOf('unheated') === 1 ? '' : 's'})</small><span><input type="number" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
+    <label>Heated rooms <small class="muted">({countOf('heated')} surface{countOf('heated') === 1 ? '' : 's'})</small><span><input type="number" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
   </div>
   <div class="row">
-    <label>Air changes with outdoors <span><input type="number" min="0" max="20" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
-  </div>
-  <div class="row">
-    <label>Space heater power <span><input type="number" min="0" max="10000" step="50" bind:value={settings.space_heater_w} /> W</span></label>
+    <label>Air changes with outdoors <span><input type="number" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
   </div>
   <WeatherPlace {live} />
 </section>
@@ -228,7 +222,6 @@
   label.filebtn { display: inline-block; min-width: 0; color: var(--text); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
   .filebtn:hover { border-color: var(--ember); }
   .filebtn input { display: none; }
-  .scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
   .all { overflow-x: auto; }
   .bounds { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.85rem; }
   .bounds th { text-align: left; color: var(--muted); font-weight: 500; padding: 0 6px 6px 0; }

@@ -52,7 +52,7 @@
   {:else if !autostart.on && !autostart.answered}
     <div class="ask">
       <span>Start HashHeater with the computer? It keeps track of the room from the tray; heating stays off, unless you chose to resume the last mode.</span>
-      <button class="yes" onclick={() => set(true)}>Yes</button>
+      <button class="ember" onclick={() => set(true)}>Yes</button>
       <button onclick={answer}>No, thanks</button>
     </div>
   {/if}
@@ -61,9 +61,8 @@
 
 <style>
   .switch { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-  .small { font-size: 0.8rem; }
   .ask { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 12px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
   .ask span { flex: 1 1 260px; }
-  button { font: inherit; font-size: 0.85rem; padding: 5px 14px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
-  .yes { border: none; font-weight: 600; color: #1a0e08; background: linear-gradient(180deg, var(--ember-2), var(--ember)); }
+  button { font-size: 0.85rem; padding: 5px 14px; }
+  button:not(.ember) { color: var(--text); }
 </style>

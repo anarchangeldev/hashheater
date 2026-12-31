@@ -1,12 +1,13 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
-  import { getWeather, searchPlace, type WeatherConfig, type WeatherStatus } from './api'
+  import { getWeather, searchPlace, why, type WeatherConfig, type WeatherStatus } from './api'
   import { form } from './form.svelte'
+  import { poll } from './poll'
+  import TwiceButton from './TwiceButton.svelte'
 
   let { live }: { live: boolean } = $props()
 
   // Weather: a place picked by the user; off until then.
-  const weatherCfg = $derived<WeatherConfig | null>(form.core ? (form.core.weather ?? { enabled: false, label: '', latitude: 0, longitude: 0 }) : null)
+  const weatherCfg = $derived(form.core?.weather)
   // A place that came from another machine has no name here.
   const placeName = $derived(weatherCfg ? weatherCfg.label || (weatherCfg.latitude || weatherCfg.longitude ? "Your fleet's place" : '') : '')
   let weather = $state<WeatherStatus | null>(null)
@@ -27,7 +28,7 @@
       places = await searchPlace(placeQuery.trim())
       if (!places.length) placeMsg = 'Nothing found; try the nearest bigger town.'
     } catch (e) {
-      placeMsg = e instanceof Error ? e.message : String(e)
+      placeMsg = why(e)
     }
   }
   function pickPlace(p: { name: string; latitude: number; longitude: number }) {
@@ -41,28 +42,27 @@
       await form.patch({ weather: w })
       setTimeout(loadWeather, 3000)
     } catch (e) {
-      placeMsg = e instanceof Error ? e.message : String(e)
+      placeMsg = why(e)
     }
-  }
-  /** The switch shows what is saved, also when saving failed. */
-  async function turn(box: HTMLInputElement) {
-    if (!weatherCfg) return
-    await saveWeather({ ...weatherCfg, enabled: box.checked })
-    box.checked = weatherCfg.enabled
   }
   // Not at mount: a page opened directly is there before the core answers.
   $effect(() => {
-    if (!live) return
-    untrack(loadWeather)
-    const t = setInterval(loadWeather, 60_000)
-    return () => clearInterval(t)
+    if (live) return poll(loadWeather, 60_000)
   })
 </script>
 
 <h4>Outdoor temperature from the weather</h4>
 {#if weatherCfg}
-  <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!placeName} onchange={(e) => turn(e.currentTarget)} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
-  <p class="muted small">Switching it on or off makes HashHeater learn the room from the start: 📍 Correct the temperature afterwards.</p>
+  <p class="small">
+    {weatherCfg.enabled ? 'On: "outdoors" follows the weather, hourly from Open-Meteo.' : 'Off: "outdoors" is the value above.'}
+    <TwiceButton
+      label={weatherCfg.enabled ? 'Turn the weather off' : 'Use the weather'}
+      sure="Click again: learning starts over"
+      disabled={!placeName}
+      onsure={() => saveWeather({ ...weatherCfg, enabled: !weatherCfg.enabled })}
+    />
+  </p>
+  <p class="muted small">Turning it on (picking a place does that too) or off makes HashHeater learn the room from the start: 📍 Correct the temperature afterwards.</p>
   <div class="row">
     <label>Place <span><input maxlength="80" placeholder="your city" bind:value={placeQuery} onkeydown={(e) => e.key === 'Enter' && findPlace()} /> <button class="ghost" onclick={findPlace} disabled={!placeQuery.trim()}>Find</button></span></label>
   </div>

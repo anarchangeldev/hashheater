@@ -1,12 +1,16 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { ApiError, getConfig, getToken, setWorkload, startProvider, patchConfig, type CoreConfig } from './api'
+  import { setWorkload, startFolding, why } from './api'
+  import { form } from './form.svelte'
   import { settings } from './settings.svelte'
-  import { fmtWorkStat } from './fun'
+  import { fmtWorkStat, money, roughly } from './format'
+  import { limitEdits, stillTyped, stopOf, warmth, type TypedLimits } from './guard'
+  import { fixable, modeInfo, ready, whyNot } from './modes'
+  import { Note } from './note.svelte'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
   import WorkHistory from './WorkHistory.svelte'
-  import type { DeviceSample, GuardLimits, Snapshot, WorkloadMode } from './types'
+  import type { GuardLimits, Snapshot, WorkloadMode } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
@@ -20,15 +24,11 @@
 
   async function send(change: { mode?: WorkloadMode; intensity_pct?: number }) {
     message = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     busy = true
     try {
       await setWorkload(change)
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       busy = false
     }
@@ -63,144 +63,100 @@
     { mode: 'science', label: 'Science', icon: '🧬' },
     { mode: 'mining', label: 'Mining', icon: '⛏️' },
   ]
-  const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
-  const modeInfo = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)
-  /** Nothing behind the mode in this build (older cores, --sim). */
-  const notBuilt = (m: WorkloadMode) => {
-    const a = availability(m)
-    return a?.state === 'unavailable' && (a.reason === 'not built yet' || a.reason === 'not available here')
-  }
-  const blockedFor = (m: WorkloadMode) => {
-    if (w?.mode === m) return null
-    const info = modeInfo(m)
-    if (info && 'blocked' in info) return info.blocked ?? null
-    return m === 'heat' ? (w?.blocked ?? null) : null
-  }
-  const curBlocked = $derived(w ? (w.mode === 'off' ? blockedFor('heat') : (modeInfo(w.mode)?.blocked ?? null)) : null)
-  const modeReady = (m: WorkloadMode) => availability(m)?.state === 'available' && !blockedFor(m)
-  /** Not ready, but one click away: start its program, or open its setup. */
-  const modeFixable = (m: WorkloadMode) => !blockedFor(m) && availability(m)?.state === 'unavailable' && !notBuilt(m) && m !== 'heat'
+  const curBlocked = $derived(w ? (modeInfo(w, w.mode === 'off' ? 'heat' : w.mode)?.blocked ?? null) : null)
+  /** From the newest numbers, also in the middle of a wait. */
+  const modeReady = (m: WorkloadMode) => !!w && ready(w, m)
+  /** Needs a line of its own; what blocks everything is said above. */
+  const cantPick = (m: WorkloadMode) => !!w && !ready(w, m) && !fixable(w, m) && whyNot(w, m) !== curBlocked?.message
   let startingMode = $state<WorkloadMode | null>(null)
   async function pickMode(m: WorkloadMode) {
     // Any other choice (Off above all) cancels a pending start-and-switch.
     startingMode = null
     if (modeReady(m)) return send({ mode: m })
-    const action = modeInfo(m)?.action
+    const action = w && modeInfo(w, m)?.action
     if (action?.kind !== 'start') {
       location.hash = `#workload/${m}`
       return
     }
     message = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     startingMode = m
     try {
-      await startProvider(m === 'science' ? 'fah' : m)
+      await startFolding()
       // Wait (up to 30 s) until HashHeater sees the program, then switch.
       for (let i = 0; i < 30 && !modeReady(m) && startingMode === m; i++) await new Promise((r) => setTimeout(r, 1000))
       if (startingMode !== m) return // cancelled by another choice
       if (modeReady(m)) await send({ mode: m })
       else message = `${action.label}: started, but HashHeater doesn't see it yet — try again in a moment.`
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       if (startingMode === m) startingMode = null
     }
   }
   // Nor does it start behind the back of someone who left this page.
   onDestroy(() => (startingMode = null))
-  const modeHint = (m: WorkloadMode) => {
-    const b = blockedFor(m)
-    if (b) return b.message
-    const a = availability(m)
-    return a && a.state === 'unavailable' ? (a.hint ?? a.reason) : ''
-  }
 
   const added = $derived(w?.added_w?.value ?? null)
   const costPerHour = (watts: number) => (watts / 1000) * electricity.price_per_kwh
-  const fmtMoney = (v: number) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} ${electricity.currency}`
-  const since = (ts: number | null) => {
-    if (!ts) return ''
-    const s = Math.max(0, Date.now() / 1000 - ts)
-    return s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`
-  }
   const when = (ts: number) => new Date(ts * 1000).toLocaleTimeString()
 
   // Guarded parts with their limits.
-  const limitFor = (d: DeviceSample, l: GuardLimits) =>
-    d.kind === 'gpu' ? l.gpu_stop_c : d.kind === 'cpu' ? l.cpu_stop_c : d.kind === 'storage' ? l.drive_stop_c : null
   const guarded = $derived(
     w && snap
       ? snap.devices
-          .filter((d) => d.temp_c && limitFor(d, w.limits) != null)
-          .map((d) => ({ d, t: d.temp_c!.value, limit: limitFor(d, w.limits)! }))
+          .filter((d) => d.temp_c && stopOf(d.kind, w.limits) != null)
+          .map((d) => ({ d, t: d.temp_c!.value, limit: stopOf(d.kind, w.limits)!, warmth: warmth(d, w.limits) }))
       : [],
   )
 
   // ---- guard limits editor ----
-  let core = $state<CoreConfig | null>(null)
   // From the core; the browser's copy only until it answers (and in the demo).
-  const electricity = $derived(core?.electricity ?? settings)
-  let limits = $state<GuardLimits | null>(null)
-  let saved = $state('')
-  async function loadLimits() {
-    try {
-      core = await getConfig()
-      limits = core.workload ? { ...core.workload.guard } : null
-    } catch {
-      core = null
-    }
-  }
-  $effect(() => {
-    // Once: a reconnect must not replace limits being edited.
-    if (live && !core) loadLimits()
-  })
+  const electricity = $derived(form.core?.electricity ?? settings)
+  /** What the core has; only what is typed over it is kept here. */
+  const limits = $derived(form.core?.workload?.guard)
+  let typedLimits = $state<TypedLimits>({})
+  const limitsNote = new Note()
   /** The menu shows what is saved, also when saving failed. */
   async function setOnStart(menu: HTMLSelectElement) {
-    if (!core?.workload) return
     message = ''
     try {
-      core = await patchConfig({ workload: { on_start: menu.value } })
+      await form.patch({ workload: { on_start: menu.value } })
     } catch (e) {
-      menu.value = core.workload?.on_start ?? 'off'
-      message = e instanceof ApiError ? e.message : String(e)
+      menu.value = form.core?.workload?.on_start ?? 'off'
+      message = why(e)
     }
   }
 
   async function saveLimits() {
-    if (!core || !limits) return
-    saved = ''
-    message = ''
+    if (!limits) return
+    limitsNote.clear()
+    const sent = { ...typedLimits }
     try {
-      core = await patchConfig({ workload: { guard: limits } })
-      saved = 'Saved.'
+      const guard = limitEdits(limits, sent)
+      if (guard) await form.patch({ workload: { guard } })
+      typedLimits = stillTyped(typedLimits, sent)
+      limitsNote.done('Saved.')
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      typedLimits = stillTyped(typedLimits, sent, e)
+      limitsNote.failed(e)
     }
   }
-  const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string; min: number; max: number; step: number }[] = [
-    { key: 'cpu_stop_c', label: 'CPU stops at', unit: '°C', min: 40, max: 95, step: 1 },
-    { key: 'gpu_stop_c', label: 'GPU stops at', unit: '°C', min: 40, max: 90, step: 1 },
-    { key: 'drive_stop_c', label: 'Drives stop at', unit: '°C', min: 35, max: 75, step: 1 },
-    { key: 'rearm_drop_c', label: 'Resume when cooler by', unit: '°C', min: 3, max: 30, step: 1 },
-    { key: 'stale_after_s', label: 'Stop if sensors are silent for', unit: 's', min: 2, max: 60, step: 1 },
+  const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string }[] = [
+    { key: 'cpu_stop_c', label: 'CPU stops at', unit: '°C' },
+    { key: 'gpu_stop_c', label: 'GPU stops at', unit: '°C' },
+    { key: 'drive_stop_c', label: 'Drives stop at', unit: '°C' },
+    { key: 'rearm_drop_c', label: 'Resume when cooler by', unit: '°C' },
+    { key: 'stale_after_s', label: 'Stop if sensors are silent for', unit: 's' },
   ]
 </script>
 
 <svelte:window onhashchange={() => (picked = subFromHash())} />
 
 <div class="workload">
-  {#if !live}
+  {#if !w}
     <section class="card empty">
       <h3>Workload</h3>
-      <p class="muted">Connect to a running HashHeater to control the heat load. Nothing runs from demo data.</p>
-    </section>
-  {:else if !w}
-    <section class="card empty">
-      <h3>Workload</h3>
-      <p class="muted">This HashHeater core is too old for workloads — update it.</p>
+      <p class="muted">{live ? 'Waiting for HashHeater…' : 'Connect to a running HashHeater to control the heat load. Nothing runs from demo data.'}</p>
     </section>
   {:else}
     <section class="hero">
@@ -209,7 +165,7 @@
           <div class="big num">{added != null ? `+${Math.round(added)} W` : w.mode === 'science' ? 'Folding' : w.mode === 'mining' ? 'Mining' : 'Heating'}</div>
           <p class="muted">
             {w.workload} · {Math.round(w.effective_pct)} %{#if Math.abs(w.effective_pct - w.intensity_pct) >= 1}<span> → {Math.round(w.intensity_pct)} %</span>{/if}
-            {#if w.since} · for {since(w.since)}{/if}
+            {#if w.since} · for {roughly(Math.max(0, Date.now() / 1000 - w.since))}{/if}
             {#if w.added_w?.quality === 'estimated'}<span class="est">estimated</span>{/if}
           </p>
         {:else if w.state === 'paused'}
@@ -241,13 +197,15 @@
       <h3>Mode</h3>
       <div class="modes">
         {#each MODES as m (m.mode)}
+          {const info = $derived(modeInfo(w, m.mode))}
+          {const start = $derived(info?.action?.kind === 'start' ? info.action.label : null)}
           <button
-            class={['mode', { active: w.mode === m.mode }]}
-            disabled={busy || (startingMode != null && m.mode !== 'off') || !(modeReady(m.mode) || modeFixable(m.mode))}
-            title={modeInfo(m.mode)?.action?.kind === 'start' ? `${modeInfo(m.mode)?.action?.label} and switch to ${m.label}` : modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
+            class={['mode', { ember: w.mode === m.mode }]}
+            disabled={busy || (startingMode != null && m.mode !== 'off') || !(ready(w, m.mode) || fixable(w, m.mode))}
+            title={start ? `${start} and switch to ${m.label}` : whyNot(w, m.mode) || info?.workload || m.label}
             onclick={() => pickMode(m.mode)}
           >
-            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if availability(m.mode)?.state === 'unavailable'}<small>{notBuilt(m.mode) ? 'n/a' : modeInfo(m.mode)?.action?.kind === 'start' ? 'start' : 'set up'}</small>{/if}
+            <span class="icon">{m.icon}</span>{m.label}{#if startingMode === m.mode}<small>starting…</small>{:else if info?.availability.state === 'unavailable'}<small>{!fixable(w, m.mode) ? 'n/a' : start ? 'start' : 'set up'}</small>{/if}
           </button>
         {/each}
       </div>
@@ -255,6 +213,9 @@
       {#if curBlocked}
         <div class="blocked" role="status">⚠ {curBlocked.message}</div>
       {/if}
+      {#each MODES.filter((m) => cantPick(m.mode)) as m (m.mode)}
+        <p class="why muted small">{m.label}: {whyNot(w, m.mode)}</p>
+      {/each}
 
       {#if w.stats?.length && sub !== w.mode}
         <ul class="stats">
@@ -282,15 +243,15 @@
       </label>
       <p class="muted small">
         {#if w.hint_max_w != null}At {Math.round(intensity)} % this adds roughly {Math.round((w.hint_max_w * intensity) / 100)} W
-          ≈ {fmtMoney(costPerHour((w.hint_max_w * intensity) / 100))} per hour (estimate).{/if}
+          ≈ {money(costPerHour((w.hint_max_w * intensity) / 100), electricity.currency)} per hour (estimate).{/if}
         Changes ramp smoothly over a few seconds; turning off is immediate.
         {#if w.threads}Uses {w.threads} CPU threads at the lowest priority.{/if}
       </p>
       {/if}
-      {#if core?.workload}
+      {#if form.core?.workload}
         <label class="onstart">
           <span>When HashHeater starts</span>
-          <select value={core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget)}>
+          <select value={form.core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget)}>
             <option value="off">heating stays off</option>
             <option value="resume">resume the last mode</option>
           </select>
@@ -316,7 +277,7 @@
         <ul class="kv">
           <li><span>State</span><b>{w.state}</b></li>
           <li><span>Adds now</span><b class="num">{added != null ? `${Math.round(added)} W` : '—'}{#if w.added_w?.quality === 'estimated'}<span class="est">est.</span>{/if}</b></li>
-          {#if added != null}<li><span>Costs</span><b class="num">{fmtMoney(costPerHour(added))} / h</b></li>{/if}
+          {#if added != null}<li><span>Costs</span><b class="num">{money(costPerHour(added), electricity.currency)} / h</b></li>{/if}
           <li><span>Total heat</span><b class="num">{Math.round(snap?.heat.heat_w.value ?? 0)} W</b></li>
           {#if w.stopped}<li><span>Last stop</span><b>{when(w.stopped.ts)} — {w.stopped.reason}</b></li>{/if}
         </ul>
@@ -334,7 +295,7 @@
           {#each guarded as g (g.d.id)}
             <li>
               <span>{g.d.name}</span>
-              <span class="bar"><span style:width="{Math.min(100, (g.t / g.limit) * 100)}%" class={{ hot: g.t >= g.limit - 5 }}></span></span>
+              <span class="bar"><span style:width="{Math.min(100, (g.t / g.limit) * 100)}%" class={g.warmth}></span></span>
               <b class="num">{g.t.toFixed(0)} / {g.limit.toFixed(0)} °C</b>
             </li>
           {:else}
@@ -343,17 +304,20 @@
         </ul>
         {#if limits}
           <details>
-            <summary>Limits</summary>
-            <div class="limits" oninput={() => (saved = '')}>
+            <summary>Limits · saved as you change them</summary>
+            <div class="limits" onchange={saveLimits}>
               {#each LIMIT_FIELDS as f (f.key)}
                 <label>
                   <span>{f.label}</span>
-                  <input type="number" min={f.min} max={f.max} step={f.step} bind:value={limits[f.key]} />
+                  <input type="number" bind:value={() => (f.key in typedLimits ? typedLimits[f.key] : limits[f.key]), (v) => (typedLimits[f.key] = v)} />
                   <span class="muted">{f.unit}</span>
                 </label>
               {/each}
             </div>
-            <button class="ghost" onclick={saveLimits}>Save limits</button> <span class="ok small">{saved}</span>
+            {#if limitsNote.said}<p class={['small', limitsNote.said.ok ? 'ok' : 'warn']} role="status">
+              {limitsNote.said.text}
+              {#if !limitsNote.said.ok && Object.keys(typedLimits).length}<button class="linkish" onclick={saveLimits}>Try again</button>{/if}
+            </p>{/if}
           </details>
         {/if}
       </section>
@@ -393,9 +357,6 @@
 <style>
   .workload { padding-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .empty { max-width: 640px; }
-  .small { font-size: 0.8rem; }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
   .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 0; flex-wrap: wrap; }
   .hero p { margin: 4px 0 0; }
   .big { font-size: 4rem; font-weight: 800; line-height: 1.05; padding-bottom: 0.12em; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -413,25 +374,22 @@
   .stats { list-style: none; padding: 0; margin: 14px 0 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }
-  button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.45; cursor: default; }
+  button { padding: 7px 16px; }
   .mode { display: flex; align-items: center; gap: 8px; padding: 10px 20px; font-size: 1rem; }
+  .why { margin: 8px 0 0; }
   .mode small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
-  .mode.active { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border-color: transparent; color: #1a0e08; font-weight: 600; }
+  .mode.ember { border: 1px solid transparent; }
   .slider { display: grid; gap: 8px; margin-top: 18px; max-width: 520px; }
   .slider input { accent-color: var(--ember); width: 100%; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
-  .kv, .temps { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
-  .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
-  .kv li span { color: var(--muted); }
-  .kv li b { text-align: right; font-weight: 500; }
+  .temps { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
   .temps li { display: grid; grid-template-columns: 1fr 120px auto; gap: 10px; align-items: center; }
   .bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--ok); }
-  .bar span.hot { background: var(--warn); }
+  .bar span.warm { background: var(--warn); }
+  .bar span.hot { background: #ff5a5a; }
   details { margin-top: 12px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+  summary { color: var(--muted); font-size: 0.85rem; }
   .limits { display: grid; gap: 6px; margin: 10px 0; }
   .limits label { display: grid; grid-template-columns: 1fr 80px 24px; gap: 8px; align-items: center; font-size: 0.9rem; }
   .limits input { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }

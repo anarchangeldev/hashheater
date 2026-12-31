@@ -11,6 +11,14 @@ const CFM = 0.000471947
 // Speed up room warming in the demo so something visibly happens.
 const ROOM_TIME_WARP = 120
 
+/** Nothing runs in the demo; the limits (the core's defaults) colour the temperatures. */
+const OFF: Snapshot['workload'] = {
+  mode: 'off', state: 'off', running: false, intensity_pct: 30, effective_pct: 0, workload: null, threads: null,
+  guard: { state: 'ok' },
+  limits: { gpu_stop_c: 83, cpu_stop_c: 90, drive_stop_c: 70, rearm_drop_c: 10, stale_after_s: 5 },
+  added_w: null, hint_max_w: null, since: null, stopped: null, modes: [],
+}
+
 const approach = (x: number, target: number, dt: number, tau: number) =>
   target + (x - target) * Math.exp(-dt / tau)
 
@@ -74,6 +82,7 @@ export function createDemo(getSettings: () => Settings, onSnapshot: (s: Snapshot
       },
       room: { ...cfg.room, current_c: roomC, target_c: target },
       forecast: { equilibrium_c: eq, time_constant_h: tau / 3600, time_to_target_s: ttt },
+      workload: OFF,
     })
   }
   tick()

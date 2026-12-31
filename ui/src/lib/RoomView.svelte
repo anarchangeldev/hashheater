@@ -1,9 +1,9 @@
 <script lang="ts">
   // The room: its size, what is around it, and how its temperature is known.
-  import { patchRoom } from './api'
+  import { patchRoom, why } from './api'
   import CopyRoom from './CopyRoom.svelte'
   import { form } from './form.svelte'
-  import { MIN_DESCRIBED_SHARE, describedShare } from './room'
+  import { usesSurfaces } from './room'
   import RoomSurfaces from './RoomSurfaces.svelte'
   import SettingsForm from './SettingsForm.svelte'
   import { settings, type Settings } from './settings.svelte'
@@ -20,7 +20,6 @@
   const EDITS: (keyof Settings)[] = ['room', 'room_name', 'room_away', 'insulation', 'construction', 'base_c', 'target_c', 'boundaries', 'surroundings', 'space_heater_w', 'room_sensor_id']
 
   const volume = $derived(settings.room.width_m * settings.room.length_m * settings.room.height_m)
-  const usesSurfaces = $derived(settings.boundaries.length > 0 && describedShare(settings.room, settings.boundaries) >= MIN_DESCRIBED_SHARE)
 
   /** Temperature sensors that could stand in for the room (not CPU/GPU dies). */
   const sensorChoices = $derived(
@@ -34,21 +33,39 @@
       .sort((a, b) => a.value - b.value),
   )
 
-  // What corrections taught the room (local only).
-  const learned = $derived(form.core?.room.learned)
+  // What corrections taught the room (local only). From the live numbers: the
+  // answer to a save can still hold what is about to be started over.
+  const learned = $derived(snap?.room.learned)
   let learnedMsg = $state('')
+  let forgetting = false
   async function resetLearned() {
     learnedMsg = ''
+    forgetting = true
     try {
-      await patchRoom({ learned: { offset_c: 0, weight: 0, corrections: 0 } })
-      await form.load()
+      await patchRoom({ learned: { offset_c: 0, corrections: 0 } })
     } catch (e) {
-      learnedMsg = e instanceof Error ? e.message : String(e)
+      forgetting = false
+      learnedMsg = why(e)
     }
   }
+
+  // The core forgets by itself what no longer fits the description: seen when it's gone without a click on "Forget it".
+  let knew = false
+  let startsOver = $state(false)
+  $effect(() => {
+    if (!live || !snap) return
+    const knows = !!learned?.corrections
+    if (knows) startsOver = false
+    else if (knew) {
+      startsOver = !forgetting
+      forgetting = false
+    }
+    knew = knows
+  })
 </script>
 
-<SettingsForm {live} cards={CARDS} edits={EDITS}>
+<SettingsForm cards={CARDS} edits={EDITS}>
+<fieldset disabled={!form.ready}>
   <section class="card" id="set-room">
     <h3>🏠 Room</h3>
     <div class="row">
@@ -58,11 +75,15 @@
     <label class="inline-check"><input type="checkbox" bind:checked={settings.room_away} /> This machine isn't in a heated room right now (e.g. a laptop at work)</label>
     <CopyRoom {live} />
     <div class="row">
-      <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
-      <label>Length <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
-      <label>Height <span><input type="number" min="1.5" max="10" step="0.1" bind:value={settings.room.height_m} /> m</span></label>
+      <label>Width <span><input type="number" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
+      <label>Length <span><input type="number" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
+      <label>Height <span><input type="number" step="0.1" bind:value={settings.room.height_m} /> m</span></label>
     </div>
     <p class="muted spaced">{volume.toFixed(1)} m³ of air · {(settings.room.width_m * settings.room.length_m).toFixed(1)} m² floor</p>
+    <div class="row">
+      <label>Space heater power <span><input type="number" step="50" bind:value={settings.space_heater_w} /> W</span></label>
+    </div>
+    <p class="muted small">Of a portable heater in this room. It counts while the 🔥 Space heater button on the Heater page is on.</p>
 
     <div class="row">
       <label>Insulation
@@ -87,20 +108,22 @@
         <button class="linkish" onclick={resetLearned}>Forget it</button>
         {#if learnedMsg}<span class="warn" role="alert">{learnedMsg}</span>{/if}
       </p>
+    {:else if startsOver}
+      <p class="warn small" role="status">The room is described differently now: learning starts over. 📍 Correct on the Heater page teaches it again.</p>
     {/if}
   </section>
 
   <section class="card" id="set-temps">
     <h3>🌡️ Temperatures</h3>
     <div class="row">
-      {#if usesSurfaces}
+      {#if usesSurfaces(settings.room, settings.boundaries)}
         <div class="field">Room without the PC <span class="computed">computed from the walls and surroundings below</span></div>
       {:else}
-        <label>Room without the PC <span><input type="number" min="-20" max="35" step="0.5" bind:value={settings.base_c} /> °C</span></label>
+        <label>Room without the PC <span><input type="number" step="0.5" bind:value={settings.base_c} /> °C</span></label>
       {/if}
-      <label>Target <span><input type="number" min="5" max="35" step="0.5" bind:value={settings.target_c} /> °C</span></label>
+      <label>Target <span><input type="number" step="0.5" bind:value={settings.target_c} /> °C</span></label>
     </div>
-    <p class="muted small">"Without the PC" is a starting guess, not a fixed truth. Use <b>📍 Correct</b> on the Room card to tell HashHeater the real temperature right now.</p>
+    <p class="muted small">"Without the PC" is a starting guess, not a fixed truth. Use <b>📍 Correct</b> on the Heater page to tell HashHeater the real temperature right now.</p>
   </section>
 
   <RoomSurfaces {live} />
@@ -120,9 +143,10 @@
     </div>
     {#if !sensorChoices.length}<p class="muted small">No board or drive sensors found. On Windows, run LibreHardwareMonitor with its web server on.</p>{/if}
     {#if snap?.room.sensor_estimate}
-      <p class="muted small">{snap.room.sensor_estimate.calibrations ? `Calibrated ${snap.room.sensor_estimate.calibrations}× — reads ${(snap.room.sensor_estimate.sensor_c - (snap.room.sensor_estimate.room_c ?? 0)).toFixed(1)} °C above the room.` : 'Not calibrated yet — use 📍 Correct on the Room card once you know the real temperature.'}</p>
+      <p class="muted small">{snap.room.sensor_estimate.calibrations ? `Calibrated ${snap.room.sensor_estimate.calibrations}× — reads ${(snap.room.sensor_estimate.sensor_c - (snap.room.sensor_estimate.room_c ?? 0)).toFixed(1)} °C above the room.` : 'Not calibrated yet — use 📍 Correct on the Heater page once you know the real temperature.'}</p>
     {/if}
   </section>
+</fieldset>
 </SettingsForm>
 
 <style>

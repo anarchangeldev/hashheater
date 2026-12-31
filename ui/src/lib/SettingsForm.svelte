@@ -7,12 +7,13 @@
   import { same } from './merge'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { live, cards, edits, children }: {
-    live: boolean
+  let { cards, edits, what = 'this page', children }: {
     /** The cards to jump to; each has the element id `set-<id>`. */
     cards: { id: string; label: string }[]
     /** What "Reset to defaults" on this page puts back. */
     edits: (keyof Settings)[]
+    /** What that is, for the button. */
+    what?: string
     children: Snippet
   } = $props()
 
@@ -25,20 +26,12 @@
     if (id) setTimeout(() => jump(id), 50)
   }
 
-  $effect(() => {
-    form.live = live
-    if (live) form.load()
-  })
-  onMount(() => {
-    jumpToHash()
-    const every = setInterval(form.refresh, 10000)
-    return () => clearInterval(every)
-  })
+  onMount(jumpToHash)
 </script>
 
-<svelte:window onfocus={form.refresh} onhashchange={jumpToHash} />
+<svelte:window onhashchange={jumpToHash} />
 
-<div class="settings-form" oninput={form.changed} onchange={form.changed}>
+<div class="settings-form" onchange={form.changed}>
   <nav class="jump" aria-label="Sections of this page">
     {#each cards as c (c.id)}
       <button onclick={() => jump(c.id)}>{c.label}</button>
@@ -53,12 +46,12 @@
       {#if form.state === 'saving'}Saving…
       {:else if form.state === 'saved'}Saved ✓
       {:else if form.state === 'local'}Saved in this browser (no HashHeater core running)
-      {:else if form.state === 'needs-token'}Not saved to HashHeater — <a href="#settings/token">add the API token</a>
+      {:else if form.state === 'needs-token'}Not saved. <a href="#settings/token">{form.error}</a>
       {:else if form.state === 'error'}Not saved: {form.error}
       {/if}
     </span>
     <!-- Asked once more: the room may be shared with the whole fleet. -->
-    <TwiceButton label="Reset this page to defaults" sure="Click again to reset" disabled={isDefault} onsure={() => form.reset(edits)} />
+    <TwiceButton label="Reset {what} to defaults" sure="Click again to reset" disabled={isDefault || !form.ready} onsure={() => form.reset(edits)} />
   </footer>
 </div>
 
@@ -75,6 +68,8 @@
 
   /* What is inside the cards. `:where` keeps these weak: a component's own style wins. */
   :global {
+    /* Only there to disable what is in it. */
+    .settings-form > fieldset { display: contents; }
     :where(.settings-form) section[id] { scroll-margin-top: 52px; }
     :where(.settings-form) :where(.row) { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
     :where(.settings-form) :where(.row + .row, p + .row) { margin-top: 12px; }
@@ -89,12 +84,8 @@
     :where(.settings-form) :where(input, select):focus { outline: 2px solid var(--ember); outline-offset: 1px; }
     :where(.settings-form) :where(p) { margin: 10px 0 0; }
     :where(.settings-form) :where(h4) { margin: 16px 0 4px; font-size: 0.9rem; font-weight: 600; color: var(--muted); }
-    :where(.settings-form) :where(.small) { font-size: 0.8rem; }
-    :where(.settings-form) :where(.warn) { color: var(--warn); }
     :where(.settings-form) :where(a) { color: var(--ember-2); }
-    :where(.settings-form) :where(button) { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-    :where(.settings-form) :where(button:hover:not(:disabled)) { color: var(--text); }
-    :where(.settings-form) :where(button:disabled, input:disabled) { opacity: 0.4; cursor: default; }
-    :where(.settings-form) :where(button.linkish) { background: none; border: none; padding: 0; color: var(--ember-2); text-decoration: underline; }
+    :where(.settings-form) :where(input:disabled) { opacity: 0.4; cursor: default; }
+    :where(.settings-form) .linkish { color: var(--ember-2); }
   }
 </style>

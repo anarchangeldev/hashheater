@@ -1,7 +1,10 @@
 // What the parts of the mining form save.
 
 import type { MiningConfig } from './api'
-import { refill } from './merge'
+import { refill, same } from './merge'
+
+/** One entry per line; empty lines don't count. */
+export const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 
 /** An emptied number is not a change in the options. */
 function filled({ profiles: _, ...options }: MiningConfig, loaded: MiningConfig | null) {
@@ -41,3 +44,6 @@ export function wholeSetup(typed: MiningConfig, loaded: MiningConfig | null): Mi
     })),
   }
 }
+
+/** Profiles were edited and wait for the button; the options save themselves. */
+export const unsaved = (typed: MiningConfig, loaded: MiningConfig) => !same(wholeSetup(typed, loaded).profiles, loaded.profiles)
