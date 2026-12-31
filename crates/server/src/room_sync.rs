@@ -143,7 +143,7 @@ impl RoomSync {
         let t = this.clone();
         hub.set_on_message(Arc::new(move |from, bytes| t.receive(from, bytes)));
         let t = this.clone();
-        hub.set_on_link(Arc::new(move |id, up| t.link(id, up)));
+        hub.set_on_link(Arc::new(move |id, _up| t.link(id)));
         this
     }
 
@@ -187,11 +187,14 @@ impl RoomSync {
         self.send(out);
     }
 
-    fn link(&self, id: &str, up: bool) {
+    /// A link to `id` came up or went down. The two can arrive out of
+    /// order when a new link replaces an old one, so what counts is whether
+    /// there is a link now.
+    fn link(&self, id: &str) {
         let out = match self.inner.lock() {
             Ok(mut i) => {
                 i.r.disconnected(id);
-                if up {
+                if self.hub.is_linked(id) {
                     i.r.connected(id)
                 } else {
                     Vec::new()
@@ -575,6 +578,28 @@ mod tests {
             })
             .await
         );
+    }
+
+    #[tokio::test]
+    async fn a_late_goodbye_of_a_replaced_link_does_not_cut_the_new_one() {
+        let p = Password::generate();
+        let ((ha, da), (hb, db)) = (hub("a", &p), hub("b", &p));
+        let (sa, sb) = (RoomSync::new(ha.clone(), da, "a", "A".into()), RoomSync::new(hb.clone(), db, "b", "B".into()));
+        let addr = serve(hb.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(ha.clone(), addr));
+        assert!(until(|| ha.is_linked("b") && hb.is_linked("a")).await);
+        let (mut ra, mut aa) = (RoomConfig { name: "Office".into(), ..Default::default() }, RoomActivity::default());
+        let (mut rb, mut ab) = (RoomConfig::default(), RoomActivity::default());
+        sa.step(&mut ra, &mut aa, 20.0, 100.0, true);
+        sb.step(&mut rb, &mut ab, 20.0, 10.0, true);
+        assert!(until(|| sb.rooms().len() == 2).await);
+
+        // The old link's "down" arrives after the new link's "up".
+        ha.link_event("b", false);
+        ra.name = "Study".into();
+        sa.step(&mut ra, &mut aa, 20.0, 100.0, true);
+
+        assert!(until(|| sb.rooms().iter().any(|(_, name)| name == "Study")).await, "{:?}", sb.rooms());
     }
 
     /// One machine on its own, with a fleet password.

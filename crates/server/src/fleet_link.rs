@@ -202,7 +202,7 @@ impl Hub {
         }
     }
 
-    fn link_event(&self, id: &str, up: bool) {
+    pub(crate) fn link_event(&self, id: &str, up: bool) {
         let f = self.on_link.read().ok().and_then(|f| f.clone());
         if let Some(f) = f {
             f(id, up);
