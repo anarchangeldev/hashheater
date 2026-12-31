@@ -417,8 +417,13 @@ impl MinerProfile {
     }
 
     /// Strings that must never show up in anything HashHeater keeps or shows.
+    /// The wallet and the pool password, and anything long in the extra
+    /// arguments that isn't a flag: a wallet may be typed there too, and the
+    /// miner's last output line travels on (events, other machines).
     fn secrets(&self) -> Vec<String> {
-        [&self.wallet, &self.password].into_iter().filter(|s| s.len() >= 3).cloned().collect()
+        let typed = self.extra_args.iter().filter(|a| a.len() >= 8 && !a.starts_with('-') && !a.contains('{'));
+
+        [&self.wallet, &self.password].into_iter().filter(|s| s.len() >= 3).chain(typed).cloned().collect()
     }
 }
 
@@ -1863,6 +1868,19 @@ mod tests {
             currency: "CZK".into(),
         };
         MinerWorkload::new(Box::new(move || ctx.clone()))
+    }
+
+    #[test]
+    fn a_wallet_typed_into_the_extra_arguments_is_masked_too() {
+        let p = MinerProfile {
+            wallet: "WALLETADDR123".into(),
+            extra_args: vec!["--user".into(), "OTHERWALLET456".into(), "--threads".into(), "4".into()],
+            ..Default::default()
+        };
+
+        let line = mask("login failed for OTHERWALLET456 (WALLETADDR123), --threads 4", &p.secrets());
+
+        assert_eq!(line, format!("login failed for {REDACTED} ({REDACTED}), --threads 4"));
     }
 
     #[test]
