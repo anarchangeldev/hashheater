@@ -6,6 +6,7 @@
 //! workload's lease (a dead man's switch: no renewal → the workload idles).
 //! Every state change becomes a [`WorkloadEvent`] for the event log.
 
+pub mod bill;
 pub mod claim;
 pub mod cpu_load;
 pub mod folding;
