@@ -64,9 +64,18 @@ pub struct Step {
 /// Where the fleet reads the weather for.
 const WEATHER_KEY: &str = "weather";
 
+/// The time that only goes forward: by as much as the wall clock did since
+/// the last look (over sleep too), and not at all when the clock was set
+/// back. Clamping to the wall clock instead would stand still for as long
+/// as the clock was set back by.
+fn mono_after(mono: i64, last_utc: i64, utc: i64) -> i64 {
+    mono + (utc - last_utc).max(0)
+}
+
 struct Inner {
     r: Replica,
     last_mono: i64,
+    last_utc: i64,
     /// The room and switches as last published or applied.
     synced: Option<(RoomConfig, RoomActivity)>,
     /// Groups to take in on the next step besides the changes (after moving rooms).
@@ -134,7 +143,7 @@ impl RoomSync {
         // After a restart the fleet's groups are the truth for this room.
         let pending = my_room_keys(&r, me);
         let this = Arc::new(Self {
-            inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending, weather: None }),
+            inner: Mutex::new(Inner { r, last_mono: now, last_utc: now, synced: None, pending, weather: None }),
             hub: hub.clone(),
             path,
             log_id_path,
@@ -154,8 +163,9 @@ impl RoomSync {
 
     fn now(i: &mut Inner) -> Now {
         let utc = utc_ms();
-        // Must never go back; jumping forward over sleep is what it should do.
-        i.last_mono = i.last_mono.max(utc);
+        i.last_mono = mono_after(i.last_mono, i.last_utc, utc);
+        i.last_utc = utc;
+
         Now { mono_ms: i.last_mono, utc_ms: utc }
     }
 
@@ -475,6 +485,20 @@ mod tests {
         let h = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
         h.use_password(p).unwrap();
         (h, dir)
+    }
+
+    #[test]
+    fn the_clock_set_back_does_not_stop_time() {
+        let hour = 3_600_000;
+        let start = 10 * hour;
+
+        let set_back = mono_after(start, start, start - hour);
+        let a_second_later = mono_after(set_back, start - hour, start - hour + 1000);
+        let after_sleep = mono_after(a_second_later, start - hour + 1000, start + 8 * hour);
+
+        assert_eq!(set_back, start, "never back");
+        assert_eq!(a_second_later, start + 1000, "and on from there at once");
+        assert_eq!(after_sleep - a_second_later, 9 * hour - 1000, "sleep counts in full");
     }
 
     /// The id this machine's history entries are numbered under.
