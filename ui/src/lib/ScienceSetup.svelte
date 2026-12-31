@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { choiceOf, teamFor, type TeamChoice } from './team'
   import WorkHistory from './WorkHistory.svelte'
   import {
     getScienceStatus,
@@ -22,7 +23,6 @@
   const DOWNLOAD_URL = 'https://foldingathome.org/start-folding/'
   const teamUrl = (t: number) => `https://stats.foldingathome.org/team/${t}`
   const projectUrl = (p: number) => `https://stats.foldingathome.org/project/${p}`
-  let editTeam = $state(false)
   let teamOpen = $state(false)
 
   const w = $derived(live ? (snap?.workload ?? null) : null)
@@ -84,6 +84,13 @@
   // ---- identity ----
   const folding = $derived(form.core?.workload?.folding)
   let who = $state<FoldingSettings>({ user: '', team: null, passkey: '', set_on_client: false })
+  let choice = $state<TeamChoice>('hashheater')
+  /** The number of "another team". */
+  let teamNumber = $state<number | null>(null)
+  function showTeam(team: number | null) {
+    choice = choiceOf(team)
+    if (choice === 'other') teamNumber = team
+  }
   const whoNote = new Note()
 
   // Once: what is being edited must not be replaced.
@@ -92,6 +99,7 @@
     if (filled || !folding) return
     filled = true
     who = { ...folding }
+    showTeam(folding.team)
   })
 
   // What the client itself has; fills an empty form once.
@@ -103,7 +111,7 @@
     const empty = !who.user && !who.passkey && who.team == null
     if (!empty) return
     if (client.user && client.user !== 'Anonymous') who.user = client.user
-    if (client.team && client.team !== HASHHEATER_TEAM) who.team = client.team
+    if (client.team && client.team !== HASHHEATER_TEAM) showTeam(client.team)
   })
 
   // ---- what folds ----
@@ -125,18 +133,15 @@
 
   async function save() {
     whoNote.clear()
-    const team = who.team == null || String(who.team) === '' ? null : Number(who.team)
-    if (team != null && !(Number.isInteger(team) && team >= 0)) {
-      whoNote.failed('The team is a whole number (empty for HashHeater, 0 for none).')
-      return
-    }
+    if (!folding) return
     const sent = $state.snapshot(who)
+    const team = teamFor(choice, teamNumber, folding.team)
     try {
       // Who folds; what folds has its own switch above.
       const { devices: _, ...identity } = sent
       await form.patch({ workload: { folding: { ...identity, user: sent.user.trim(), passkey: sent.passkey.trim(), team } } })
       // What was typed meanwhile stays.
-      if (folding) who = rebase($state.snapshot(who), sent, $state.snapshot(folding))
+      who = rebase($state.snapshot(who), sent, $state.snapshot(folding))
       whoNote.done('Saved.')
     } catch (e) {
       whoNote.failed(e)
@@ -249,7 +254,7 @@
       <section class="card">
         <h3>Who gets the points</h3>
         {#if client?.team === HASHHEATER_TEAM}
-          <p class="small">🔥 Folding for team HashHeater · <a href={teamUrl(HASHHEATER_TEAM)} target="_blank" rel="noopener noreferrer">leaderboard ↗</a> · <button class="linkish" onclick={() => { teamOpen = true; editTeam = true }}>change</button></p>
+          <p class="small">🔥 Folding for team HashHeater · <a href={teamUrl(HASHHEATER_TEAM)} target="_blank" rel="noopener noreferrer">leaderboard ↗</a> · <button class="linkish" onclick={() => { teamOpen = true }}>change</button></p>
         {/if}
         {#if client}
           <p class="muted small">
@@ -261,18 +266,17 @@
           <summary>Change · saved as you change it</summary>
           <div class="fields" onchange={save}>
             <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={who.user} /></label>
-            <div class="team">
+            <label>
               <span>Team</span>
-              {#if editTeam}
-                <input type="number" min="0" step="1" placeholder="{HASHHEATER_TEAM} (HashHeater)" bind:value={who.team} />
-                <span class="muted small">Empty = HashHeater, 0 = no team.</span>
-              {:else}
-                <span>
-                  {#if who.team == null || who.team === HASHHEATER_TEAM}🔥 HashHeater{:else if who.team === 0}no team{:else}team {who.team}{/if}
-                  · <button class="linkish" onclick={() => (editTeam = true)}>change</button>
-                </span>
-              {/if}
-            </div>
+              <select bind:value={choice}>
+                <option value="hashheater">🔥 HashHeater</option>
+                <option value="none">no team</option>
+                <option value="other">another team</option>
+              </select>
+            </label>
+            {#if choice === 'other'}
+              <label><span>Its number</span><input type="number" bind:value={teamNumber} /></label>
+            {/if}
             <label>
               <span>Passkey</span>
               <input type="password" autocomplete="off" maxlength="32" placeholder="32 characters, optional" bind:value={who.passkey} />
@@ -280,8 +284,8 @@
             <label class="check"><input type="checkbox" bind:checked={who.set_on_client} /><span>Set these in the Folding@home client</span></label>
           </div>
           <p class="muted small">
-            The first time you turn Science on, a client in no team joins the HashHeater team; one already in a team keeps it (set
-            team 0 here to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
+            The first time you turn Science on, a client in no team joins the HashHeater team; one already in a team keeps it (pick
+            “no team” to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
             None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
           </p>
           {#if whoNote.said}<p class={['small', whoNote.said.ok ? 'ok' : 'warn']} role="status">{whoNote.said.text}</p>{/if}
@@ -310,8 +314,6 @@
   .ghostlink:hover { color: var(--text); }
   .start { padding: 6px 16px; }
   .foot { margin: 0 4px; }
-  .team { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; font-size: 0.9rem; }
-  .team .muted { grid-column: 2; }
   .linkish { padding: 0; margin: 0; }
   a:where(:not(.btn)) { color: var(--ember-2); }
   .stats { list-style: none; padding: 0; margin: 6px 0; display: flex; gap: 22px; flex-wrap: wrap; }
@@ -334,6 +336,7 @@
   .fields { display: grid; gap: 6px; margin: 10px 0; max-width: 460px; }
   .fields label { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; font-size: 0.9rem; }
   .fields label.check { grid-template-columns: auto 1fr; }
+  .fields select,
   .fields input[type='text'],
   .fields input[type='number'],
   .fields input[type='password'] { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
