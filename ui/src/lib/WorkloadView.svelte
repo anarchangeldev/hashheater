@@ -156,12 +156,14 @@
     // Once: a reconnect must not replace limits being edited.
     if (live && !core) loadLimits()
   })
-  async function setOnStart(v: 'off' | 'resume') {
+  /** The menu shows what is saved, also when saving failed. */
+  async function setOnStart(menu: HTMLSelectElement) {
     if (!core?.workload) return
     message = ''
     try {
-      core = await patchConfig({ workload: { on_start: v } })
+      core = await patchConfig({ workload: { on_start: menu.value } })
     } catch (e) {
+      menu.value = core.workload?.on_start ?? 'off'
       message = e instanceof ApiError ? e.message : String(e)
     }
   }
@@ -286,7 +288,7 @@
       {#if core?.workload}
         <label class="onstart">
           <span>When HashHeater starts</span>
-          <select value={core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget.value as 'off' | 'resume')}>
+          <select value={core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget)}>
             <option value="off">heating stays off</option>
             <option value="resume">resume the last mode</option>
           </select>
@@ -340,7 +342,7 @@
         {#if limits}
           <details>
             <summary>Limits</summary>
-            <div class="limits">
+            <div class="limits" oninput={() => (saved = '')}>
               {#each LIMIT_FIELDS as f (f.key)}
                 <label>
                   <span>{f.label}</span>

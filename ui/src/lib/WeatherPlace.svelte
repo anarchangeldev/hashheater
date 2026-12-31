@@ -44,15 +44,24 @@
       placeMsg = e instanceof Error ? e.message : String(e)
     }
   }
+  /** The switch shows what is saved, also when saving failed. */
+  async function turn(box: HTMLInputElement) {
+    if (!weatherCfg) return
+    await saveWeather({ ...weatherCfg, enabled: box.checked })
+    box.checked = weatherCfg.enabled
+  }
   // Not at mount: a page opened directly is there before the core answers.
   $effect(() => {
-    if (live) untrack(loadWeather)
+    if (!live) return
+    untrack(loadWeather)
+    const t = setInterval(loadWeather, 60_000)
+    return () => clearInterval(t)
   })
 </script>
 
 <h4>Outdoor temperature from the weather</h4>
 {#if weatherCfg}
-  <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!placeName} onchange={(e) => saveWeather({ ...weatherCfg!, enabled: e.currentTarget.checked })} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
+  <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!placeName} onchange={(e) => turn(e.currentTarget)} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
   <div class="row">
     <label>Place <span><input maxlength="80" placeholder="your city" bind:value={placeQuery} onkeydown={(e) => e.key === 'Enter' && findPlace()} /> <button class="ghost" onclick={findPlace} disabled={!placeQuery.trim()}>Find</button></span></label>
   </div>

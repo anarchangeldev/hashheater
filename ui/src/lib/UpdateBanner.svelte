@@ -3,17 +3,27 @@
   import { checkUpdate, installUpdate, isDesktop, type UpdateInfo } from './desktop'
 
   let info = $state<UpdateInfo | null>(null)
-  let dismissed = $state(false)
+  /** The version answered with "Later"; the next one asks again. */
+  let later = $state<string | null>(null)
   let installing = $state(false)
   let error = $state('')
 
-  onMount(async () => {
-    if (!isDesktop()) return
+  const EVERY_MS = 12 * 3600_000
+  let looked = 0
+  /** The app stays in the tray for weeks, so looking once at the start isn't enough. */
+  async function look() {
+    if (!isDesktop() || installing || Date.now() - looked < EVERY_MS) return
+    looked = Date.now()
     try {
       info = await checkUpdate()
     } catch {
-      // offline, or no releases reachable — stay quiet here
+      looked = 0 // offline, or no releases reachable: quiet here, and tried again next time
     }
+  }
+  onMount(() => {
+    look()
+    const t = setInterval(look, 3600_000)
+    return () => clearInterval(t)
   })
 
   async function install() {
@@ -28,11 +38,13 @@
   }
 </script>
 
-{#if info?.available && !dismissed}
+<svelte:window onfocus={look} />
+
+{#if info?.available && info.version !== later}
   <div class="banner">
     <span>⬆ <b>HashHeater {info.version}</b> is available — you have {info.current}.</span>
     <button class="go" disabled={installing} onclick={install}>{installing ? 'Installing…' : 'Install and restart'}</button>
-    <button class="later" disabled={installing} onclick={() => (dismissed = true)}>Later</button>
+    <button class="later" disabled={installing} onclick={() => (later = info?.version ?? null)}>Later</button>
     {#if error}<span class="err">{error}</span>{/if}
   </div>
 {/if}
