@@ -1,8 +1,8 @@
 <script lang="ts">
   import {
+    getFleet,
     getMining,
     getMiningState,
-    MINING_HIDDEN,
     patchMining,
     why,
     type MinerKind,
@@ -46,9 +46,8 @@
   let message = $state('')
   let saved = $state('')
   let open = $state<string | null>(null)
-  const remote = $derived(
-    cfg?.profiles.some((p) => p.wallet === MINING_HIDDEN || p.binary === MINING_HIDDEN) ?? false,
-  )
+  /** Open on another machine: the core takes a mining setup only from its own. */
+  let remote = $state(false)
 
   // The setup as the core has it; only what differs from it is saved.
   let loaded: MiningConfig | null = null
@@ -60,7 +59,8 @@
   let loadError = $state('')
   async function load() {
     try {
-      const c = await getMining()
+      const [c, fleet] = await Promise.all([getMining(), getFleet()])
+      remote = !fleet.can_change
       c.gaming ??= { enabled: true, detect_libraries: true, programs: [], ignore: [], resume_after_s: 60 }
       c.prices.account_stats ??= false
       adopt(c)

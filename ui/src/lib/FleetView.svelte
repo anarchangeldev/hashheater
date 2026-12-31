@@ -2,7 +2,7 @@
   import Flame from './Flame.svelte'
   import FleetJoin from './FleetJoin.svelte'
   import FleetRooms from './FleetRooms.svelte'
-  import { forgetMember, getFleet, getLinks, getRooms, setFleet, why, type CatalogueRoom, type Fleet, type FleetMember as Member, type LinksView } from './api'
+  import { forgetMember, getFleet, getLinks, getRooms, HASHHEATER_TEAM, setFleet, why, type CatalogueRoom, type Fleet, type FleetMember as Member, type LinksView } from './api'
   import { poll } from './poll'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
@@ -15,7 +15,7 @@
     const mi = wl.modes?.find((x) => x.mode === wl.mode)
     const parts = [wl.workload ?? '']
     if (wl.state !== 'running') parts.push(wl.state)
-    if (mi?.client?.team) parts.push(`team ${mi.client.team === 1068802 ? 'HashHeater' : mi.client.team}`)
+    if (mi?.client?.team) parts.push(`team ${mi.client.team === HASHHEATER_TEAM ? 'HashHeater' : mi.client.team}`)
     if (mi?.client?.user) parts.push(mi.client.user)
     return { mode: wl.mode, line: parts.filter(Boolean).join(' · '), stats: mi?.stats ?? [] }
   }

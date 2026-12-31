@@ -2,7 +2,8 @@
   import WorkHistory from './WorkHistory.svelte'
   import {
     getScienceStatus,
-    startProvider,
+    HASHHEATER_TEAM,
+    startFolding,
     why,
     type FoldingDetails,
     type FoldDevices,
@@ -17,8 +18,6 @@
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
   const DOWNLOAD_URL = 'https://foldingathome.org/start-folding/'
-  /** Mirrors HASHHEATER_TEAM in crates/core/src/workload/folding.rs. */
-  const HASHHEATER_TEAM = 1068802
   const teamUrl = (t: number) => `https://stats.foldingathome.org/team/${t}`
   const projectUrl = (p: number) => `https://stats.foldingathome.org/project/${p}`
   let editTeam = $state(false)
@@ -26,8 +25,8 @@
 
   const w = $derived(live ? (snap?.workload ?? null) : null)
   const info = $derived(w?.modes.find((m) => m.mode === 'science') ?? null)
-  /** Only when Science mode is Folding@home (not in --sim or older cores). */
-  const shown = $derived(!!info?.workload?.startsWith('Folding@home'))
+  /** Folding@home is the only work behind Science; in --sim there is none. */
+  const shown = $derived(!!info?.workload)
   const ready = $derived(info?.availability.state === 'available')
   const active = $derived(w?.mode === 'science')
   const stats = $derived(info?.stats ?? [])
@@ -80,7 +79,7 @@
     starting = true
     startMsg = null
     try {
-      await startProvider('fah')
+      await startFolding()
       startMsg = { ok: true, text: 'Started — HashHeater finds it within a few seconds.' }
     } catch (e) {
       startMsg = { ok: false, text: why(e) }

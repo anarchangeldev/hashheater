@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { setWorkload, startProvider, why } from './api'
+  import { setWorkload, startFolding, why } from './api'
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
@@ -63,11 +63,8 @@
   ]
   const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
   const modeInfo = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)
-  /** Nothing behind the mode in this build (older cores, --sim). */
-  const notBuilt = (m: WorkloadMode) => {
-    const a = availability(m)
-    return a?.state === 'unavailable' && (a.reason === 'not built yet' || a.reason === 'not available here')
-  }
+  /** Nothing behind the mode here (--sim). */
+  const notBuilt = (m: WorkloadMode) => availability(m)?.state === 'unavailable' && !modeInfo(m)?.workload
   const blockedFor = (m: WorkloadMode) => {
     if (w?.mode === m) return null
     const info = modeInfo(m)
@@ -91,7 +88,7 @@
     message = ''
     startingMode = m
     try {
-      await startProvider(m === 'science' ? 'fah' : m)
+      await startFolding()
       // Wait (up to 30 s) until HashHeater sees the program, then switch.
       for (let i = 0; i < 30 && !modeReady(m) && startingMode === m; i++) await new Promise((r) => setTimeout(r, 1000))
       if (startingMode !== m) return // cancelled by another choice

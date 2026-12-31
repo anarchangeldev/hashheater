@@ -91,6 +91,8 @@ export interface FoldingSettings {
   /** What folds while Science is on. */
   devices?: FoldDevices
 }
+/** Mirrors HASHHEATER_TEAM in crates/core/src/workload/folding.rs. */
+export const HASHHEATER_TEAM = 1068802
 export type FoldDevices = 'auto' | 'gpu' | 'cpu' | 'client'
 /** Mirrors crates/core/src/workload/miner.rs. Wallet, password and binary
  *  read "(hidden)" when this dashboard runs on another machine. */
@@ -237,7 +239,6 @@ export const getScienceStatus = async (): Promise<FoldingDetails> =>
   (await call('GET', '/api/workload/science/status')).json()
 export const getMiningState = async (): Promise<MiningState> =>
   (await call('GET', '/api/workload/mining/status')).json()
-export const MINING_HIDDEN = '(hidden)'
 export const getMining = async (): Promise<MiningConfig> => (await call('GET', '/api/workload/mining')).json()
 /** Change only the parts named; the profiles are one value. */
 export const patchMining = async (change: unknown): Promise<MiningConfig> =>
@@ -269,7 +270,7 @@ export interface Fleet {
   listening?: string[]
   name?: string
   error?: string | null
-  /** Only requests from this machine may turn the fleet on/off. */
+  /** The page is open on the machine itself: only then may it turn the fleet on or off, or set up mining. */
   can_change?: boolean
   /** This machine first. */
   members: FleetMember[]
@@ -406,6 +407,8 @@ export const setWorkload = async (change: { mode?: WorkloadMode; intensity_pct?:
 export const startProvider = async (id: string): Promise<void> => {
   await call('POST', `/api/providers/${encodeURIComponent(id)}/start`)
 }
+/** Start the Folding@home client on this machine. */
+export const startFolding = () => startProvider('fah')
 export const observeRoom = async (temp_c: number): Promise<void> => {
   await call('POST', '/api/room/observe', { temp_c })
 }
