@@ -18,6 +18,15 @@ use tokio::sync::mpsc;
 pub const PROLOGUE: &[u8] = b"hashheater-fleet-link-1";
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 const DIAL_EVERY: Duration = Duration::from_secs(10);
+/// A keepalive when nothing else went out; a link with nothing received
+/// for [`SILENT_AFTER`] is dropped, so a sleeping machine gets redialled.
+const KEEPALIVE: Duration = Duration::from_secs(5);
+const SILENT_AFTER: Duration = Duration::from_secs(20);
+/// Messages waiting to go out per link; more are refused.
+const QUEUE: usize = 64;
+/// Largest WebSocket frame and message accepted, both directions: one Noise
+/// message and a little.
+pub const MAX_WS: usize = link::MAX_MSG + 1024;
 
 /// The first encrypted message each side sends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,7 +55,7 @@ pub struct LinkInfo {
 struct Live {
     info: LinkInfo,
     boot: String,
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::Sender<Vec<u8>>,
     /// Bumped per link, so an old link's end doesn't remove its successor.
     serial: u64,
 }
@@ -60,6 +69,9 @@ pub struct Hub {
     psk: RwLock<Option<[u8; 32]>>,
     links: Mutex<HashMap<String, Live>>,
     serial: std::sync::atomic::AtomicU64,
+    /// Bumped (under the links lock) when the password changes, so a
+    /// handshake made with the old one can't register afterwards.
+    generation: std::sync::atomic::AtomicU64,
     on_message: RwLock<Option<OnMessage>>,
 }
 
@@ -78,6 +90,7 @@ impl Hub {
             psk: RwLock::new(None),
             links: Mutex::default(),
             serial: 0.into(),
+            generation: 0.into(),
             on_message: RwLock::new(None),
         });
         if let Ok(Some(p)) = Password::load(&hub.password_path) {
@@ -105,6 +118,13 @@ impl Hub {
         self.psk.read().ok().and_then(|k| *k)
     }
 
+    /// The key with its generation, read together (under the links lock).
+    fn key_now(&self) -> Option<([u8; 32], u64)> {
+        let _l = self.links.lock().ok()?;
+        let g = self.generation.load(std::sync::atomic::Ordering::SeqCst);
+        Some((self.key()?, g))
+    }
+
     pub fn has_password(&self) -> bool {
         self.key().is_some()
     }
@@ -118,8 +138,14 @@ impl Hub {
     /// links made with the old one.
     pub fn use_password(&self, p: &Password) -> anyhow::Result<()> {
         p.save(&self.password_path)?;
-        self.set_key(p);
-        self.drop_all();
+        let key = p.key()?;
+        if let Ok(mut l) = self.links.lock() {
+            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut s) = self.psk.write() {
+                *s = Some(key);
+            }
+            l.clear(); // dropping the senders ends their tasks
+        }
         Ok(())
     }
 
@@ -130,17 +156,14 @@ impl Hub {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        if let Ok(mut s) = self.psk.write() {
-            *s = None;
-        }
-        self.drop_all();
-        Ok(())
-    }
-
-    fn drop_all(&self) {
         if let Ok(mut l) = self.links.lock() {
-            l.clear(); // dropping the senders ends their tasks
+            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut s) = self.psk.write() {
+                *s = None;
+            }
+            l.clear();
         }
+        Ok(())
     }
 
     pub fn links(&self) -> Vec<LinkInfo> {
@@ -162,7 +185,7 @@ impl Hub {
 
     /// Send to one linked machine; false if there is no link.
     pub fn send(&self, id: &str, msg: Vec<u8>) -> bool {
-        self.links.lock().ok().and_then(|l| l.get(id).map(|x| x.tx.send(msg).is_ok())).unwrap_or(false)
+        self.links.lock().ok().and_then(|l| l.get(id).map(|x| x.tx.try_send(msg).is_ok())).unwrap_or(false)
     }
 
     fn check_hello(&self, h: &Hello) -> anyhow::Result<()> {
@@ -173,9 +196,10 @@ impl Hub {
     }
 
     /// Register a link once the hello opened; replaces an older one to the
-    /// same machine. Returns its serial and the outbound queue.
-    fn register(&self, h: &Hello, outbound: bool) -> (u64, mpsc::UnboundedReceiver<Vec<u8>>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    /// same machine. Refused if the password changed since the handshake
+    /// began (`generation`). Returns its serial and the outbound queue.
+    fn register(&self, h: &Hello, outbound: bool, generation: u64) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
+        let (tx, rx) = mpsc::channel(QUEUE);
         let serial = self.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let info = LinkInfo {
             id: h.id.clone(),
@@ -185,6 +209,9 @@ impl Hub {
             outbound,
         };
         if let Ok(mut l) = self.links.lock() {
+            if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return None;
+            }
             if let Some(old) = l.get(&h.id) {
                 if old.boot == h.boot {
                     tracing::info!("fleet link to {} replaced", h.name);
@@ -193,8 +220,9 @@ impl Hub {
                 }
             }
             l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial });
+            return Some((serial, rx));
         }
-        (serial, rx)
+        None
     }
 
     fn unregister(&self, id: &str, serial: u64) {
@@ -213,11 +241,35 @@ impl Hub {
     }
 }
 
-/// One side of a link's transport: binary frames in and out.
+/// One side of a link's transport during the handshake: binary frames.
 trait Frames {
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()>;
     /// `None` when the other side closed.
     async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>>;
+    /// After the handshake: a reader of frames and a writer task's queue.
+    fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>);
+}
+
+type Reader = futures_util::stream::BoxStream<'static, anyhow::Result<Vec<u8>>>;
+
+/// A task that writes frames to the socket, so reading never waits for
+/// writing (both sides sending a lot at once would otherwise stall).
+fn spawn_writer<S, M>(mut sink: S, wrap: fn(Vec<u8>) -> M) -> mpsc::Sender<Vec<u8>>
+where
+    S: futures_util::Sink<M> + Unpin + Send + 'static,
+    M: Send + 'static,
+{
+    use futures_util::SinkExt;
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(QUEUE);
+    tokio::spawn(async move {
+        while let Some(f) = rx.recv().await {
+            if sink.send(wrap(f)).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    tx
 }
 
 struct ServerWs(axum::extract::ws::WebSocket);
@@ -238,9 +290,26 @@ impl Frames for ServerWs {
             }
         }
     }
+    fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>) {
+        use axum::extract::ws::Message;
+        use futures_util::StreamExt;
+        let (sink, stream) = self.0.split();
+        let reader = stream
+            .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)))))
+            .filter_map(|m| async move {
+                match m {
+                    Ok(Message::Binary(b)) => Some(Ok(b.to_vec())),
+                    Ok(_) => None,
+                    Err(e) => Some(Err(anyhow::Error::from(e))),
+                }
+            })
+            .boxed();
+        (reader, spawn_writer(sink, |f| Message::Binary(f.into())))
+    }
 }
 
-struct ClientWs(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>);
+type ClientStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+struct ClientWs(ClientStream);
 
 impl Frames for ClientWs {
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
@@ -259,6 +328,22 @@ impl Frames for ClientWs {
                 Some(Err(e)) => return Err(e.into()),
             }
         }
+    }
+    fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>) {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let (sink, stream) = self.0.split();
+        let reader = stream
+            .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)))))
+            .filter_map(|m| async move {
+                match m {
+                    Ok(Message::Binary(b)) => Some(Ok(b.to_vec())),
+                    Ok(_) => None,
+                    Err(e) => Some(Err(anyhow::Error::from(e))),
+                }
+            })
+            .boxed();
+        (reader, spawn_writer(sink, |f| Message::Binary(f.into())))
     }
 }
 
@@ -287,28 +372,50 @@ async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Re
     }
 }
 
-/// After the hellos: messages both ways until either side ends.
-async fn run<F: Frames>(hub: Arc<Hub>, mut ws: F, mut s: Session, peer: Hello, outbound: bool) {
-    let (serial, mut rx) = hub.register(&peer, outbound);
+/// After the hellos: messages both ways until either side ends, the
+/// password changes or the other side goes silent.
+async fn run<F: Frames>(hub: Arc<Hub>, ws: F, mut s: Session, peer: Hello, outbound: bool, generation: u64) {
+    use futures_util::StreamExt;
+    let Some((serial, mut rx)) = hub.register(&peer, outbound, generation) else {
+        tracing::debug!("fleet link to {}: the password changed meanwhile", peer.name);
+        return;
+    };
+    let (mut reader, writer) = ws.split();
     let mut inbox = Inbox::default();
+    // Frames sealed but not yet handed to the writer: reading goes on meanwhile.
+    let mut outq: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut heard = tokio::time::Instant::now();
+    let mut beat = tokio::time::interval(KEEPALIVE);
     loop {
         tokio::select! {
-            out = rx.recv() => {
+            permit = writer.reserve(), if !outq.is_empty() => {
+                let Ok(permit) = permit else { break };
+                if let Some(f) = outq.pop_front() { permit.send(f) }
+            }
+            out = rx.recv(), if outq.len() < QUEUE => {
                 let Some(msg) = out else { break }; // dropped: password changed
                 let Ok(frames) = s.seal_message(&msg) else { break };
-                let mut ok = true;
-                for f in frames {
-                    if ws.send(f).await.is_err() { ok = false; break; }
-                }
-                if !ok { break; }
+                outq.extend(frames);
             }
-            got = ws.recv() => match got {
-                Ok(Some(f)) => match inbox.push(&mut s, &f) {
-                    Ok(Some(m)) => hub.deliver(&peer.id, &m),
-                    Ok(None) => {}
-                    Err(e) => { tracing::warn!("fleet link to {}: {e}", peer.name); break; }
-                },
+            got = reader.next() => match got {
+                Some(Ok(f)) => {
+                    heard = tokio::time::Instant::now();
+                    match inbox.push(&mut s, &f) {
+                        Ok(Some(m)) if !m.is_empty() => hub.deliver(&peer.id, &m),
+                        Ok(_) => {} // a piece, or a keepalive
+                        Err(e) => { tracing::warn!("fleet link to {}: {e}", peer.name); break; }
+                    }
+                }
                 _ => break,
+            },
+            _ = beat.tick() => {
+                if heard.elapsed() > SILENT_AFTER {
+                    tracing::info!("fleet link to {}: silent, dropping it", peer.name);
+                    break;
+                }
+                if outq.is_empty() {
+                    if let Ok(frames) = s.seal_message(&[]) { outq.extend(frames) }
+                }
             }
         }
     }
@@ -318,7 +425,7 @@ async fn run<F: Frames>(hub: Arc<Hub>, mut ws: F, mut s: Session, peer: Hello, o
 
 /// The answering side, for the `/api/fleet/link` WebSocket.
 pub async fn accept(hub: Arc<Hub>, socket: axum::extract::ws::WebSocket) {
-    let Some(psk) = hub.key() else { return };
+    let Some((psk, generation)) = hub.key_now() else { return };
     let mut ws = ServerWs(socket);
     let result = async {
         let first = recv_in_time(&mut ws).await?;
@@ -329,23 +436,28 @@ pub async fn accept(hub: Arc<Hub>, socket: axum::extract::ws::WebSocket) {
     }
     .await;
     match result {
-        Ok((s, peer)) => run(hub, ws, s, peer, false).await,
+        Ok((s, peer)) => run(hub, ws, s, peer, false, generation).await,
         Err(e) => tracing::debug!("fleet link refused: {e}"),
     }
 }
 
 /// The dialling side.
 pub async fn dial(hub: Arc<Hub>, addr: String) -> anyhow::Result<()> {
-    let psk = hub.key().ok_or_else(|| anyhow::anyhow!("no fleet password"))?;
+    let (psk, generation) = hub.key_now().ok_or_else(|| anyhow::anyhow!("no fleet password"))?;
     let url = format!("ws://{addr}/api/fleet/link");
-    let (stream, _) = tokio::time::timeout(STEP_TIMEOUT, tokio_tungstenite::connect_async(url)).await??;
+    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS))
+        .max_frame_size(Some(MAX_WS));
+    let (stream, _) =
+        tokio::time::timeout(STEP_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
+            .await??;
     let mut ws = ClientWs(stream);
     let (init, first) = link::Initiator::start(&psk, PROLOGUE)?;
     ws.send(first).await?;
     let answer = recv_in_time(&mut ws).await?;
     let mut s = init.finish(&answer)?;
     let peer = hellos(&hub, &mut ws, &mut s).await?;
-    run(hub, ws, s, peer, true).await;
+    run(hub, ws, s, peer, true, generation).await;
     Ok(())
 }
 
@@ -406,7 +518,7 @@ mod tests {
             .route(
                 "/api/fleet/link",
                 axum::routing::get(|State(h): State<Arc<Hub>>, up: WebSocketUpgrade| async move {
-                    up.on_upgrade(move |s| accept(h, s))
+                    up.max_message_size(MAX_WS).max_frame_size(MAX_WS).on_upgrade(move |s| accept(h, s))
                 }),
             )
             .with_state(hub);
@@ -467,7 +579,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fails until sending no longer blocks receiving"]
     async fn both_can_send_much_at_once() {
         let p = Password::generate();
         let (a, b) = (temp_hub("a", &p), temp_hub("b", &p));
@@ -484,7 +595,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fails until a link is checked against the current password"]
     async fn a_password_change_stops_a_handshake_under_way() {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
@@ -503,5 +613,19 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!b.is_linked("a"), "linked with the old password");
+    }
+
+    #[tokio::test]
+    async fn a_stranger_cannot_push_a_huge_frame() {
+        use futures_util::{SinkExt, StreamExt};
+        let p = Password::generate();
+        let b = temp_hub("b", &p);
+        let addr = serve(b.clone()).await;
+        let (mut raw, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/link")).await.unwrap();
+        let _ = raw.send(tokio_tungstenite::tungstenite::Message::Binary(vec![0u8; 15 << 20].into())).await;
+        // The server closes instead of reading it in.
+        let end = tokio::time::timeout(Duration::from_secs(5), raw.next()).await.unwrap();
+        assert!(!matches!(end, Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(_)))), "{end:?}");
+        assert!(b.links().is_empty());
     }
 }

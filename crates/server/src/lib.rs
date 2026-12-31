@@ -502,7 +502,10 @@ async fn fleet_room(
 /// is the only key; without one this machine takes no links).
 async fn fleet_link_ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
     match st.link {
-        Some(hub) if hub.has_password() => upgrade.on_upgrade(move |socket| fleet_link::accept(hub, socket)),
+        Some(hub) if hub.has_password() => upgrade
+            .max_message_size(fleet_link::MAX_WS)
+            .max_frame_size(fleet_link::MAX_WS)
+            .on_upgrade(move |socket| fleet_link::accept(hub, socket)),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
