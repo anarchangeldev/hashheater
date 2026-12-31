@@ -1,7 +1,8 @@
 //! Several whole instances (engine, API, links, database) in one fleet on
 //! this machine, each with its own folder. Simulated sensors, real sockets.
 
-use hashheater_server::{app, room_sync::RoomSync, UiSource};
+use hashheater_server::fleet_join::{ask, JoinDesk, JoinState};
+use hashheater_server::{app, fleet_link::Hub, room_sync::RoomSync, UiSource};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ struct Machine {
     token: String,
     home: PathBuf,
     sync: Arc<RoomSync>,
+    hub: Arc<Hub>,
 }
 
 impl Machine {
@@ -35,7 +37,7 @@ impl Machine {
         .unwrap();
         let service = built.router.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-        let m = Self { name, addr, token: built.token, home, sync: built.sync.unwrap() };
+        let m = Self { name, addr, token: built.token, home, sync: built.sync.unwrap(), hub: built.link.unwrap() };
         m.until("its first snapshot", |m| m.try_get("/api/snapshot").is_some()).await;
         m
     }
@@ -192,4 +194,51 @@ async fn a_wrong_password_gets_nothing() {
     // Longer than one round of dialing.
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!((a.sync.rooms().len(), b.sync.rooms().len()), (1, 1));
+}
+
+/// Asks `member` to let `m` in, answers for the person at both screens and
+/// returns how it ended. (Without mDNS, so not through /api/fleet/joining.)
+async fn join(m: &Machine, member: &Machine, decision: &str) -> JoinState {
+    let desk = Arc::new(JoinDesk::default());
+    let asking = tokio::spawn(ask(m.hub.clone(), desk.clone(), member.name.into(), member.addr.to_string()));
+    let waiting = || member.get("/api/fleet/requests")["request"]["digits"].as_str().map(str::to_string);
+    member.until("the request", |_| waiting().is_some()).await;
+    let theirs = waiting().unwrap();
+    m.until("the digits", |_| matches!(desk.state(), JoinState::Compare { .. })).await;
+    let JoinState::Compare { digits, .. } = desk.state() else { unreachable!() };
+    assert_eq!(digits, theirs, "both screens show the same");
+    assert!(!m.hub.has_password(), "nothing is handed over before the approval");
+    assert!(desk.confirm(true));
+    member.post("/api/fleet/requests", json!({ "decision": decision, "digits": theirs }));
+    asking.await.unwrap();
+    desk.state()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_joins_with_six_digits_and_moves_in() {
+    let a = Machine::start("ja", &[]).await;
+    let (b, c) = (Machine::start("jb", &[&a]).await, Machine::start("jc", &[&a]).await);
+    a.patch_room(json!({ "name": "Office", "target_c": 21.5 }));
+    b.patch_room(json!({ "name": "Office", "target_c": 19.0 }));
+    a.post("/api/fleet/password", json!({ "create": true }));
+
+    let end = join(&b, &a, "approve").await;
+    assert!(matches!(end, JoinState::Joined { .. }), "{end:?}");
+    assert!(b.password() == a.password(), "the fleet's password");
+    b.until("both rooms", |b| b.sync.rooms().len() == 2).await;
+    b.post("/api/rooms/move", json!({ "room": a.sync.my_room().unwrap() }));
+    for m in [&a, &b] {
+        m.until("one room with both", |m| {
+            let v = m.get("/api/rooms");
+            v["rooms"].as_array().unwrap().len() == 1 && v["rooms"][0]["machines"].as_array().unwrap().len() == 2
+        })
+        .await;
+    }
+    b.until("the office's target", |b| b.room()["target_c"] == 21.5).await;
+
+    // At most one attempt per 10 s, so the next one waits.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let end = join(&c, &a, "reject").await;
+    assert!(matches!(end, JoinState::Failed { .. }), "{end:?}");
+    assert!(!c.hub.has_password());
 }

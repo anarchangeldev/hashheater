@@ -38,6 +38,8 @@ pub struct Built {
     pub fleet: Arc<crate::lan::FleetControl>,
     /// The shared room, when this instance can link to a fleet.
     pub sync: Option<Arc<crate::room_sync::RoomSync>>,
+    /// The fleet links of this instance.
+    pub link: Option<Arc<crate::fleet_link::Hub>>,
 }
 
 /// Load config, open history, start the engine thread and build the router.
@@ -139,7 +141,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         mining,
         science,
         weather,
-        link,
+        link: link.clone(),
         join_desk: Default::default(),
         joining: Default::default(),
         sync: sync.clone(),
@@ -151,7 +153,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         // `--lan` is explicit consent for the networks we're on now (this run only).
         fleet.set_enabled(true, crate::lan::Approve::AllHere);
     }
-    Ok(Built { router, db_path, token_path, token, fleet, sync })
+    Ok(Built { router, db_path, token_path, token, fleet, sync, link })
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).
