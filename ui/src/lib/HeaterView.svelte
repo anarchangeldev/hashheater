@@ -74,6 +74,7 @@
       return
     }
     activityBusy = true
+    correctMsg = ''
     try {
       await setActivity(change)
     } catch (e) {

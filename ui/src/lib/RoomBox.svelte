@@ -92,6 +92,13 @@
   const SOLID = [SPOTS[0], SPOTS[1], SPOTS[2], SPOTS[4], SPOTS[5]]
   const FRONT = SPOTS[3]
 
+  /** Enter or space, as on a button: space must not scroll the page too. */
+  function pickByKey(e: KeyboardEvent, s: Spot) {
+    if (e.key !== 'Enter' && e.key !== ' ') return
+    e.preventDefault()
+    picked = s
+  }
+
   // ---- editing the picked side ----
   const pickedHere = $derived(here(picked))
   const pickedMain = $derived(pickedHere.find(({ b }) => b.auto_area))
@@ -187,7 +194,7 @@
         class={['side', kindOf(s) ?? 'none', { on: spotKey(s) === spotKey(picked) }]}
         points={poly(corners(s))}
         onclick={() => (picked = s)}
-        onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (picked = s)}
+        onkeydown={(e) => pickByKey(e, s)}
       />
       {#each openings(s) as o (o.i)}
         <polygon class="opening {o.kind}" points={poly(o.pts)} pointer-events="none" />
