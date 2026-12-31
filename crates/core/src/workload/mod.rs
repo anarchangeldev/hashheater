@@ -189,6 +189,8 @@ pub trait Workload: Send {
     fn identity(&self) -> Option<ClientIdentity> {
         None
     }
+    /// The person chose this mode again: what waits for a retry tries now.
+    fn try_now(&mut self) {}
     /// Things the workload decided by itself (e.g. a miner switching
     /// profiles), for the event log. Drained after every poll.
     fn take_events(&mut self) -> Vec<WorkloadEvent> {
@@ -620,6 +622,11 @@ impl WorkloadManager {
         if mode.is_some() {
             self.pending_resume = None;
             self.retry_at = None;
+        }
+        if let Some(m) = mode.filter(|m| *m == self.mode && *m != Mode::Off) {
+            if let Some(w) = self.slot_mut(m) {
+                w.try_now();
+            }
         }
         if let Some(m) = mode.filter(|m| *m != self.mode) {
             let before = self.mode;
@@ -1293,6 +1300,27 @@ mod tests {
         tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
 
         assert_eq!(m.status().state, RunState::Running);
+    }
+
+    #[test]
+    fn choosing_mining_again_tries_its_miners_at_once() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-try-again-{}", std::process::id()));
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining_that_cannot_start(&dir)));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        tick(&mut m, 50.0, t0, 100.0);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+        let tries =
+            |m: &mut WorkloadManager| m.take_events().iter().filter(|e| e.message.contains("didn't start")).count();
+        assert_eq!(tries(&mut m), 1);
+
+        m.set(Some(Mode::Mining), None, 2.0).unwrap();
+        tick(&mut m, 50.0, t0 + Duration::from_secs(2), 100.0);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(3), 100.0);
+
+        assert_eq!(tries(&mut m), 1, "tried again at once, not after the lane's wait");
+        m.set(Some(Mode::Off), None, 4.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

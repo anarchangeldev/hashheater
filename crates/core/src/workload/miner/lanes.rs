@@ -317,6 +317,11 @@ impl Workload for MiningWorkload {
         self.lanes().iter().any(|w| w.running())
     }
 
+    fn try_now(&mut self) {
+        // Mining chosen again: no lane waits out its backoff.
+        (0..2).for_each(|i| self.forget_tries(i));
+    }
+
     fn started(&self) -> bool {
         // On, but waiting for a game to close or for a restart: still
         // started, so the manager keeps the mode and renews the lease.
