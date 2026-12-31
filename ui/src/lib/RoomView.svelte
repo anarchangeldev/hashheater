@@ -2,7 +2,6 @@
   // The room: its size, what is around it, and how its temperature is known.
   import { patchRoom, why } from './api'
   import CopyRoom from './CopyRoom.svelte'
-  import { form } from './form.svelte'
   import { MIN_DESCRIBED_SHARE, describedShare } from './room'
   import RoomSurfaces from './RoomSurfaces.svelte'
   import SettingsForm from './SettingsForm.svelte'
@@ -34,14 +33,14 @@
       .sort((a, b) => a.value - b.value),
   )
 
-  // What corrections taught the room (local only).
-  const learned = $derived(form.core?.room.learned)
+  // What corrections taught the room (local only). From the live numbers: the
+  // answer to a save can still hold what is about to be started over.
+  const learned = $derived(snap?.room.learned)
   let learnedMsg = $state('')
   async function resetLearned() {
     learnedMsg = ''
     try {
-      await patchRoom({ learned: { offset_c: 0, weight: 0, corrections: 0 } })
-      await form.load()
+      await patchRoom({ learned: { offset_c: 0, corrections: 0 } })
     } catch (e) {
       learnedMsg = why(e)
     }

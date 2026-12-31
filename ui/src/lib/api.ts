@@ -63,8 +63,6 @@ export interface CoreConfig {
     boundaries?: Boundary[]
     surroundings?: Surroundings
     space_heater_w?: number
-    /** What 📍 corrections taught; missing from older cores. */
-    learned?: { offset_c: number; weight: number; corrections: number }
   }
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }

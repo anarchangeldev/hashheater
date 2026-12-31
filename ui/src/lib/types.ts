@@ -77,7 +77,7 @@ export interface Room {
   /** This machine isn't in a heated room right now. */
   away?: boolean
   /** What 📍 corrections taught (this machine only). */
-  learned?: { offset_c: number; weight: number; corrections: number }
+  learned?: { offset_c: number; corrections: number }
   /** Hours HashHeater was off or asleep since the last correction. */
   uncertain_after_h?: number
   /** How far off current_c may be (nine times out of ten within it), K. */
