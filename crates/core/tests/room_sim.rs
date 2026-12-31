@@ -167,12 +167,19 @@ struct App {
 
 /// What the app shows, step by step, as the engine computes it.
 fn estimate(room: &Room, app: App) -> (Vec<f64>, LearnedOffset) {
+    let (shown, learned) = estimate_and_learned(room, app);
+
+    (shown, *learned.last().unwrap())
+}
+
+/// The same, with what the app had learned at each step.
+fn estimate_and_learned(room: &Room, app: App) -> (Vec<f64>, Vec<LearnedOffset>) {
     let mut config = room.described.clone();
     config.person_w = PERSON_W;
     let activity = RoomActivity { people: room.people, ..Default::default() };
     let mut thermal = config.thermal(activity);
     let mut shown = thermal.base_c;
-    let mut out = Vec::with_capacity(N);
+    let (mut out, mut learned) = (Vec::with_capacity(N), Vec::with_capacity(N));
     for i in 0..N {
         if i % 12 == 0 && app.weather {
             config.surroundings.outdoor_c = room.outdoor[i];
@@ -182,6 +189,7 @@ fn estimate(room: &Room, app: App) -> (Vec<f64>, LearnedOffset) {
         shown = thermal.model.temperature_after(shown, thermal.base_c, heat, STEP_S);
         config.learned.advance(STEP_S, &thermal.model);
         out.push(shown);
+        learned.push(config.learned);
         if let Some(typed) = room.typed[i] {
             if app.learning {
                 config.learned.learn(typed - shown, false);
@@ -190,7 +198,7 @@ fn estimate(room: &Room, app: App) -> (Vec<f64>, LearnedOffset) {
             shown = typed;
         }
     }
-    (out, config.learned)
+    (out, learned)
 }
 
 /// Typical error (RMS) after the first four days while the computer runs.
@@ -219,6 +227,32 @@ fn weather_and_learning_make_the_estimate_better() {
     assert!(learning.0 < described.0 && learning.1 < described.1);
     assert!(both.0 < learning.0 && both.1 < learning.1);
     assert!(both.0 < 0.9 && both.1 < 1.5, "worse than it was: {both:?}");
+}
+
+#[test]
+fn the_doubt_is_neither_too_narrow_nor_too_wide() {
+    let rooms: Vec<Room> = (1000..1200).map(room).collect();
+    for weather in [false, true] {
+        let app = App { weather, learning: true };
+        // Never corrected, just corrected, a while ago, long ago.
+        let mut within = [(0, 0); 4];
+        for r in &rooms {
+            let (shown, learned) = estimate_and_learned(r, app);
+            for i in (0..N).filter(|&i| r.running[i]) {
+                let when = match learned[i] {
+                    LearnedOffset { corrections: 0, .. } => 0,
+                    l if l.weight < 0.3 => 1,
+                    l if l.weight < 0.8 => 2,
+                    _ => 3,
+                };
+                within[when].0 += usize::from((shown[i] - r.air[i]).abs() <= learned[i].doubt_c(weather));
+                within[when].1 += 1;
+            }
+        }
+        let share = within.map(|(inside, all)| 100.0 * inside as f64 / all as f64);
+        println!("weather {weather}: within the doubt {share:.0?} % of the time");
+        assert!(share.iter().all(|s| (85.0..=97.0).contains(s)), "weather {weather}: {share:?}");
+    }
 }
 
 #[test]
