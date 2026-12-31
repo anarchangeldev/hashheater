@@ -813,6 +813,10 @@ async fn set_fleet_password(
         return e.into_response();
     }
     let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
+    // The rooms, people and history of one fleet must not follow into another.
+    if hub.has_password() {
+        return (StatusCode::CONFLICT, "this machine is in a fleet already; leave it first").into_response();
+    }
     let p = match (b.create, b.password) {
         (true, None) => link::Password::generate(),
         (false, Some(s)) => match link::Password::parse(&s) {
@@ -1746,6 +1750,30 @@ mod tests {
         assert_eq!(patch(serde_json::json!({ "room": { "target_c": 99 } })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(patch(serde_json::json!({ "room": "a string" })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(state.settings.get(), c);
+    }
+
+    #[tokio::test]
+    async fn a_machine_in_a_fleet_takes_no_other_password() {
+        use axum::extract::ConnectInfo;
+        let mut state = state_with_snapshot();
+        let dir = std::env::temp_dir().join(format!("hh-second-fleet-{}", rand::random::<u32>()));
+        let hub = fleet_link::Hub::new("me".into(), "machine".into(), dir.join("fleet-password"));
+        let first = link::Password::generate();
+        hub.use_password(&first).unwrap();
+        state.link = Some(hub.clone());
+        let app = router(state, UiSource::None);
+        let ask = |body: serde_json::Value| {
+            let mut r = with_token("POST", "/api/fleet/password", body);
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("127.0.0.1:50000".parse().unwrap()));
+            call(app.clone(), r)
+        };
+
+        let other = link::Password::generate().display();
+        assert_eq!(ask(serde_json::json!({ "password": other })).await.0, StatusCode::CONFLICT);
+        assert_eq!(ask(serde_json::json!({ "create": true })).await.0, StatusCode::CONFLICT);
+
+        assert_eq!(hub.password().map(|p| p.display()), Some(first.display()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
