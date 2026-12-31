@@ -307,6 +307,10 @@ impl RoomSync {
                 if away && groups::SWITCHES.contains(&g) {
                     continue; // somewhere else, not in this room
                 }
+                if g == groups::SHAPE {
+                    // Looked at again below: does what was learned still fit?
+                    i.pending.insert(room_key(&room_id, g));
+                }
                 out.extend(i.r.set(&room_key(&room_id, g), v, now));
             }
         }
@@ -973,6 +977,24 @@ pub(crate) mod tests {
         s.step(&mut room, &mut act, 20.0, 0.0, true);
 
         assert_eq!((room.base_c, room.learned.offset_c), (12.0, 0.0));
+    }
+
+    #[test]
+    fn small_changes_add_up_over_a_restart() {
+        let (s, h, dir) = alone();
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, weight: 0.0, corrections: 2 };
+        let (mut room, mut act) = (RoomConfig { learned, ..Default::default() }, RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        room.base_c += 0.4;
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!(room.learned, learned, "still nearly the same room");
+        let s = RoomSync::new(h, dir, "a", "A".into());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        room.base_c += 0.4;
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(room.learned.offset_c, 0.0, "learned against another room by now");
     }
 
     #[test]
