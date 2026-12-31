@@ -311,6 +311,44 @@ export interface WeatherStatus {
   /** The exact request this machine sends (rounded coordinates only). */
   sent: string | null
 }
+/** GET /api/hue: a Philips Hue bridge, this machine only; never the key.
+ *  Mirrors crates/server/src/api/hue.rs. */
+export interface HueStatus {
+  paired: boolean
+  enabled: boolean
+  polling: boolean
+  address: string | null
+  bridge_id: string
+  room_id: string | null
+  lamp_w: number
+  /** The bridge's rooms, to choose from. */
+  rooms: { id: string; name: string }[]
+  /** The last fresh reading of the chosen room. */
+  seen: HueSeen | null
+  error: string | null
+}
+export interface HueSeen {
+  lit: number
+  heat_w: number
+  temperature_c: number | null
+  age_s: number
+}
+/** A bridge found on the home network. */
+export interface HueFound {
+  address: string
+  bridge_id: string
+}
+/** With the token, reading too: it says which lamps are lit. */
+export const getHue = async (): Promise<HueStatus> => (await call('GET', '/api/hue', undefined, true)).json()
+/** Bridges announcing themselves on the home network (mDNS; takes a few seconds). */
+export const findHue = async (): Promise<HueFound[]> => (await call('POST', '/api/hue/discover')).json()
+/** Pair with the bridge at a private IPv4 address; its button pressed just before. */
+export const pairHue = async (address: string): Promise<HueStatus> => (await call('POST', '/api/hue/pair', { address })).json()
+export const patchHue = async (change: { room_id?: string; lamp_w?: number; enabled?: boolean }): Promise<HueStatus> =>
+  (await call('PATCH', '/api/hue', change)).json()
+/** Forget the key, the certificate and the room; polling stops. */
+export const forgetHue = async (): Promise<HueStatus> => (await call('DELETE', '/api/hue')).json()
+
 /** Change only the named room fields. */
 export const patchRoom = async (change: Record<string, unknown>): Promise<unknown> => (await call('PATCH', '/api/room', change)).json()
 export const getWeather = async (): Promise<WeatherStatus> => (await call('GET', '/api/weather')).json()

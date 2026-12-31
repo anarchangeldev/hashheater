@@ -52,6 +52,7 @@ something useful — **crypto mining** or **science** (Folding@home).
 | ⛏️ **Mining** | runs a miner you downloaded (XMRig, SRBMiner, OneZeroMiner, lolMiner or your own), pauses for games | ✅ |
 | 🌐 **Fleet** | every HashHeater on your network, together; machines with one fleet password share their rooms | ✅ |
 | 📈 **Prometheus** | `/metrics` for Grafana | ✅ |
+| 💡 **Philips Hue** | lamps lit add their heat and hint that somebody is in; a Hue thermometer can be the room sensor. Supported, but not tried on real Hue hardware yet | 🧪 |
 | 🎛️ **Thermostat** | power-limit control, quiet mode, preheat, spot prices | 🔜 |
 | 🏡 **Smart home** | MQTT, Home Assistant climate entity, notifications | 🔜 |
 
