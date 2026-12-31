@@ -96,11 +96,13 @@
         <b>{accepted != null ? accepted.toLocaleString() : '—'}</b>
         <small>{rejected != null ? `${rejected} rejected` : on ? 'waiting for the miner' : 'when mining'}</small>
       </div>
-      <div class="tile">
-        <span class="label">Mining per Lightning payout</span>
-        <b>{toLightning != null ? roughly(toLightning) : '—'}</b>
-        <small>for the 0.00001 BTC minimum on Kryptex</small>
-      </div>
+      {#if e.source === 'kryptex'}
+        <div class="tile">
+          <span class="label">Mining per Lightning payout</span>
+          <b>{toLightning != null ? roughly(toLightning) : '—'}</b>
+          <small>for the 0.00001 BTC minimum on Kryptex</small>
+        </div>
+      {/if}
       {#if account}
         <div class="tile">
           {#if converted}
