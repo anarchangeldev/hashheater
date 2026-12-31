@@ -12,7 +12,7 @@ use hashheater_core::sensors::{DeviceKind, DeviceSample};
 use hashheater_core::settings::Settings;
 use hashheater_core::smart::hue::{self, Bridge, Hue, Key, PairError, ReadError, Reading, RoomMap, Seen, TlsMode};
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -97,11 +97,17 @@ impl Poller {
             return true;
         }
         self.next_read = Some(now + READ_EVERY);
+        let room = out.room.load(Ordering::SeqCst);
         match bridge.read_now() {
             Ok(reading) => {
                 // The bridge's own times are wall-clock times.
                 let seen = Seen::new(map, &reading, room_id, unix_now() as i64);
-                out.tell(|p| (p.seen, p.error) = (Some((seen, now)), None));
+                out.tell(|p| {
+                    // Read for the room chosen before: it counts for nothing now.
+                    if out.room.load(Ordering::SeqCst) == room {
+                        (p.seen, p.error) = (Some((seen, now)), None);
+                    }
+                });
 
                 true
             }
@@ -138,6 +144,17 @@ fn failed(e: ReadError, out: &Published) -> bool {
 pub struct Published {
     polled: Arc<Mutex<Polled>>,
     stop: Arc<AtomicBool>,
+    /// Counts the rooms chosen; a reading is published only for the room
+    /// it was read for.
+    room: Arc<AtomicU64>,
+}
+
+/// Another room was chosen: the old one's reading counts no more.
+fn room_changed(polled: &Mutex<Polled>, room: &AtomicU64) {
+    // Under the lock readings are published with: none read before comes after.
+    let mut polled = polled.lock().unwrap_or_else(PoisonError::into_inner);
+    room.fetch_add(1, Ordering::SeqCst);
+    polled.seen = None;
 }
 
 impl Published {
@@ -251,6 +268,8 @@ pub struct HueLink {
     running: Arc<Mutex<Option<Running>>>,
     /// Ask at the next round, whenever the last time was.
     again: Arc<AtomicBool>,
+    /// Counts the rooms chosen (see [`Published`]).
+    room: Arc<AtomicU64>,
     connect: Connect,
     pair: Pair,
     /// A simulated machine never polls.
@@ -267,8 +286,8 @@ impl HueLink {
     /// One that reaches bridges through `connect` (a stand-in in tests).
     pub fn with_connect(connect: Connect) -> Self {
         let pair = Arc::new(pair_pinned);
-        let (polled, running, again) = Default::default();
-        Self { polled, running, again, connect, pair, demo: false }
+        let (polled, running, again, room) = Default::default();
+        Self { polled, running, again, room, connect, pair, demo: false }
     }
 
     /// One for a simulated machine: it never polls.
@@ -317,7 +336,7 @@ impl HueLink {
             return false;
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let out = Published { polled: self.polled.clone(), stop: stop.clone() };
+        let out = Published { polled: self.polled.clone(), stop: stop.clone(), room: self.room.clone() };
         let (settings, again) = (settings.clone(), self.again.clone());
         let poll = move || {
             let mut poller = Poller::default();
@@ -369,8 +388,10 @@ impl HueLink {
         self.polled.lock().unwrap().seen = Some((seen, at));
     }
 
-    /// Ask again at once (another room was chosen).
+    /// Another room was chosen: forget the old one's reading, and ask
+    /// again at once.
     pub fn again(&self) {
+        room_changed(&self.polled, &self.room);
         self.again.store(true, Ordering::SeqCst);
     }
 }
@@ -404,6 +425,8 @@ pub(crate) mod tests {
     use hashheater_core::smart::hue::{Light, Room, Sensor};
     use std::sync::atomic::AtomicU32;
 
+    type Meanwhile = Box<dyn FnOnce() + Send>;
+
     /// A bridge that answers from a script and counts what it was asked.
     #[derive(Clone, Default)]
     pub(crate) struct StandIn {
@@ -411,6 +434,8 @@ pub(crate) mod tests {
         pub reads: Arc<AtomicU32>,
         /// What the next reads answer instead of the room (once each).
         pub fail: Arc<Mutex<Vec<ReadError>>>,
+        /// Done while the next read is under way.
+        pub during_read: Arc<Mutex<Option<Meanwhile>>>,
     }
 
     pub(crate) const ROOM: &str = "room-made-up-1";
@@ -430,6 +455,9 @@ pub(crate) mod tests {
 
         fn read_now(&self) -> Result<Reading, ReadError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(meanwhile) = self.during_read.lock().unwrap().take() {
+                meanwhile();
+            }
             if let Some(e) = self.fail.lock().unwrap().pop() {
                 return Err(e);
             }
@@ -454,7 +482,29 @@ pub(crate) mod tests {
     }
 
     fn published() -> Published {
-        Published { polled: Default::default(), stop: Default::default() }
+        Published { polled: Default::default(), stop: Default::default(), room: Default::default() }
+    }
+
+    #[test]
+    fn another_room_chosen_forgets_the_old_rooms_reading() {
+        let link = stand_in_link(&StandIn::default(), |_| Err(PairError::PressTheButton));
+        link.publish(Seen { lit: 1, temperatures: vec![("temp-made-up-1".into(), 21.5)], ..Seen::default() }, at(0.0));
+
+        link.again();
+
+        assert!(link.polled().seen.is_none(), "the old room's lamps and thermometer don't count for the new one");
+    }
+
+    #[test]
+    fn a_reading_under_way_for_the_old_room_is_not_published_after_the_change() {
+        let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
+        poller.round(&bridge, ROOM, at(0.0), &out);
+        let (shown, room) = (out.polled.clone(), out.room.clone());
+        *bridge.during_read.lock().unwrap() = Some(Box::new(move || room_changed(&shown, &room)));
+
+        poller.round(&bridge, ROOM, at(30.0), &out);
+
+        assert!(polled(&out).seen.is_none(), "read for the room before");
     }
 
     fn polled(out: &Published) -> Polled {
