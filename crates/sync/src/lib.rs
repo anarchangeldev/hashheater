@@ -130,7 +130,8 @@ pub enum Msg {
         batch: Batch,
     },
     Beat(Beat),
-    /// Going away on purpose. `updating`: back in a moment.
+    /// Going away on purpose. `updating` is always false: older versions
+    /// don't read the message without it.
     Bye {
         updating: bool,
     },
@@ -423,7 +424,7 @@ impl Replica {
     /// This machine is in the fleet no more: off the list everywhere.
     pub fn leave(&mut self, now: Now) -> Out {
         let mut out = self.set(&machine_key(&self.me.clone()), Value::Null, now);
-        out.extend(self.goodbye(false));
+        out.extend(self.goodbye());
         out
     }
 
@@ -522,8 +523,8 @@ impl Replica {
         }
     }
 
-    pub fn goodbye(&self, updating: bool) -> Out {
-        self.to_all(Msg::Bye { updating }, None)
+    pub fn goodbye(&self) -> Out {
+        self.to_all(Msg::Bye { updating: false }, None)
     }
 
     /// All groups in messages of a bounded size; the last one also asks for
@@ -574,12 +575,9 @@ impl Replica {
                 }
                 Vec::new()
             }
-            Msg::Bye { updating } => {
+            Msg::Bye { .. } => {
                 if let Some(p) = self.peers.get_mut(from) {
-                    p.here = false;
-                    if !updating {
-                        p.beat = None;
-                    }
+                    *p = Peer::default();
                 }
                 Vec::new()
             }
@@ -949,16 +947,14 @@ mod tests {
     }
 
     #[test]
-    fn a_goodbye_ends_heat_at_once_unless_updating() {
-        for (updating, watts) in [(false, 0.0), (true, 100.0)] {
-            let mut net = joined(2);
-            let out = net.nodes[1].f.goodbye(updating);
-            net.send(1, out);
-            net.nodes[1].up = false;
-            net.run(4);
-            assert_eq!(net.source(0), "m0");
-            assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, watts);
-        }
+    fn a_goodbye_ends_heat_at_once() {
+        let mut net = joined(2);
+        let out = net.nodes[1].f.goodbye();
+        net.send(1, out);
+        net.nodes[1].up = false;
+        net.run(4);
+        assert_eq!(net.source(0), "m0");
+        assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, 0.0);
     }
 
     #[test]

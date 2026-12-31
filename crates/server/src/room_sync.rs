@@ -226,7 +226,7 @@ impl RoomSync {
     /// when there was somebody to tell.
     pub fn goodbye(&self) -> bool {
         let Ok(i) = self.inner.lock() else { return false };
-        let out = i.r.goodbye(false);
+        let out = i.r.goodbye();
         drop(i);
         let told = !out.is_empty();
         self.send(out);
