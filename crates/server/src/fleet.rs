@@ -181,13 +181,24 @@ fn looks_like_address(name: &str) -> bool {
         || name.contains("in-addr")
 }
 
-/// Addresses we can actually reach: no loopback, no unspecified, and no IPv6
-/// link-local (fe80::/10 needs a scope id like %en0, which mDNS doesn't give us).
 /// An address a fleet machine can have: private IPv4, the only kind this
 /// app listens on (see `lan`). Anything else in an announcement is somebody
 /// pointing this machine's requests somewhere they shouldn't go.
 fn usable(ip: &IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v4) if v4.is_private())
+}
+
+/// Whether one more machine fits. A full list gives up the oldest entry
+/// that never answered, so the ones that did are never crowded out.
+fn make_room(peers: &mut HashMap<String, Peer>) -> bool {
+    if peers.len() < MAX_PEERS {
+        return true;
+    }
+    let silent = peers.iter().filter(|(_, p)| p.last_good.is_none()).min_by_key(|(_, p)| p.discovered);
+    let Some(oldest) = silent.map(|(name, _)| name.clone()) else { return false };
+    peers.remove(&oldest);
+
+    true
 }
 
 /// Merge new addresses into the known ones.
@@ -240,7 +251,7 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
                     continue;
                 }
                 if let Ok(mut map) = peers.write() {
-                    if map.len() >= MAX_PEERS && !map.contains_key(&instance) {
+                    if !map.contains_key(&instance) && !make_room(&mut map) {
                         continue;
                     }
                     let p = map.entry(instance).or_default();
@@ -350,6 +361,26 @@ mod tests {
             assert!(!looks_like_address(good), "{good}");
         }
         assert_eq!(clean_name("MacBook-Pro.local."), "MacBook-Pro");
+    }
+
+    #[test]
+    fn a_full_list_makes_room_only_by_dropping_who_never_answered() {
+        let now = Instant::now();
+        let peer = |answered: bool, age_s: u64| Peer {
+            last_good: answered.then_some(now),
+            discovered: now.checked_sub(Duration::from_secs(age_s)),
+            ..Default::default()
+        };
+        let mut silent: HashMap<String, Peer> =
+            (0..MAX_PEERS).map(|i| (format!("s{i}"), peer(false, i as u64))).collect();
+        let mut answering: HashMap<String, Peer> = (0..MAX_PEERS).map(|i| (format!("a{i}"), peer(true, 60))).collect();
+
+        assert!(make_room(&mut silent));
+        assert!(!make_room(&mut answering));
+
+        assert_eq!(silent.len(), MAX_PEERS - 1);
+        assert!(!silent.contains_key(&format!("s{}", MAX_PEERS - 1)), "the oldest silent one went");
+        assert_eq!(answering.len(), MAX_PEERS);
     }
 
     #[test]
