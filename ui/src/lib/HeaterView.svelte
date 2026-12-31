@@ -3,6 +3,7 @@
   import { comparisons, fmtDuration, fmtWorkStat } from './fun'
   import type { ProviderStatus, Reading, Snapshot } from './types'
 
+  import { warmth } from './guard'
   import { Note } from './note.svelte'
   import { observeRoom, setActivity, startProvider } from './api'
 
@@ -93,7 +94,6 @@
 
   const w = (r: Reading | null | undefined) => (r ? Math.round(r.value) : null)
   const est = (r: Reading | null | undefined) => r?.quality === 'estimated'
-  const tempClass = (c: number | undefined) => (c == null ? '' : c >= 85 ? 'hot' : c >= 75 ? 'warm' : '')
 
   const heatW = $derived(snap?.heat.heat_w.value ?? 0)
   const intensity = $derived(heatW / 500)
@@ -238,7 +238,7 @@
           </div>
           <div class="stats num">
             {#if d.power_w}<div><small>power</small><b>{w(d.power_w)} W</b>{#if est(d.power_w)}<span class="est">est.</span>{/if}</div>{/if}
-            {#if d.temp_c}<div class={tempClass(d.temp_c.value)}><small>temp</small><b>{w(d.temp_c)} °C</b></div>{/if}
+            {#if d.temp_c}<div class={warmth(d, snap.workload?.limits)}><small>temp</small><b>{w(d.temp_c)} °C</b></div>{/if}
             {#if d.load_pct != null}<div><small>load</small><b>{Math.round(d.load_pct)} %</b></div>{/if}
             {#if d.fan_pct != null}<div><small>fan</small><b>{Math.round(d.fan_pct)} %</b></div>{/if}
           </div>

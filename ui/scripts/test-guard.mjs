@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { load, test } from './testing.mjs'
 
-const { limitEdits } = await load('/src/lib/guard.ts')
+const { limitEdits, stopOf, warmth } = await load('/src/lib/guard.ts')
 
 const saved = { gpu_stop_c: 83, cpu_stop_c: 90, drive_stop_c: 60, rearm_drop_c: 8, stale_after_s: 10 }
 
@@ -14,4 +14,15 @@ await test('only the limits typed here are sent', () => {
 await test('an emptied limit is not a change', () => {
   assert.equal(limitEdits(saved, { gpu_stop_c: null }), undefined)
   assert.deepEqual(limitEdits(saved, { gpu_stop_c: null, cpu_stop_c: 85 }), { cpu_stop_c: 85 })
+})
+
+await test('hot is what the guard stops at, warm what comes close', () => {
+  const part = (kind, value) => ({ kind, temp_c: { value } })
+  assert.deepEqual([70, 78, 82.9, 83].map((t) => warmth(part('gpu', t), saved)), ['', 'warm', 'warm', 'hot'])
+  assert.equal(warmth(part('cpu', 83), saved), '', 'each part by its own limit')
+  assert.equal(warmth(part('storage', 60), saved), 'hot')
+  assert.equal(warmth(part('board', 200), saved), '', 'not guarded')
+  assert.equal(warmth({ kind: 'gpu', temp_c: null }, saved), '')
+  assert.equal(warmth(part('gpu', 95), undefined), '', 'no limits known')
+  assert.equal(stopOf('cpu', saved), 90)
 })

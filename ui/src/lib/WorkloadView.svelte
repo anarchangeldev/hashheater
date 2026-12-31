@@ -4,11 +4,11 @@
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
-  import { limitEdits, type TypedLimits } from './guard'
+  import { limitEdits, stopOf, warmth, type TypedLimits } from './guard'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
   import WorkHistory from './WorkHistory.svelte'
-  import type { DeviceSample, GuardLimits, Snapshot, WorkloadMode } from './types'
+  import type { GuardLimits, Snapshot, WorkloadMode } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
@@ -123,13 +123,11 @@
   const when = (ts: number) => new Date(ts * 1000).toLocaleTimeString()
 
   // Guarded parts with their limits.
-  const limitFor = (d: DeviceSample, l: GuardLimits) =>
-    d.kind === 'gpu' ? l.gpu_stop_c : d.kind === 'cpu' ? l.cpu_stop_c : d.kind === 'storage' ? l.drive_stop_c : null
   const guarded = $derived(
     w && snap
       ? snap.devices
-          .filter((d) => d.temp_c && limitFor(d, w.limits) != null)
-          .map((d) => ({ d, t: d.temp_c!.value, limit: limitFor(d, w.limits)! }))
+          .filter((d) => d.temp_c && stopOf(d.kind, w.limits) != null)
+          .map((d) => ({ d, t: d.temp_c!.value, limit: stopOf(d.kind, w.limits)!, warmth: warmth(d, w.limits) }))
       : [],
   )
 
@@ -315,7 +313,7 @@
           {#each guarded as g (g.d.id)}
             <li>
               <span>{g.d.name}</span>
-              <span class="bar"><span style:width="{Math.min(100, (g.t / g.limit) * 100)}%" class={{ hot: g.t >= g.limit - 5 }}></span></span>
+              <span class="bar"><span style:width="{Math.min(100, (g.t / g.limit) * 100)}%" class={g.warmth}></span></span>
               <b class="num">{g.t.toFixed(0)} / {g.limit.toFixed(0)} °C</b>
             </li>
           {:else}
@@ -410,7 +408,8 @@
   .temps li { display: grid; grid-template-columns: 1fr 120px auto; gap: 10px; align-items: center; }
   .bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--ok); }
-  .bar span.hot { background: var(--warn); }
+  .bar span.warm { background: var(--warn); }
+  .bar span.hot { background: #ff5a5a; }
   details { margin-top: 12px; }
   summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   .limits { display: grid; gap: 6px; margin: 10px 0; }
