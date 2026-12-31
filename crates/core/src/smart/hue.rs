@@ -348,6 +348,8 @@ pub struct Light {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sensor {
+    /// The temperature resource's own id.
+    pub id: String,
     /// Device that owns the sensor.
     pub owner: String,
     pub enabled: bool,
@@ -390,6 +392,7 @@ impl Reading {
             .map(|t| {
                 let report = &t["temperature"]["temperature_report"];
                 Sensor {
+                    id: t["id"].as_str().unwrap_or_default().to_string(),
                     owner: owner(t),
                     enabled: t["enabled"].as_bool().unwrap_or(false),
                     valid: t["temperature"]["temperature_valid"].as_bool().unwrap_or(false),
@@ -419,6 +422,8 @@ pub struct Seen {
     pub lit: Vec<Lamp>,
     /// The freshest usable temperature in the chosen room.
     pub temperature_c: Option<f64>,
+    /// The id of the sensor that temperature is from.
+    pub sensor_id: Option<String>,
 }
 
 impl Seen {
@@ -430,14 +435,14 @@ impl Seen {
         let here = |owner: &String| room.devices.contains(owner);
         let lit =
             now.lights.iter().filter(|l| l.on && here(&l.owner)).map(|l| Lamp { brightness: l.brightness }).collect();
-        let temperature_c = now
+        let freshest = now
             .sensors
             .iter()
             .filter(|s| here(&s.owner))
-            .filter_map(|s| Some((s.changed_unix, s.usable(now_unix)?)))
-            .max_by_key(|(changed, _)| *changed)
-            .map(|(_, c)| c);
-        Seen { rooms, lit, temperature_c }
+            .filter_map(|s| Some((s.changed_unix, s.usable(now_unix)?, &s.id)))
+            .max_by_key(|(changed, _, _)| *changed);
+        let (temperature_c, sensor_id) = freshest.map(|(_, c, id)| (Some(c), Some(id.clone()))).unwrap_or_default();
+        Seen { rooms, lit, temperature_c, sensor_id }
     }
 
     /// [`Seen::new`] straight from the four v2 answers.
@@ -760,7 +765,8 @@ mod tests {
             temp("dev-t", true, true, "2026-01-15T11:50:00Z", 5.0),
             temp("dev-s", true, true, "2026-01-15T11:55:00.250Z", 21.5),
         ]);
-        assert_eq!(seen(&lights(), &t).temperature_c, Some(21.5));
+        let s = seen(&lights(), &t);
+        assert_eq!((s.temperature_c, s.sensor_id.as_deref()), (Some(21.5), Some("t-dev-s")));
     }
 
     #[test]

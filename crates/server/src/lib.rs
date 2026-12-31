@@ -45,6 +45,7 @@ pub mod engine;
 pub mod fleet;
 pub mod fleet_join;
 pub mod fleet_link;
+pub mod hue;
 pub mod join;
 pub mod lan;
 pub mod link;

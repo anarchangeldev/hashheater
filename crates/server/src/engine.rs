@@ -160,6 +160,8 @@ pub struct Engine {
     session_saved: Option<Instant>,
     /// Outdoor temperature from the weather, when turned on.
     weather: hashheater_core::weather::WeatherHandle,
+    /// A Philips Hue bridge, when one is paired and on.
+    hue: crate::hue::HueLink,
     /// The shared room, when this machine is in a fleet with a password.
     sync: Option<std::sync::Arc<crate::room_sync::RoomSync>>,
     /// The fleet's heat in this room and when the last beat was, from the sync.
@@ -241,6 +243,10 @@ impl Engine {
             let cfg = settings.clone();
             hashheater_core::weather::spawn_fetcher(move || cfg.read(|c| c.weather.clone()), &weather);
         }
+        let hue = crate::hue::HueLink::default();
+        if !demo {
+            hue.start(&settings);
+        }
         (
             Self {
                 hub,
@@ -265,6 +271,7 @@ impl Engine {
                 described: None,
                 fleet_room: None,
                 weather,
+                hue,
                 sync: None,
                 sync_others_w: 0.0,
                 sync_beat: None,
@@ -302,6 +309,11 @@ impl Engine {
     /// What the weather fetcher knows.
     pub fn weather(&self) -> hashheater_core::weather::WeatherHandle {
         self.weather.clone()
+    }
+
+    /// The Hue bridge's polling, for the API.
+    pub fn hue(&self) -> crate::hue::HueLink {
+        self.hue.clone()
     }
 
     /// Mining profitability and switching state, for the API.
@@ -844,6 +856,7 @@ impl Drop for Engine {
     /// or on the other machines. (The load stops by itself: its lease runs out.)
     fn drop(&mut self) {
         let _ = self.tx.send(None);
+        self.hue.stop();
     }
 }
 
