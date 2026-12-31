@@ -6,7 +6,7 @@ use crate::{security, AppState, UiSource};
 use axum::Router;
 use hashheater_core::config::{self, Config};
 use hashheater_core::sensors::SensorHub;
-use hashheater_core::storage::{self, Store};
+use hashheater_core::storage::Store;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -22,6 +22,12 @@ pub struct Options {
     pub lan: bool,
     /// Runtime that serves the LAN listeners when the fleet is turned on.
     pub handle: tokio::runtime::Handle,
+    /// Config and data under this folder (`config/`, `data/`) instead of the
+    /// user's. Several instances in one process (tests) each get their own.
+    pub home: Option<PathBuf>,
+    /// Addresses (`host:port`) to keep fleet links to besides the ones mDNS
+    /// finds.
+    pub dial: Vec<String>,
 }
 
 pub struct Built {
@@ -34,7 +40,11 @@ pub struct Built {
 
 /// Load config, open history, start the engine thread and build the router.
 pub fn build(opts: Options) -> anyhow::Result<Built> {
-    let config_path = config::default_config_path();
+    let (config_dir, data_dir) = match &opts.home {
+        Some(h) => (Some(h.join("config")), Some(h.join("data"))),
+        None => (config::config_dir(), config::data_dir()),
+    };
+    let config_path = config_dir.as_ref().map(|d| d.join("config.json"));
     let cfg = match &config_path {
         Some(p) => Config::load(p)?,
         None => Config::default(),
@@ -44,21 +54,27 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     // Simulated runs get their own database so fake data never mixes with real history.
     let db_path = if opts.history {
-        storage::default_db_path().map(|p| if opts.sim { p.with_file_name("hashheater-sim.db") } else { p })
+        data_dir.as_ref().map(|d| d.join(if opts.sim { "hashheater-sim.db" } else { "hashheater.db" }))
     } else {
         None
     };
     let writer = db_path.as_deref().map(Store::open).transpose()?;
     let reader = db_path.as_deref().map(Store::open).transpose()?.map(|s| Arc::new(Mutex::new(s)));
 
-    let token_path = config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?;
+    let token_path =
+        config_dir.as_ref().map(|d| d.join("api-token")).ok_or_else(|| anyhow::anyhow!("no config directory"))?;
     let token = security::load_or_create_token(&token_path)?;
     let host = crate::fleet::host_name();
     let guard = Arc::new(security::Guard::new(opts.allow_hosts, token.clone()).with_host_name(&host));
     // Simulated instances get their own name so they can run next to a real one.
     let fleet_name = host + if opts.sim { "-sim" } else { "" };
-    let fleet =
-        Arc::new(crate::lan::FleetControl::new(opts.port, fleet_name, fleet_id()?, guard.clone(), opts.handle.clone()));
+    let fleet = Arc::new(crate::lan::FleetControl::new(
+        opts.port,
+        fleet_name,
+        fleet_id(&token_path.with_file_name("fleet-id"))?,
+        guard.clone(),
+        opts.handle.clone(),
+    ));
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
     let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
@@ -79,21 +95,24 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let workload = engine.workload();
     let mining = engine.mining();
     let weather = engine.weather();
-    // Simulated instances share this install's id: they never link.
-    let link = (!opts.sim).then(|| {
+    // Simulated instances share this install's id: they never link, unless
+    // they have a home of their own (and so their own id).
+    let link = (!opts.sim || opts.home.is_some()).then(|| {
         let path = token_path.with_file_name("fleet-password");
         let hub = crate::fleet_link::Hub::new(fleet.service_id().to_string(), crate::fleet::host_name(), path);
         let f = fleet.clone();
+        let extra = opts.dial.clone();
         crate::fleet_link::spawn_dialer(
             hub.clone(),
             move || f.fleet().map(|x| x.members()).unwrap_or_default(),
+            extra,
             opts.handle.clone(),
         );
         hub
     });
     let science = engine.science();
     // The shared room rides on the fleet links.
-    let sync = match (&link, hashheater_core::config::data_dir()) {
+    let sync = match (&link, data_dir.clone()) {
         (Some(hub), Some(dir)) => {
             Some(crate::room_sync::RoomSync::new(hub.clone(), dir, fleet.service_id(), crate::fleet::host_name()))
         }
@@ -134,17 +153,18 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).
-fn fleet_id() -> anyhow::Result<String> {
-    let path =
-        config::default_token_path().ok_or_else(|| anyhow::anyhow!("no config directory"))?.with_file_name("fleet-id");
-    if let Ok(id) = std::fs::read_to_string(&path) {
+fn fleet_id(path: &std::path::Path) -> anyhow::Result<String> {
+    if let Ok(id) = std::fs::read_to_string(path) {
         let id = id.trim();
         if id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Ok(id.to_string());
         }
     }
     let id = security::generate_token()[..8].to_string();
-    std::fs::write(&path, &id)?;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, &id)?;
     Ok(id)
 }
 

@@ -536,14 +536,33 @@ pub async fn dial(hub: Arc<Hub>, addr: String) -> anyhow::Result<()> {
 pub fn spawn_dialer(
     hub: Arc<Hub>,
     members: impl Fn() -> Vec<crate::fleet::Member> + Send + 'static,
+    extra: Vec<String>,
     handle: tokio::runtime::Handle,
 ) {
     let h2 = handle.clone();
+    // Extra addresses with a dial (and so a link) under way.
+    let busy: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
     handle.spawn(async move {
         loop {
             tokio::time::sleep(DIAL_EVERY).await;
             if !hub.has_password() {
                 continue;
+            }
+            // Addresses given by hand: their id is learned from the hello,
+            // so keep one dial per address (it lasts as long as its link).
+            for addr in &extra {
+                if !busy.lock().map(|mut b| b.insert(addr.clone())).unwrap_or(false) {
+                    continue;
+                }
+                let (hub, busy, addr) = (hub.clone(), busy.clone(), addr.clone());
+                h2.spawn(async move {
+                    if let Err(e) = dial(hub, addr.clone()).await {
+                        tracing::debug!("fleet link to {addr}: {e}");
+                    }
+                    if let Ok(mut b) = busy.lock() {
+                        b.remove(&addr);
+                    }
+                });
             }
             for m in members() {
                 let Some(id) = m.id.clone() else { continue };

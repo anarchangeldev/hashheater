@@ -232,6 +232,8 @@ fn serve(
         port,
         lan,
         handle: rt.handle().clone(),
+        home: None,
+        dial: Vec::new(),
     })?;
     let fleet = built.fleet.status();
 

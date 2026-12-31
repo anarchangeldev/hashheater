@@ -66,6 +66,8 @@ impl Core {
             port: port(),
             lan: false,
             handle: runtime.handle().clone(),
+            home: None,
+            dial: Vec::new(),
         })?;
         let router = built.router;
         runtime.spawn(async move {
