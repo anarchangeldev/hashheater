@@ -22,6 +22,9 @@
 //! | `DELETE /api/hue` | local + token | forget the bridge, stop polling |
 //! | `POST /api/hue/discover` | local + token | bridges found over mDNS |
 //! | `POST /api/hue/pair` | local + token | `{address}`: a private IPv4 address |
+//! | `GET /api/mqtt` | local + token | MQTT broker: address, user, connection; never the password |
+//! | `PUT /api/mqtt` | local + token | `{enabled, host, port, user?, password?}`: this machine or a private IPv4 address |
+//! | `DELETE /api/mqtt` | local + token | forget the broker, take the device out of Home Assistant |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
@@ -39,6 +42,7 @@
 mod api {
     pub(crate) mod fleet;
     pub(crate) mod hue;
+    pub(crate) mod mqtt;
     pub(crate) mod records;
     pub(crate) mod settings;
     pub(crate) mod work;
@@ -56,6 +60,7 @@ pub mod join;
 pub mod lan;
 pub mod link;
 mod log;
+pub mod mqtt;
 pub mod room_sync;
 pub mod security;
 
@@ -97,7 +102,7 @@ impl UiSource {
     }
 }
 
-use api::{fleet::*, hue::*, records::*, settings::*, work::*};
+use api::{fleet::*, hue::*, mqtt::*, records::*, settings::*, work::*};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -146,6 +151,8 @@ pub struct AppState {
     pub joining: Arc<fleet_join::JoinDesk>,
     /// The shared room (with a fleet hub).
     pub sync: Option<Arc<room_sync::RoomSync>>,
+    /// The MQTT broker and the connection to it (`None` for simulated instances).
+    pub mqtt: Option<mqtt::Mqtt>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -184,6 +191,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/hue", get(hue_status).patch(hue_change).delete(hue_forget))
         .route("/api/hue/discover", post(hue_discover))
         .route("/api/hue/pair", post(hue_pair))
+        .route("/api/mqtt", get(get_mqtt).put(put_mqtt).delete(forget_mqtt))
         .route("/metrics", get(metrics));
 
     let app = match ui {
@@ -314,6 +322,7 @@ mod tests {
             join_desk: Default::default(),
             joining: Default::default(),
             sync: None,
+            mqtt: Some(Default::default()),
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),
@@ -603,7 +612,7 @@ mod tests {
     #[tokio::test]
     async fn whatever_changes_something_or_tells_a_secret_needs_the_token() {
         let app = router(state_with_snapshot(), UiSource::None);
-        let secret = ["/api/fleet/password", "/api/hue"];
+        let secret = ["/api/fleet/password", "/api/hue", "/api/mqtt"];
         let guarded = |(method, path): &(&str, String)| *method != "GET" || secret.contains(&path.as_str());
         let guarded: Vec<_> = routes().into_iter().filter(guarded).collect();
         assert!(guarded.len() > 20, "the routes were found: {}", guarded.len());
@@ -645,8 +654,33 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn lan_peers_see_nothing_private_anywhere() {
+    /// What no other machine may ever be shown, as [`private_state`] plants it.
+    const PRIVATE: [&str; 20] = [
+        "0123456789abcdef",
+        "\"people\":3",
+        "\"cat\":true",
+        "secret-game",
+        "hidden-launcher",
+        "de:ad:be:ef",
+        "4.6271",
+        "Secret-Town",
+        "12.3456",
+        "65.4321",
+        "someone",
+        // Philips Hue: the bridge, its thermometer.
+        "hue:",
+        "Hue sensor",
+        "sensor-marker",
+        "19.8765",
+        "192.168.77.77",
+        "001788fffe0b1d9e",
+        "hue-key-marker",
+        "hue-room-marker",
+        "5c5c5c5c",
+    ];
+
+    /// A machine full of private things, its scratch folder and its fleet password.
+    fn private_state() -> (AppState, PathBuf, String) {
         let mut state = state_with_snapshot();
         let private = |c: &mut Config| {
             c.workload.folding.user = "folder-me".into();
@@ -708,7 +742,13 @@ mod tests {
         let password = link::Password::generate();
         hub.use_password(&password).unwrap();
         state.link = Some(hub);
-        let password = password.display();
+
+        (state, dir, password.display())
+    }
+
+    #[tokio::test]
+    async fn lan_peers_see_nothing_private_anywhere() {
+        let (state, dir, password) = private_state();
         let app = router(state, UiSource::None);
         let routes = routes();
         assert!(routes.len() > 30 && routes.contains(&("GET", "/api/snapshot".into())), "{routes:?}");
@@ -718,30 +758,7 @@ mod tests {
                 assert_eq!(status, StatusCode::OK, "{method} {route}: {body}");
             }
             let flat = body.replace(' ', "");
-            for bad in [
-                password.as_str(),
-                "0123456789abcdef",
-                "\"people\":3",
-                "\"cat\":true",
-                "secret-game",
-                "hidden-launcher",
-                "de:ad:be:ef",
-                "4.6271",
-                "Secret-Town",
-                "12.3456",
-                "65.4321",
-                "someone",
-                // Philips Hue: the bridge, its thermometer.
-                "hue:",
-                "Hue sensor",
-                "sensor-marker",
-                "19.8765",
-                "192.168.77.77",
-                "001788fffe0b1d9e",
-                "hue-key-marker",
-                "hue-room-marker",
-                "5c5c5c5c",
-            ] {
+            for bad in PRIVATE.into_iter().chain([password.as_str()]) {
                 assert!(!flat.contains(bad), "{method} {route} shows {bad} to the LAN: {body}");
             }
         }
@@ -1394,5 +1411,186 @@ mod tests {
         let (st, _) = call(app, req(Some(&format!("Bearer {}", "x".repeat(48))))).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(state.settings.read(|c| c.room.target_c), 21.0);
+    }
+
+    fn mqtt_call(method: &str, address: &str, body: serde_json::Value) -> HttpRequest<Body> {
+        from(address, with_token(method, "/api/mqtt", body))
+    }
+
+    #[tokio::test]
+    async fn the_broker_is_set_shown_and_forgotten_on_this_machine_only() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let app = router(state, UiSource::None);
+        let broker =
+            json!({ "enabled": false, "host": "192.168.1.5", "port": 1883, "user": "heater", "password": "pw-marker" });
+
+        for method in ["GET", "PUT", "DELETE"] {
+            let (status, body) = call(app.clone(), mqtt_call(method, "192.168.1.30", broker.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method}: {body}");
+        }
+        assert_eq!(mqtt.setup(), None, "nothing was set from elsewhere");
+
+        let (status, set) = call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker)).await;
+        let (_, shown) = call(app.clone(), mqtt_call("GET", "127.0.0.1", json!({}))).await;
+
+        assert_eq!(status, StatusCode::OK, "{set}");
+        assert_eq!(set, shown);
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        let expected = json!({
+            "enabled": false, "host": "192.168.1.5", "port": 1883, "user": "heater", "password_set": true,
+            "link": "off", "error": null, "left_behind": false,
+        });
+        assert_eq!(shown, expected, "where and who, never the password");
+        for method in ["GET", "PUT", "DELETE"] {
+            let (status, body) = call(app.clone(), mqtt_call(method, "192.168.1.30", json!({}))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+            assert!(!body.contains("192.168.1.5") && !body.contains("heater"), "{method}: {body}");
+        }
+
+        let (status, forgotten) = call(app, mqtt_call("DELETE", "127.0.0.1", json!({}))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(forgotten.contains(r#""host":null"#) && forgotten.contains(r#""password_set":false"#), "{forgotten}");
+        assert_eq!(mqtt.setup(), None);
+    }
+
+    #[tokio::test]
+    async fn a_saved_broker_password_stays_with_the_broker_and_user_it_was_typed_for() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let app = router(state, UiSource::None);
+        let broker = |host: &str, user: &str| json!({ "enabled": true, "host": host, "port": 1, "user": user });
+        let mut typed = broker("127.0.0.1", "heater");
+        typed["password"] = "pw-marker".into();
+        let password = || mqtt.setup().unwrap().password;
+
+        call(app.clone(), mqtt_call("PUT", "127.0.0.1", typed.clone())).await;
+        let mut off = broker("127.0.0.1", "heater");
+        off["enabled"] = false.into();
+        call(app.clone(), mqtt_call("PUT", "127.0.0.1", off)).await;
+        assert_eq!(
+            (password().as_str(), mqtt.setup().unwrap().enabled),
+            ("pw-marker", false),
+            "turning it off keeps it"
+        );
+
+        for (host, user) in [("192.168.1.9", "heater"), ("127.0.0.1", "somebody-else")] {
+            call(app.clone(), mqtt_call("PUT", "127.0.0.1", typed.clone())).await;
+            let (status, _) = call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker(host, user))).await;
+            assert_eq!((status, password().as_str()), (StatusCode::OK, ""), "{host} as {user} must not get it");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_emptied_broker_password_is_gone() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let app = router(state, UiSource::None);
+        let broker = |password: &str| json!({ "enabled": false, "host": "127.0.0.1", "port": 1, "user": "heater", "password": password });
+
+        call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker("pw-marker"))).await;
+        let (status, shown) = call(app, mqtt_call("PUT", "127.0.0.1", broker(""))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(shown.contains(r#""password_set":false"#), "{shown}");
+        assert_eq!(mqtt.setup().unwrap().password, "");
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_broker_that_is_gone_says_the_machine_is_still_in_home_assistant() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (_stop, asked) = tokio::sync::watch::channel(false);
+        let names = mqtt::payload::Names { id: "0a1b2c3d".into(), machine: "test-pc".into() };
+        tokio::spawn(mqtt::publish::run(
+            mqtt.clone(),
+            names,
+            state.latest.clone(),
+            std::time::Duration::from_secs(30),
+            asked,
+        ));
+        let app = router(state, UiSource::None);
+        let broker = json!({ "enabled": true, "host": "127.0.0.1", "port": nobody });
+        let (_, set) = call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker)).await;
+        assert!(set.contains(r#""left_behind":false"#), "{set}");
+        while mqtt.status().link != mqtt::Link::Failed(mqtt::Why::Unreachable) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let (status, forgotten) = call(app, mqtt_call("DELETE", "127.0.0.1", json!({}))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(forgotten.contains(r#""left_behind":true"#) && forgotten.contains(r#""host":null"#), "{forgotten}");
+    }
+
+    #[tokio::test]
+    async fn a_broker_away_from_home_is_refused() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let app = router(state, UiSource::None);
+
+        for host in ["8.8.8.8", "broker.example.org", "100.64.0.1", ""] {
+            let broker = json!({ "enabled": true, "host": host, "port": 1883 });
+            let (status, why) = call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{host}: {why}");
+            assert!(why.contains("home network") || why.contains("IPv4"), "{why}");
+        }
+        assert_eq!(mqtt.setup(), None);
+    }
+
+    #[tokio::test]
+    async fn a_simulated_run_has_no_broker() {
+        let state = AppState { mqtt: None, ..state_with_snapshot() };
+        let app = router(state, UiSource::None);
+
+        for method in ["GET", "PUT", "DELETE"] {
+            let broker = json!({ "enabled": true, "host": "127.0.0.1", "port": 1883 });
+            assert_eq!(
+                call(app.clone(), mqtt_call(method, "127.0.0.1", broker.clone())).await.0,
+                StatusCode::NOT_FOUND
+            );
+            let (status, why) = call(app.clone(), mqtt_call(method, "192.168.1.30", broker)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method}: another machine isn't told that it is simulated");
+            assert!(!why.contains("simulated"), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_broker_hears_nothing_private() {
+        use mqtt::publish::tests::Broker;
+        let (state, dir, password) = private_state();
+        let mut snapshot = state.latest.borrow().clone().unwrap().as_ref().clone();
+        snapshot.workload = state.workload.lock().unwrap().status();
+        let here = serde_json::to_string(&snapshot).unwrap();
+        for planted in ["\"people\":3", "\"cat\":true", "someone", "hue:sensor-marker", "19.8765"] {
+            assert!(here.contains(planted), "{planted} is in what the publisher reads");
+        }
+        let (_snapshot, latest) = tokio::sync::watch::channel(Some(Arc::new(snapshot)));
+        let broker = Broker::start().await;
+        let mqtt = state.mqtt.clone().unwrap();
+        mqtt.set(Some(broker.setup())).unwrap();
+        let names = mqtt::payload::Names { id: "0a1b2c3d".into(), machine: "test-pc".into() };
+        let (_stop, asked) = tokio::sync::watch::channel(false);
+        tokio::spawn(mqtt::publish::run(mqtt, names, latest, std::time::Duration::from_millis(20), asked));
+
+        broker.until("a state", |p| p.iter().any(|(topic, ..)| topic.ends_with("/state"))).await;
+
+        let published = broker.published();
+        assert!(published.iter().any(|(_, payload, _)| payload.contains("failed to start")), "why it stopped is told");
+        for (topic, payload, _) in &published {
+            let flat = format!("{topic} {payload}").replace(' ', "");
+            for bad in
+                PRIVATE.into_iter().chain([password.as_str(), "broker-pw-marker", "127.0.0.1", "people", "cat\""])
+            {
+                assert!(!flat.contains(bad), "{topic} tells the broker {bad}: {payload}");
+            }
+        }
+        // Nor do this machine's own answers say the password, or another machine's anything at all.
+        let app = router(state, UiSource::None);
+        let (_, shown) = call(app.clone(), mqtt_call("GET", "127.0.0.1", json!({}))).await;
+        assert!(shown.contains("\"user\":\"heater\"") && !shown.contains("broker-pw-marker"), "{shown}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

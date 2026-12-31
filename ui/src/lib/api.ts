@@ -349,6 +349,30 @@ export const forgetHue = async (): Promise<HueStatus> => (await call('DELETE', '
 
 /** Change only the named room fields. */
 export const patchRoom = async (change: Record<string, unknown>): Promise<unknown> => (await call('PATCH', '/api/room', change)).json()
+/** The MQTT broker of this machine, as its own pages may see it (never the password). */
+export interface MqttStatus {
+  enabled: boolean
+  host: string | null
+  port: number | null
+  user: string | null
+  password_set: boolean
+  link: 'off' | 'connecting' | 'connected' | 'failed'
+  error: string | null
+  /** The broker could not be told to take this machine out of Home Assistant. */
+  left_behind: boolean
+}
+/** `password` left out keeps the saved one, as long as broker and user stay the same; empty clears it. */
+export interface MqttChange {
+  enabled: boolean
+  host: string
+  port: number
+  user: string
+  password?: string
+}
+// With the token, also to read: where the broker is is this machine's business.
+export const getMqtt = async (): Promise<MqttStatus> => (await call('GET', '/api/mqtt', undefined, true)).json()
+export const setMqtt = async (change: MqttChange): Promise<MqttStatus> => (await call('PUT', '/api/mqtt', change)).json()
+export const forgetMqtt = async (): Promise<MqttStatus> => (await call('DELETE', '/api/mqtt')).json()
 export const getWeather = async (): Promise<WeatherStatus> => (await call('GET', '/api/weather')).json()
 /** City search through Open-Meteo's geocoding (only when you search). */
 export async function searchPlace(name: string): Promise<{ name: string; country?: string; admin1?: string; latitude: number; longitude: number }[]> {
