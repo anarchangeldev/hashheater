@@ -103,7 +103,6 @@
         </select>
       </label>
     </div>
-    <p class="muted small">Spot prices (ENTSO-E, OTE, aWATTar, Nord Pool…) and time-of-use tariffs are coming.</p>
   </section>
 
   {#if settings.pc}
