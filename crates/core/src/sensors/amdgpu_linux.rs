@@ -30,6 +30,11 @@ fn max_temp_c(hwmon: &Path) -> Option<f64> {
         .reduce(f64::max)
 }
 
+/// Graphics inside the processor: only those have a northbridge voltage.
+fn is_in_the_cpu(hwmon: &Path) -> bool {
+    fs::read_to_string(hwmon.join("in1_label")).is_ok_and(|l| l.trim() == "vddnb")
+}
+
 /// The amdgpu hwmon directory (there can be several hwmon entries).
 fn find_hwmon(device: &Path) -> Option<PathBuf> {
     fs::read_dir(device.join("hwmon"))
@@ -64,6 +69,38 @@ fn find_cards() -> Vec<Card> {
     cards
 }
 
+impl Card {
+    /// The card and, when it is a part of the processor, the processor: the
+    /// driver then tells what the whole chip draws.
+    fn sample(&self) -> (DeviceSample, Option<DeviceSample>) {
+        let mut gpu =
+            DeviceSample::new(format!("amdgpu:{}", self.name), DeviceKind::Gpu, format!("AMD GPU ({})", self.name));
+        gpu.load_pct = read_num(&self.device.join("gpu_busy_percent"));
+        let Some(h) = &self.hwmon else { return (gpu, None) };
+
+        // Hottest of edge / junction / memory — junction is the one that throttles.
+        gpu.temp_c = max_temp_c(h).map(Reading::measured);
+        if let (Some(pwm), Some(max)) = (read_num(&h.join("pwm1")), read_num(&h.join("pwm1_max"))) {
+            if max > 0.0 {
+                gpu.fan_pct = Some(pwm / max * 100.0);
+            }
+        }
+        // Newer kernels expose power1_average, some only power1_input (µW).
+        let uw = read_num(&h.join("power1_average")).or_else(|| read_num(&h.join("power1_input")));
+        let power_w = uw.map(|uw| Reading::measured(uw / 1e6));
+        if is_in_the_cpu(h) {
+            // Merged into the CPU provider's device, in place of its estimate.
+            let cpu = DeviceSample { power_w, ..DeviceSample::new("cpu", DeviceKind::Cpu, "CPU") };
+
+            return (gpu, Some(cpu));
+        }
+        gpu.power_w = power_w;
+        gpu.power_limit_w = read_num(&h.join("power1_cap")).map(|uw| uw / 1e6);
+
+        (gpu, None)
+    }
+}
+
 impl SensorProvider for AmdGpuSysfsProvider {
     fn id(&self) -> &'static str {
         "amdgpu"
@@ -84,29 +121,46 @@ impl SensorProvider for AmdGpuSysfsProvider {
         let mut out = Vec::new();
         // Looked up every time: cards come, go and get another hwmon number.
         for c in &find_cards() {
-            let mut s =
-                DeviceSample::new(format!("amdgpu:{}", c.name), DeviceKind::Gpu, format!("AMD GPU ({})", c.name));
-            s.load_pct = read_num(&c.device.join("gpu_busy_percent"));
-            if let Some(h) = &c.hwmon {
-                // Newer kernels expose power1_average, some only power1_input (µW).
-                let p = read_num(&h.join("power1_average")).or_else(|| read_num(&h.join("power1_input")));
-                s.power_w = p.map(|uw| Reading::measured(uw / 1e6));
-                // Hottest of edge / junction / memory — junction is the one that throttles.
-                s.temp_c = max_temp_c(h).map(Reading::measured);
-                s.power_limit_w = read_num(&h.join("power1_cap")).map(|uw| uw / 1e6);
-                if let (Some(pwm), Some(max)) = (read_num(&h.join("pwm1")), read_num(&h.join("pwm1_max"))) {
-                    if max > 0.0 {
-                        s.fan_pct = Some(pwm / max * 100.0);
-                    }
-                }
-            }
+            let (s, whole_chip) = c.sample();
             // A card that sleeps may not say how warm it is. It isn't heating,
             // so that mustn't stop another card.
             if s.temp_c.is_none() && is_asleep(&c.device) {
                 continue;
             }
             out.push(s);
+            out.extend(whole_chip);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(tag: &str, files: &[(&str, &str)]) -> (Card, PathBuf) {
+        let hwmon = std::env::temp_dir().join(format!("hh-amdgpu-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&hwmon).unwrap();
+        for (name, value) in files {
+            fs::write(hwmon.join(name), format!("{value}\n")).unwrap();
+        }
+        (Card { name: "card0".into(), device: hwmon.clone(), hwmon: Some(hwmon.clone()) }, hwmon)
+    }
+
+    #[test]
+    fn graphics_inside_the_processor_are_not_counted_twice() {
+        let common = [("power1_average", "42000000"), ("temp1_input", "55000"), ("in0_label", "vddgfx")];
+
+        let (own, dir) = card("own", &common);
+        let (gpu, cpu) = own.sample();
+        assert_eq!(gpu.power_w, Some(Reading::measured(42.0)));
+        assert!(cpu.is_none(), "a card of its own says nothing about the processor");
+        fs::remove_dir_all(dir).unwrap();
+
+        let (inside, dir) = card("inside", &[&common[..], &[("in1_label", "vddnb")]].concat());
+        let (gpu, cpu) = inside.sample();
+        assert_eq!((gpu.power_w, gpu.temp_c), (None, Some(Reading::measured(55.0))));
+        assert_eq!(cpu.map(|c| (c.id, c.power_w)), Some(("cpu".into(), Some(Reading::measured(42.0)))));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -214,12 +214,12 @@ impl SensorHub {
         let mut providers: Vec<Box<dyn SensorProvider>> = Vec::new();
         #[cfg(feature = "nvidia")]
         providers.push(Box::new(nvidia::NvmlProvider::default()));
-        #[cfg(target_os = "linux")]
-        providers.push(Box::new(amdgpu_linux::AmdGpuSysfsProvider));
         providers.push(Box::new(cpu::CpuProvider::default()));
         // After the CPU provider, so its measured power replaces the estimate.
         #[cfg(windows)]
         providers.push(Box::new(lhm::LhmProvider::default()));
+        #[cfg(target_os = "linux")]
+        providers.push(Box::new(amdgpu_linux::AmdGpuSysfsProvider));
         #[cfg(target_os = "linux")]
         providers.push(Box::new(hwmon_linux::HwmonCpuProvider::default()));
         #[cfg(target_os = "macos")]
