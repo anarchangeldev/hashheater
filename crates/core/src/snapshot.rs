@@ -150,7 +150,8 @@ impl Snapshot {
     }
 
     /// `room_c` is the current room temperature: measured if a thermometer
-    /// is available, otherwise the model's own estimate.
+    /// is available, otherwise the model's own estimate. `others_w` is the heat
+    /// of the room's other machines; `peers` lists those found without a fleet.
     #[allow(clippy::too_many_arguments)] // one place builds it; a struct would only rename them
     pub fn build(
         ts: f64,
@@ -161,11 +162,12 @@ impl Snapshot {
         room_c: f64,
         activity: RoomActivity,
         peers: &[RoomPeer],
+        others_w: f64,
     ) -> Self {
         let heat = heat::summarize(&devices, &config.heat);
         let r = &config.room;
         let mut th = r.thermal(activity);
-        th.add("fleet", peers.iter().map(|p| p.heat_w).sum());
+        th.add("fleet", others_w);
         let rs = &config.room_sensor;
         let sensor_estimate = rs.sensor_id.as_ref().and_then(|id| {
             find_temperature(&devices, id).map(|(label, sensor_c)| SensorEstimate {
@@ -177,11 +179,10 @@ impl Snapshot {
             })
         });
         let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
-        // The same without people and the cat, for other machines.
         // The same without people, the cat and the learned offset, for other machines.
         let public = {
             let mut th = r.thermal_described(RoomActivity { people: 0, cat: false, ..activity });
-            th.add("fleet", peers.iter().map(|p| p.heat_w).sum());
+            th.add("fleet", others_w);
             th
         };
         let network_forecast = (activity.people > 0 || activity.cat || r.learned.offset_c != 0.0).then(|| {
@@ -235,7 +236,7 @@ mod tests {
         use crate::config::{Config, RoomActivity};
         let cfg = Config::default();
         let act = RoomActivity { people: 2, cat: true, space_heater: true, ..Default::default() };
-        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[]);
+        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
         assert!(s.room.other_heat_w > 2000.0);
         let r = s.redacted_for_network();
         assert_eq!(r.room.activity.people, 0);
@@ -250,7 +251,7 @@ mod tests {
         let cfg = Config::default();
         let lan = |people: u8, cat: bool| {
             let act = RoomActivity { people, cat, space_heater: true, ..Default::default() };
-            let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[]);
+            let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
             serde_json::to_value(s.redacted_for_network().forecast).unwrap()
         };
         let empty = lan(0, false);
@@ -259,8 +260,8 @@ mod tests {
         }
         // Here, the real forecast still counts them.
         let act = RoomActivity { people: 3, ..Default::default() };
-        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[]);
-        let none = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, RoomActivity::default(), &[]);
+        let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
+        let none = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, RoomActivity::default(), &[], 0.0);
         assert!(s.forecast.equilibrium_c > none.forecast.equilibrium_c);
     }
 
@@ -268,7 +269,8 @@ mod tests {
     fn folding_identity_is_shown_to_the_network() {
         use crate::config::{Config, RoomActivity};
         use crate::workload::{ClientIdentity, Mode, ModeInfo};
-        let mut s = Snapshot::build(0.0, false, vec![], vec![], &Config::default(), 20.0, RoomActivity::default(), &[]);
+        let mut s =
+            Snapshot::build(0.0, false, vec![], vec![], &Config::default(), 20.0, RoomActivity::default(), &[], 0.0);
         s.workload.modes.push(ModeInfo {
             mode: Mode::Science,
             availability: crate::sensors::Availability::Available,

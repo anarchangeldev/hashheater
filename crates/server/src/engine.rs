@@ -379,7 +379,8 @@ impl Engine {
         let mut thermal = config.room.thermal(activity);
         let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
         let peers = if fleet.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
-        thermal.add("fleet", if fleet.is_some() { self.sync_others_w } else { peers.iter().map(|p| p.heat_w).sum() });
+        let others_w = if fleet.is_some() { self.sync_others_w } else { peers.iter().map(|p| p.heat_w).sum() };
+        thermal.add("fleet", others_w);
         let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
         self.last_heat_w = pc_heat.value;
 
@@ -406,7 +407,7 @@ impl Engine {
 
         self.note_switches(carried, activity, room_c, fleet.as_ref(), ts);
         let workload = self.tick_workload(&devices, pc_heat, &config, dt, now, ts);
-        let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, room_c, activity, &peers);
+        let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, room_c, activity, &peers, others_w);
         if let Some(w) = workload {
             snap.workload = w;
         }

@@ -188,6 +188,18 @@ impl RoomSync {
         }
     }
 
+    /// This instance ends: the others stop counting its heat at once. True
+    /// when there was somebody to tell.
+    pub fn goodbye(&self) -> bool {
+        let Ok(i) = self.inner.lock() else { return false };
+        let out = i.r.goodbye(false);
+        drop(i);
+        let told = !out.is_empty();
+        self.send(out);
+
+        told
+    }
+
     fn receive(&self, from: &str, bytes: &[u8]) {
         let Some(msg) = std::str::from_utf8(bytes).ok().and_then(Msg::parse) else { return };
         let out = match self.inner.lock() {

@@ -257,6 +257,7 @@ mod tests {
             20.0,
             Default::default(),
             &[],
+            0.0,
         );
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
@@ -558,6 +559,7 @@ mod tests {
             20.0,
             activity,
             &[],
+            0.0,
         );
         assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));

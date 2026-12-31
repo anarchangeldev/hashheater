@@ -48,6 +48,7 @@ pub struct Built {
 pub struct Running {
     pub fleet: Arc<crate::lan::FleetControl>,
     engine: crate::engine::EngineThread,
+    sync: Option<Arc<crate::room_sync::RoomSync>>,
 }
 
 impl Running {
@@ -59,6 +60,10 @@ impl Running {
     /// First what heats, then the fleet. Takes a second or two.
     pub fn stop(self) {
         self.engine.stop();
+        if self.sync.is_some_and(|s| s.goodbye()) {
+            // A moment for it to go out before the links end.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
         self.fleet.close();
     }
 }
@@ -166,7 +171,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         // `--lan` is explicit consent for the networks we're on now (this run only).
         fleet.set_enabled(true, crate::lan::Approve::AllHere);
     }
-    Ok(Built { router, db_path, token_path, token, running: Running { fleet, engine }, sync, link })
+    Ok(Built { router, db_path, token_path, token, running: Running { fleet, engine, sync: sync.clone() }, sync, link })
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).

@@ -16,7 +16,7 @@ struct Machine {
     home: PathBuf,
     sync: Arc<RoomSync>,
     hub: Arc<Hub>,
-    _running: app::Running,
+    running: Option<app::Running>,
 }
 
 impl Machine {
@@ -45,7 +45,7 @@ impl Machine {
             home,
             sync: built.sync.unwrap(),
             hub: built.link.unwrap(),
-            _running: built.running,
+            running: Some(built.running),
         };
         m.until("its first snapshot", |m| m.try_get("/api/snapshot").is_some()).await;
         m
@@ -262,7 +262,7 @@ async fn refused(m: &Machine, addr: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_joins_with_six_digits_and_moves_in() {
     let a = Machine::start("ja", &[]).await;
-    let (b, c) = (Machine::start("jb", &[&a]).await, Machine::start("jc", &[&a]).await);
+    let (mut b, c) = (Machine::start("jb", &[&a]).await, Machine::start("jc", &[&a]).await);
     a.patch_room(json!({ "name": "Office", "target_c": 21.5 }));
     b.patch_room(json!({ "name": "Office", "target_c": 19.0 }));
     let why = refused(&b, &a.addr.to_string()).await;
@@ -290,6 +290,15 @@ async fn a_machine_joins_with_six_digits_and_moves_in() {
     let end = join(&c, &a, "reject").await;
     assert!(matches!(end, JoinState::Failed { .. }), "{end:?}");
     assert!(!c.hub.has_password());
+
+    // B is closed: its heat is gone at once, not when A stops waiting for it.
+    let others_w = |a: &Machine| a.room()["other_heat_w"].as_f64().unwrap();
+    a.until("B's heat", |a| others_w(a) > 1.0).await;
+    let running = b.running.take().unwrap();
+    tokio::task::spawn_blocking(|| running.stop()).await.unwrap();
+    let closed = Instant::now();
+    a.until("no heat from B", |a| others_w(a) == 0.0).await;
+    assert!(closed.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

@@ -563,6 +563,9 @@ impl App {
         if s.room.activity.space_heater {
             dims_line.push(format!("  🔥 heater +{:.0} W", watts("space_heater")).fg(EMBER_2));
         }
+        if watts("fleet") >= 1.0 {
+            dims_line.push(format!("  🖥 others +{:.0} W", watts("fleet")).fg(MUTED));
+        }
         f.render_widget(Line::from(dims_line), dims);
 
         // Chart
@@ -720,7 +723,7 @@ mod tests {
         hub.poll();
         let devices = hub.poll();
         let snap =
-            Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.5, Default::default(), &[]);
+            Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.5, Default::default(), &[], 0.0);
         let (_tx, latest) = tokio::sync::watch::channel(None);
         App {
             latest,

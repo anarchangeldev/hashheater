@@ -202,6 +202,8 @@
             <div class="small muted">Away: this machine heats no room right now (Settings → Room).</div>
           {:else if snap.room.peers?.length}
             <div class="small muted">Also heating this room: {snap.room.peers.map((p) => `${p.name} ${Math.round(p.heat_w)} W`).join(', ')}</div>
+          {:else if watts('fleet') >= 1}
+            <div class="small muted">🖥️ Other computers in this room +{Math.round(watts('fleet'))} W</div>
           {/if}
           {#if snap.room.activity}
             <div class="acts">
