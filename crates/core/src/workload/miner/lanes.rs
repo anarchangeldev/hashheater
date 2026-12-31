@@ -42,11 +42,6 @@ pub(super) fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(s).min(LANE_RETRY_MAX)
 }
 
-/// How long after the last game closed mining starts again.
-fn resume_after(gaming: &crate::workload::gaming::GamePause) -> Duration {
-    Duration::from_secs_f64(gaming.resume_after_s.clamp(0.0, 3600.0))
-}
-
 impl MiningWorkload {
     pub fn new(source: MiningSource) -> Self {
         let ctx = Arc::new(Mutex::new(source()));
@@ -160,7 +155,7 @@ impl MiningWorkload {
         let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
         // Look at running programs only while Mining is on.
         self.games.want(if self.on { Some(&gaming) } else { None });
-        let resume_after = resume_after(&gaming);
+        let resume_after = gaming.resume_after();
         let game = if gaming.enabled { self.games.game() } else { None };
         // Until the watcher has looked once, "no game" means "don't know yet".
         let known = !gaming.enabled || !self.on || self.games.scanned();
@@ -273,7 +268,7 @@ impl Workload for MiningWorkload {
         if !self.gate.paused() {
             let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
             if let Some(g) = crate::workload::gaming::scan_once(&gaming) {
-                let resume_after = resume_after(&gaming);
+                let resume_after = gaming.resume_after();
                 if let Some(crate::workload::gaming::GateChange::Paused(g)) =
                     self.gate.update(Some(g), resume_after, Instant::now())
                 {
@@ -346,7 +341,7 @@ impl Workload for MiningWorkload {
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
         let now = Instant::now();
-        let resume_after = resume_after(&self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default());
+        let resume_after = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default().resume_after();
         let paused = (self.on && self.gate.paused()).then(|| GamePaused {
             game: self.games.game().or_else(|| self.gate.game().map(str::to_string)),
             resume_in_s: self.gate.resume_in(resume_after, now),
