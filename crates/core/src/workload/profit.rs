@@ -151,10 +151,32 @@ pub struct Quotes {
 }
 
 impl Quotes {
+    /// These, with what is missing taken from the last ones: one failed
+    /// request must not make a profile look worthless. `complete`: how long
+    /// ago everything arrived. Three missed refreshes and the old ones go.
+    fn or_last(mut self, last: Quotes, complete: Duration, wanted: &Wanted) -> Quotes {
+        if complete > wanted.refresh * 3 {
+            return self;
+        }
+        fill(&mut self.rates, last.rates, |a, b| a.0 == b.0);
+        fill(&mut self.kryptex, last.kryptex, |a, b| a.0 == b.0);
+        fill(&mut self.coin_prices, last.coin_prices, |a, b| a.0 == b.0);
+        self.fetched = self.fetched.or(last.fetched);
+        self.btc_price = self.btc_price.or(last.btc_price);
+
+        self
+    }
+
     pub fn rate(&self, pool: Pool, algorithm: &str) -> Option<f64> {
         let a = norm(algorithm);
         self.rates.iter().find(|(p, n, _)| *p == pool && *n == a).map(|(_, _, r)| *r)
     }
+}
+
+/// Add those of `last` that `now` has nothing for.
+fn fill<T>(now: &mut Vec<T>, last: Vec<T>, same: impl Fn(&T, &T) -> bool) {
+    let missing: Vec<T> = last.into_iter().filter(|l| !now.iter().any(|n| same(n, l))).collect();
+    now.extend(missing);
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -575,6 +597,9 @@ impl PriceFeed {
         }
         let spawn = {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.wanted.currency != w.currency {
+                s.quotes = Quotes::default();
+            }
             s.wanted = w;
             let spawn = s.wanted.any() && !s.running;
             if spawn {
@@ -612,6 +637,7 @@ impl Drop for PriceFeed {
 
 fn feed_loop(state: Arc<Mutex<FeedState>>, alive: Arc<AtomicBool>, fetch: Fetch) {
     let mut last: Option<(Instant, Wanted, bool)> = None; // when, for what, ok
+    let mut complete = Instant::now();
     loop {
         let wanted = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -631,12 +657,13 @@ fn feed_loop(state: Arc<Mutex<FeedState>>, alive: Arc<AtomicBool>, fetch: Fetch)
         if due {
             let q = fetch_quotes(&wanted, fetch.as_ref());
             let ok = q.error.is_none();
+            if ok {
+                complete = Instant::now();
+            }
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            if q.fetched.is_some() {
-                s.quotes = q;
-            } else {
-                // Keep the old prices; just remember the error.
-                s.quotes.error = q.error;
+            // Asked in a currency nobody wants any more: ask again.
+            if s.wanted.currency == wanted.currency {
+                s.quotes = q.or_last(std::mem::take(&mut s.quotes), complete.elapsed(), &wanted);
             }
             last = Some((Instant::now(), wanted, ok));
         }
@@ -1104,6 +1131,70 @@ mod tests {
     fn cfg_with(revenue: Revenue) -> MiningConfig {
         let p = super::super::miner::MinerProfile { id: "p".into(), revenue, ..Default::default() };
         MiningConfig { profiles: vec![p], ..Default::default() }
+    }
+
+    /// Ask the feed again with a slightly changed refresh and wait for its answer.
+    fn fetched_again(feed: &PriceFeed, cfg: &MiningConfig, currency: &str, refresh_min: f64) -> Quotes {
+        let before = feed.quotes().error;
+        feed.want(cfg, currency, refresh_min);
+        let t = Instant::now();
+        while feed.quotes().error == before {
+            assert!(t.elapsed() < Duration::from_secs(5), "no new answer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        feed.quotes()
+    }
+
+    #[test]
+    fn one_source_failing_once_keeps_its_last_prices() {
+        let down = Arc::new(Mutex::new(""));
+        let (is_down, all) = (Arc::clone(&down), fake_fetch(Arc::default()));
+        let feed = PriceFeed::with_fetcher(Arc::new(move |url: &str| {
+            let down = *is_down.lock().unwrap();
+            if !down.is_empty() && url.contains(down) {
+                return Err(format!("{down} timeout"));
+            }
+            all(url)
+        }));
+        let earns = |revenue: Revenue| super::super::miner::MinerProfile { revenue, ..Default::default() };
+        let cfg = MiningConfig {
+            profiles: vec![
+                earns(Revenue::NiceHash { algorithm: "kawpow".into() }),
+                earns(Revenue::Zpool { algorithm: "kawpow".into() }),
+            ],
+            ..Default::default()
+        };
+        feed.want(&cfg, "CZK", 10.0);
+        let t = Instant::now();
+        while feed.quotes().fetched.is_none() {
+            assert!(t.elapsed() < Duration::from_secs(5), "no prices");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let first = feed.quotes();
+        assert!(first.error.is_none() && first.rate(Pool::NiceHash, "kawpow").is_some(), "{:?}", first.error);
+
+        *down.lock().unwrap() = "nicehash";
+        let q = fetched_again(&feed, &cfg, "CZK", 11.0);
+        assert_eq!(q.rate(Pool::NiceHash, "kawpow"), first.rate(Pool::NiceHash, "kawpow"));
+        assert!(q.error.is_some_and(|e| e.contains("nicehash timeout")), "and says so");
+
+        *down.lock().unwrap() = "coingecko";
+        assert_eq!(fetched_again(&feed, &cfg, "CZK", 12.0).btc_price, first.btc_price);
+
+        // The last price in another currency is no price at all.
+        *down.lock().unwrap() = "coingecko.com";
+        assert_eq!(fetched_again(&feed, &cfg, "EUR", 12.0).btc_price, None);
+    }
+
+    #[test]
+    fn prices_of_a_source_that_stays_down_run_out() {
+        let old =
+            Quotes { btc_price: Some(2e6), rates: vec![(Pool::Zpool, "kawpow".into(), 1.0)], ..Default::default() };
+        let partly = || Quotes { btc_price: Some(3e6), ..Default::default() };
+        let wanted = Wanted { refresh: Duration::from_secs(600), ..Default::default() };
+        let q = partly().or_last(old.clone(), Duration::from_secs(1200), &wanted);
+        assert_eq!((q.btc_price, q.rate(Pool::Zpool, "kawpow")), (Some(3e6), Some(1.0)));
+        assert!(partly().or_last(old, Duration::from_secs(1801), &wanted).rates.is_empty());
     }
 
     #[test]
