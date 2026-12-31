@@ -269,13 +269,14 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
         let guard = Arc::new(Guard::new(vec![], "x".repeat(48)));
+        let settings = Settings::default();
         AppState {
             latest: rx,
-            settings: Settings::default(),
+            activity: ActivityHandle::new(settings.clone()),
+            settings,
             store: None,
             guard: guard.clone(),
             observation: RoomObservation::default(),
-            activity: ActivityHandle::default(),
             workload: hashheater_core::workload::WorkloadManager::new(
                 Box::new(hashheater_core::workload::SimHeatLoad::new(Default::default())),
                 &Default::default(),

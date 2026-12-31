@@ -6,13 +6,12 @@ mod settings;
 
 use crate::{fmt, fmt_duration};
 use fire::Fire;
-use hashheater_core::config::Presence;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
 use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
 use hashheater_server::app;
-use hashheater_server::engine::{ActivityHandle, Engine, LatestSnapshot, RoomObservation};
+use hashheater_server::engine::{set_workload, ActivityHandle, Engine, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -82,8 +81,6 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings) -> anyhow::Result<()> 
     let (engine, latest) = Engine::new(hub, sim, settings.clone(), db);
     let observation = engine.observation();
     let activity = engine.activity();
-    let here = settings.read(|c| c.room.presence);
-    activity.update(|a| (a.people, a.cat) = (here.people, here.cat));
     let workload = engine.workload();
     engine.spawn();
     let mut app = App {
@@ -190,12 +187,10 @@ impl App {
                         }
                         KeyCode::Char('p') => {
                             let a = self.activity.update(|a| a.people = (a.people + 1) % 4);
-                            self.save_presence(a.people, a.cat);
                             self.status = Some((format!("People in the room: {}", a.people), Instant::now()));
                         }
                         KeyCode::Char('c') => {
                             let a = self.activity.update(|a| a.cat = !a.cat);
-                            self.save_presence(a.people, a.cat);
                             let msg = if a.cat { "🐈 Cat counted in the model" } else { "Cat no longer counted" };
                             self.status = Some((msg.into(), Instant::now()));
                         }
@@ -241,11 +236,6 @@ impl App {
         }
     }
 
-    /// Who's in the room survives a restart; local config only.
-    fn save_presence(&self, people: u8, cat: bool) {
-        let _ = self.settings.set(|c| c.room.presence = Presence { people, cat });
-    }
-
     /// What to say about a change of settings: what it is now, or why not.
     fn changed(&mut self, change: Result<String, ChangeError>) {
         let msg = match change {
@@ -273,17 +263,11 @@ impl App {
     }
 
     fn workload_set(&mut self, mode: Option<Mode>, intensity: Option<f64>) -> Option<String> {
-        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let mut w = self.workload.lock().ok()?;
-        Some(match w.set(mode, intensity, ts) {
-            Ok(()) => {
-                let st = w.status();
-                if st.mode == Mode::Heat {
-                    format!("Heat load on at {:.0} % — starts after a guard check", st.intensity_pct)
-                } else {
-                    format!("Heat load off (intensity {:.0} %)", st.intensity_pct)
-                }
+        Some(match set_workload(&self.workload, &self.settings, mode, intensity) {
+            Ok(st) if st.mode == Mode::Heat => {
+                format!("Heat load on at {:.0} % — starts after a guard check", st.intensity_pct)
             }
+            Ok(st) => format!("Heat load off (intensity {:.0} %)", st.intensity_pct),
             Err(e) => e,
         })
     }
@@ -293,8 +277,6 @@ impl App {
         let on = self.workload.lock().map(|w| w.mode() == Mode::Heat).unwrap_or(false);
         let mode = if on { Mode::Off } else { Mode::Heat };
         let msg = self.workload_set(Some(mode), None);
-        let now = self.workload.lock().map(|w| w.mode()).unwrap_or(Mode::Off);
-        let _ = self.settings.set(|c| c.workload.last_mode = now);
         self.status = msg.map(|m| (m, Instant::now()));
     }
 
@@ -304,7 +286,6 @@ impl App {
         let p = ((now + delta) / 10.0).round() * 10.0;
         let p = p.clamp(0.0, 100.0);
         let msg = self.workload_set(None, Some(p));
-        let _ = self.settings.set(|c| c.workload.intensity_pct = p);
         self.status = msg.map(|m| (m, Instant::now()));
     }
 

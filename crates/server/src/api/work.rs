@@ -127,18 +127,9 @@ pub(crate) async fn set_workload(
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let status = match st.workload.lock() {
-        Ok(mut w) => match w.set(c.mode, c.intensity_pct, ts) {
-            Ok(()) => w.status(),
-            Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
-        },
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    // The mode is only used with "resume on start".
-    remember(&st.settings, "the heat load's intensity and mode", |c| {
-        c.workload.intensity_pct = status.intensity_pct;
-        c.workload.last_mode = status.mode;
-    });
-    Json(status).into_response()
+
+    match engine::set_workload(&st.workload, &st.settings, c.mode, c.intensity_pct) {
+        Ok(status) => Json(status).into_response(),
+        Err(why) => (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
+    }
 }

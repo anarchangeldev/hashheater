@@ -82,9 +82,6 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let engine = engine.with_members(Box::new(move || members.fleet().map(|f| f.members()).unwrap_or_default()));
     let observation = engine.observation();
     let activity = engine.activity();
-    // Who's in the room survives a restart (airing and the heater don't).
-    let here = settings.read(|c| c.room.presence);
-    activity.update(|a| (a.people, a.cat) = (here.people, here.cat));
     let workload = engine.workload();
     let mining = engine.mining();
     let weather = engine.weather();

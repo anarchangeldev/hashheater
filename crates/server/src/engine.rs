@@ -22,23 +22,66 @@ pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
 #[derive(Clone, Default)]
 pub struct RoomObservation(Arc<Mutex<Option<f64>>>);
 
-/// What's going on in the room (airing, space heater), shared with the API.
+/// What's going on in the room: airing, the space heater, who is in it.
+/// The one place the switches are flipped, for the API, the terminal UI and
+/// the fleet. Who is in the room is remembered across restarts; airing and
+/// the heater are not.
 #[derive(Clone, Default)]
-pub struct ActivityHandle(Arc<Mutex<RoomActivity>>);
+pub struct ActivityHandle {
+    live: Arc<Mutex<RoomActivity>>,
+    settings: Settings,
+}
 
 impl ActivityHandle {
+    pub fn new(settings: Settings) -> Self {
+        let here = settings.read(|c| c.room.presence);
+        let live = RoomActivity { people: here.people, cat: here.cat, ..Default::default() };
+
+        Self { live: Arc::new(Mutex::new(live)), settings }
+    }
+
     pub fn get(&self) -> RoomActivity {
-        self.0.lock().map(|a| *a).unwrap_or_default()
+        *self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    pub fn update(&self, f: impl FnOnce(&mut RoomActivity)) -> RoomActivity {
-        match self.0.lock() {
-            Ok(mut a) => {
-                f(&mut a);
-                *a
-            }
-            Err(_) => RoomActivity::default(),
-        }
+
+    pub fn update(&self, flip: impl FnOnce(&mut RoomActivity)) -> RoomActivity {
+        let now = self.update_live(flip);
+        let here = hashheater_core::config::Presence { people: now.people, cat: now.cat };
+        remember(&self.settings, "who is in the room", |c| c.room.presence = here);
+
+        now
     }
+
+    /// Without remembering who is in the room: for a change that is being
+    /// saved already (the settings can't be changed from inside a change).
+    fn update_live(&self, flip: impl FnOnce(&mut RoomActivity)) -> RoomActivity {
+        let mut live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        flip(&mut live);
+
+        *live
+    }
+}
+
+/// Choose the heat mode and intensity, and remember them (the mode only
+/// counts with "resume on start"). The one way in, for the API and the
+/// terminal UI.
+pub fn set_workload(
+    workload: &SharedWorkload,
+    settings: &Settings,
+    mode: Option<Mode>,
+    intensity_pct: Option<f64>,
+) -> Result<hashheater_core::workload::WorkloadStatus, String> {
+    let status = {
+        let mut w = workload.lock().map_err(|_| "the heat load is not available".to_string())?;
+        w.set(mode, intensity_pct, unix_now())?;
+        w.status()
+    };
+    remember(settings, "the heat load's intensity and mode", |c| {
+        c.workload.intensity_pct = status.intensity_pct;
+        c.workload.last_mode = status.mode;
+    });
+
+    Ok(status)
 }
 
 impl RoomObservation {
@@ -275,11 +318,11 @@ impl Engine {
             Self {
                 hub,
                 demo,
+                activity: ActivityHandle::new(settings.clone()),
                 settings,
                 store,
                 tx,
                 observation: RoomObservation::default(),
-                activity: ActivityHandle::default(),
                 workload,
                 mining,
                 science,
@@ -407,7 +450,7 @@ impl Engine {
                     // switches: an edit made here meanwhile stays.
                     let before = activity;
                     remember(&self.settings, "the shared room", |live| {
-                        activity = self.activity.update(|a| {
+                        activity = self.activity.update_live(|a| {
                             for (g, v) in &step.incoming {
                                 let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
                             }

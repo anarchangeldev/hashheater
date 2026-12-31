@@ -273,10 +273,5 @@ pub(crate) async fn set_activity(
             a.cat = v;
         }
     });
-    if c.people.is_some() || c.cat.is_some() {
-        remember(&st.settings, "who is in the room", |c| {
-            c.room.presence = hashheater_core::config::Presence { people: now.people, cat: now.cat };
-        });
-    }
     Json(now).into_response()
 }
