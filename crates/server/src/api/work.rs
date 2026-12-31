@@ -28,14 +28,10 @@ pub(crate) async fn get_mining(State(st): State<AppState>, caller: Caller) -> Re
 /// Start a sensor helper program on this machine (LibreHardwareMonitor).
 /// Only from this machine, with the token; Windows asks for admin rights.
 pub(crate) async fn start_provider(
-    State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     match id.as_str() {
         #[cfg(windows)]
         "lhm" => {
@@ -74,13 +70,8 @@ pub(crate) async fn start_provider(
 fn save_mining(
     st: &AppState,
     _: OnlyHere,
-    headers: &HeaderMap,
     setup: impl FnOnce(&MiningConfig) -> Result<MiningConfig, String>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(headers) {
-        return e.into_response();
-    }
-
     let saved = st.settings.change(|c| {
         let mut new = setup(&c.workload.mining)?;
         new.validate()?;
@@ -96,10 +87,10 @@ fn save_mining(
 pub(crate) async fn put_mining(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(new): Json<MiningConfig>,
 ) -> Response {
-    save_mining(&st, here, &headers, |_| Ok(new))
+    save_mining(&st, here, |_| Ok(new))
 }
 
 /// Change only the parts of the miner setup named in the body, e.g.
@@ -108,10 +99,10 @@ pub(crate) async fn put_mining(
 pub(crate) async fn patch_mining(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    save_mining(&st, here, &headers, |current| {
+    save_mining(&st, here, |current| {
         let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
         merge_json(&mut json, change.into());
 
@@ -139,13 +130,9 @@ pub(crate) async fn workload_status(State(st): State<AppState>, caller: Caller) 
 pub(crate) async fn set_workload(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(c): Json<WorkloadChange>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     match engine::set_workload(&st.workload, &st.settings, c.mode, c.intensity_pct) {
         Ok(status) => caller.json(status),
         Err(why) => (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),

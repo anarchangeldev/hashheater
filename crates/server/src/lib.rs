@@ -93,12 +93,12 @@ impl UiSource {
 use api::{fleet::*, records::*, settings::*, work::*};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use caller::{Caller, OnlyHere};
+use caller::{Caller, OnlyHere, Token};
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
 use hashheater_core::config::{Config, Presence, RoomDescription};
 use hashheater_core::settings::{ChangeError, Settings};
@@ -582,6 +582,18 @@ mod tests {
         r.extensions_mut().insert(axum::extract::ConnectInfo(address));
 
         r
+    }
+
+    #[tokio::test]
+    async fn whatever_changes_something_needs_the_token() {
+        let app = router(state_with_snapshot(), UiSource::None);
+        let changing = routes().into_iter().filter(|(method, _)| *method != "GET").collect::<Vec<_>>();
+        assert!(changing.len() > 20, "the routes were found: {}", changing.len());
+        for (method, path) in changing {
+            let request = HttpRequest::builder().method(method).uri(&path).header("host", "localhost");
+            let request = from("127.0.0.1", request.body(Body::empty()).unwrap());
+            assert_eq!(call(app.clone(), request).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
     }
 
     /// Work that never starts, and says so with a path in it.

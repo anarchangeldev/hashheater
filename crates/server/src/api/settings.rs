@@ -77,13 +77,9 @@ pub(crate) fn save_page(
 pub(crate) async fn put_config(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(new): Json<Config>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     save_page(&st, caller, |_| Ok(new))
 }
 
@@ -105,13 +101,9 @@ pub(crate) fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value
 pub(crate) async fn patch_config(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     // Said out loud, where a whole saved page would quietly keep them.
     let private = ["/weather", "/workload/folding", "/room/presence"];
     let change = serde_json::Value::from(change);
@@ -135,13 +127,9 @@ pub(crate) async fn patch_config(
 pub(crate) async fn patch_room(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     let local = caller.is_here();
     let saved = st.settings.change(|c| {
         let mut room = serde_json::to_value(&c.room).map_err(|e| e.to_string())?;
@@ -172,15 +160,7 @@ pub(crate) struct Observation {
     temp_c: f64,
 }
 
-pub(crate) async fn observe_room(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    Json(o): Json<Observation>,
-) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
+pub(crate) async fn observe_room(State(st): State<AppState>, _: Token, Json(o): Json<Observation>) -> Response {
     match st.observation.set(o.temp_c) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
@@ -207,12 +187,9 @@ pub(crate) struct ActivityChange {
 pub(crate) async fn set_activity(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(c): Json<ActivityChange>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     if !caller.is_here() && (c.people.is_some() || c.cat.is_some()) {
         return (StatusCode::FORBIDDEN, "who is in the room can only be changed on that machine").into_response();
     }
