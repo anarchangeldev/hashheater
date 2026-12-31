@@ -196,9 +196,6 @@
         {:else if watts('fleet') >= 1}
           <div class="small muted">🖥️ Other computers in this room +{Math.round(watts('fleet'))} W</div>
         {/if}
-        {#if watts('lights') >= 1}
-          <div class="small muted">💡 Lamps lit (Hue) +{Math.round(watts('lights'))} W</div>
-        {/if}
         {#if snap.room.activity}
           <div class="acts">
             <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>

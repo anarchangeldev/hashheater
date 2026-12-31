@@ -320,7 +320,6 @@ export interface HueStatus {
   address: string | null
   bridge_id: string
   room_id: string | null
-  lamp_w: number
   /** The bridge's rooms, to choose from. */
   rooms: { id: string; name: string }[]
   /** The last fresh reading of the chosen room. */
@@ -329,7 +328,6 @@ export interface HueStatus {
 }
 export interface HueSeen {
   lit: number
-  heat_w: number
   temperature_c: number | null
   age_s: number
 }
@@ -344,7 +342,7 @@ export const getHue = async (): Promise<HueStatus> => (await call('GET', '/api/h
 export const findHue = async (): Promise<HueFound[]> => (await call('POST', '/api/hue/discover')).json()
 /** Pair with the bridge at a private IPv4 address; its button pressed just before. */
 export const pairHue = async (address: string): Promise<HueStatus> => (await call('POST', '/api/hue/pair', { address })).json()
-export const patchHue = async (change: { room_id?: string; lamp_w?: number; enabled?: boolean }): Promise<HueStatus> =>
+export const patchHue = async (change: { room_id?: string; enabled?: boolean }): Promise<HueStatus> =>
   (await call('PATCH', '/api/hue', change)).json()
 /** Forget the key, the certificate and the room; polling stops. */
 export const forgetHue = async (): Promise<HueStatus> => (await call('DELETE', '/api/hue')).json()

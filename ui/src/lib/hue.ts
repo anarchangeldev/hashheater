@@ -1,6 +1,6 @@
 // A Philips Hue bridge as the Room page shows it. Pure presentation.
 
-import type { HueSeen } from './api'
+import type { HueSeen, HueStatus } from './api'
 import type { DeviceSample } from './types'
 
 /** Mirrors DEVICE_PREFIX in crates/core/src/smart/hue.rs. */
@@ -23,10 +23,14 @@ const KIND: Record<string, string> = { cpu: 'CPU', gpu: 'GPU', board: 'BOARD', s
 /** What a device is, on the Devices page: a Hue thermometer is the room's, not the board's. */
 export const kindLabel = (d: Pick<DeviceSample, 'id' | 'kind'>) => (isHueDevice(d.id) ? 'ROOM' : (KIND[d.kind] ?? d.kind.toUpperCase()))
 
+/** What the list of the bridge's rooms says before one is chosen. */
+export const roomsHint = (h: Pick<HueStatus, 'enabled' | 'rooms'>) =>
+  h.rooms.length ? 'Choose the room' : h.enabled ? 'Reading the rooms…' : 'Turn the bridge on to see its rooms'
+
 /** What the bridge sees in the chosen room, in one line. */
 export function seenLine(seen: HueSeen | null): string {
   if (!seen) return 'Nothing read yet'
-  const parts = seen.lit ? [`💡 ${seen.lit} lamp${seen.lit === 1 ? '' : 's'} lit`, `+${Math.round(seen.heat_w)} W`] : ['No lamp lit']
+  const parts = [seen.lit ? `💡 ${seen.lit} lamp${seen.lit === 1 ? '' : 's'} lit` : 'No lamp lit']
   if (seen.temperature_c != null) parts.push(`🌡️ ${seen.temperature_c.toFixed(1)} °C`)
   return parts.join(' · ')
 }
