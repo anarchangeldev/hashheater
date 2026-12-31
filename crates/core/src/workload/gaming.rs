@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Saved settings (`workload.mining.gaming`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +49,13 @@ impl GamePause {
             return Err("resume after a game must be 0–3600 s".into());
         }
         Ok(())
+    }
+
+    /// How long to wait after the last game closed: `resume_after_s` kept
+    /// within 0–3600 s (the default, 60 s, if it is not a number).
+    pub fn resume_after(&self) -> Duration {
+        let s = self.resume_after_s;
+        Duration::from_secs_f64(if s.is_nan() { Self::default().resume_after_s } else { s.clamp(0.0, 3600.0) })
     }
 }
 
@@ -135,19 +143,22 @@ fn process_name(p: &sysinfo::Process) -> String {
         .unwrap_or_else(|| p.name().to_string_lossy().into_owned())
 }
 
-/// One scan right now (for the start of Mining: no miner during a game).
-pub fn scan_once(cfg: &GamePause) -> Option<String> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    if !cfg.enabled {
-        return None;
-    }
-    let mut sys = System::new();
+/// Refresh the process list in `sys` and return the first game running.
+fn scan(sys: &mut System, cfg: &GamePause) -> Option<String> {
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
     );
     sys.processes().values().find_map(|p| is_game(&process_name(p), p.exe(), cfg))
+}
+
+/// One scan right now (for the start of Mining: no miner during a game).
+pub fn scan_once(cfg: &GamePause) -> Option<String> {
+    if !cfg.enabled {
+        return None;
+    }
+    scan(&mut System::new(), cfg)
 }
 
 #[derive(Default)]
@@ -227,7 +238,6 @@ impl Drop for GameWatch {
 }
 
 fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new();
     let mut last: Option<Instant> = None;
     loop {
@@ -245,12 +255,7 @@ fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
         };
         if last.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
             last = Some(Instant::now());
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
-            );
-            let game = sys.processes().values().find_map(|p| is_game(&process_name(p), p.exe(), &cfg));
+            let game = scan(&mut sys, &cfg);
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.game = game;
             s.scanned = true;
@@ -413,6 +418,16 @@ mod tests {
     }
 
     #[test]
+    fn resume_delay_stays_in_range() {
+        let after = |s: f64| GamePause { resume_after_s: s, ..Default::default() }.resume_after();
+        assert_eq!(after(90.0), Duration::from_secs(90));
+        assert_eq!(after(-5.0), Duration::ZERO);
+        assert_eq!(after(1e9), Duration::from_secs(3600));
+        assert_eq!(after(f64::INFINITY), Duration::from_secs(3600));
+        assert_eq!(after(f64::NAN), Duration::from_secs(60), "no panic");
+    }
+
+    #[test]
     fn watcher_runs_and_stops() {
         let w = GameWatch::new();
         w.want(Some(&GamePause::default()));
@@ -421,7 +436,11 @@ mod tests {
         w.set_game(Some("x"));
         w.want(None);
         assert_eq!(w.game(), None);
-        std::thread::sleep(Duration::from_millis(1200));
+        // It stops after its current scan, which can be slow on a busy machine.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while w.state.lock().unwrap().running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(!w.state.lock().unwrap().running);
         assert!(GamePause::default().validate().is_ok());
     }
