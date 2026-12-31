@@ -224,6 +224,8 @@
 
   // Weather: a place picked by the user; off until then.
   const weatherCfg = $derived<WeatherConfig | null>(core ? (core.weather ?? { enabled: false, label: '', latitude: 0, longitude: 0 }) : null)
+  // A place that came from another machine has no name here.
+  const placeName = $derived(weatherCfg ? weatherCfg.label || (weatherCfg.latitude || weatherCfg.longitude ? "Your fleet's place" : '') : '')
   let weather = $state<WeatherStatus | null>(null)
   let placeQuery = $state('')
   let places = $state<{ name: string; country?: string; admin1?: string; latitude: number; longitude: number }[]>([])
@@ -569,7 +571,7 @@
     </div>
     <h4>Outdoor temperature from the weather</h4>
     {#if weatherCfg}
-      <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!weatherCfg.label} onchange={(e) => saveWeather({ ...weatherCfg!, enabled: e.currentTarget.checked })} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
+      <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!placeName} onchange={(e) => saveWeather({ ...weatherCfg!, enabled: e.currentTarget.checked })} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
       <div class="row">
         <label>Place <span><input maxlength="80" placeholder="your city" bind:value={placeQuery} onkeydown={(e) => e.key === 'Enter' && findPlace()} /> <button class="ghost" onclick={findPlace} disabled={!placeQuery.trim()}>Find</button></span></label>
       </div>
@@ -580,13 +582,13 @@
           {/each}
         </ul>
       {/if}
-      {#if weatherCfg.label}
+      {#if placeName}
         <p class="small">
-          {weatherCfg.label}{#if weather?.outdoor_c != null}: <b>{weather.outdoor_c.toFixed(1)} °C</b> now{/if}{#if weather?.fetched_at} · updated {Math.round((Date.now() / 1000 - weather.fetched_at) / 60)} min ago{/if}{#if weather?.error} · <span class="warn">{weather.error}</span>{/if}
+          {placeName}{#if weather?.outdoor_c != null}: <b>{weather.outdoor_c.toFixed(1)} °C</b> now{/if}{#if weather?.fetched_at} · updated {Math.round((Date.now() / 1000 - weather.fetched_at) / 60)} min ago{/if}{#if weather?.error} · <span class="warn">{weather.error}</span>{/if}
         </p>
       {/if}
       <p class="muted small">
-        Only this machine asks, once an hour, with the place rounded to about 10 km{#if sentCoords} ({sentCoords}){/if}. The place name stays here and is never shown to other machines. Searching sends what you type to Open-Meteo's geocoding.
+        This machine asks once an hour, with the place rounded to about 10 km{#if sentCoords} ({sentCoords}){/if}. In a fleet all its machines use the same rounded place and each asks for itself; the place name stays here. Searching sends what you type to Open-Meteo's geocoding.
         Without internet the last reading counts for 48 hours, then the outdoor value above.
         <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo.com</a> · <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">Location data based on GeoNames</a>
       </p>

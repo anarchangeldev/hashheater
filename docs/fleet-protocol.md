@@ -67,11 +67,15 @@ machine numbers its own entries and the others collect them, so nothing can
 conflict. A machine new in the fleet brings its room's past along, without
 who was in the room.
 
+**Weather.** Whether it's used, and the place rounded to 0.1° (about 10 km), one
+for the whole fleet. Every machine asks Open-Meteo for itself.
+
 **Beats.** Heat, the estimated temperature, the newest correction it includes,
 and whether the estimate can be trusted yet.
 
 **Never shared:** what a machine runs and how hard, its limits, mining and
-wallets, folding accounts, tokens, and the place set for the weather.
+wallets, folding accounts, tokens, and the name you gave the place for the
+weather.
 
 Everything goes to every member, and each one uses what concerns its room.
 
