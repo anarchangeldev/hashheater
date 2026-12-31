@@ -177,8 +177,6 @@ pub struct Saved {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomState {
-    /// Shape another machine's edit replaced here, per room.
-    pub previous: BTreeMap<String, Value>,
     /// Newest correction the own estimate includes.
     pub correction: Stamp,
 }
@@ -326,27 +324,11 @@ impl Replica {
             if !g.at.valid() || !self.fits(&key, &g.value) || old.is_some_and(|o| o.at >= g.at) {
                 continue;
             }
-            if let (Some((room, "shape")), Some(old)) = (split_room(&key), old) {
-                // Only when the author changes: a second edit by the same
-                // machine must not push out the version worth restoring.
-                if old.at.by != g.at.by && old.value != g.value {
-                    self.s.room.previous.insert(room.into(), old.value.clone());
-                }
-            }
             self.s.groups.insert(key.clone(), g.clone());
             self.group_changed(&key);
             news.insert(key, g);
         }
         news
-    }
-
-    pub fn restore_previous(&mut self, room: &str, now: Now) -> Out {
-        let Some(old) = self.s.room.previous.remove(room) else { return Vec::new() };
-        let key = room_key(room, "shape");
-        if let Some(current) = self.get(&key).cloned() {
-            self.s.room.previous.insert(room.into(), current);
-        }
-        self.set(&key, old, now)
     }
 
     // ------------------------------------------------------------ rooms and machines
@@ -382,15 +364,10 @@ impl Replica {
     }
 
     /// "Same room?": this machine leaves its own description for the one the
-    /// fleet has. Its old shape stays restorable; the old room goes unless
-    /// another machine is still in it.
+    /// fleet has. The old room goes unless another machine is still in it.
     pub fn merge_room(&mut self, from: &str, into: &str, now: Now) -> Out {
         if from == into || !self.rooms().iter().any(|(id, _)| id == into) {
             return Vec::new();
-        }
-        if let Some(shape) = self.get(&room_key(from, "shape")).cloned() {
-            self.s.room.previous.insert(into.into(), shape);
-            self.changes.save = true;
         }
         let me = self.machine(&self.me);
         let mut out = self.set_me(&me.name, Some(into), me.away, now);
@@ -1039,21 +1016,6 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_shape_can_be_restored() {
-        let mut net = joined(2);
-        net.set(0, "room/r1/shape", json!({"w": 3.2}));
-        net.run(4);
-        for w in [4.0, 4.1] {
-            net.set(1, "room/r1/shape", json!({ "w": w }));
-            net.run(4);
-        }
-        assert_eq!(net.nodes[0].f.s.room.previous["r1"], json!({"w": 3.2}));
-        net.act(0, |f, now| (f.restore_previous("r1", now), ()));
-        net.run(4);
-        assert_eq!(net.nodes[1].f.get("room/r1/shape"), Some(&json!({"w": 3.2})));
-    }
-
-    #[test]
     fn messages_travel_through_a_third_machine() {
         let mut net = Net::new(3);
         net.link(0, 1);
@@ -1263,9 +1225,6 @@ mod tests {
         net.assert_same();
         assert_eq!(net.nodes[0].f.rooms(), [("r1".to_string(), "Office".to_string())]);
         assert_eq!((net.nodes[1].temp, net.source(1)), (net.nodes[0].temp, "m0"));
-        net.act(1, |f, now| (f.restore_previous("r1", now), ()));
-        net.run(4);
-        assert_eq!(net.nodes[0].f.get("room/r1/shape"), Some(&json!({"w": 3})));
     }
 
     #[test]
@@ -1366,13 +1325,16 @@ mod tests {
             groups,
             logs: [("l1".to_string(), entries)].into(),
             have,
-            room: RoomState { previous: [("r1".to_string(), json!({"w": 3}))].into(), correction: at },
+            room: RoomState { correction: at },
         };
         let text = format!(
-            r#"{{"version":1,"groups":{G},"logs":{{"l1":{E}}},"have":{{"l1":2}},"room":{{"previous":{{"r1":{{"w":3}}}},"correction":{{"ms":5,"by":"m1"}}}}}}"#
+            r#"{{"version":1,"groups":{G},"logs":{{"l1":{E}}},"have":{{"l1":2}},"room":{{"correction":{{"ms":5,"by":"m1"}}}}}}"#
         );
         assert_eq!(serde_json::to_string(&saved).unwrap(), text);
-        assert_eq!(Saved::parse(&text), Ok(saved));
+        assert_eq!(Saved::parse(&text), Ok(saved.clone()));
+        // A file from a version that kept replaced shapes still reads.
+        let older = text.replace(r#""room":{"#, r#""room":{"previous":{"r1":{"w":3}},"#);
+        assert_eq!(Saved::parse(&older), Ok(saved));
         assert_eq!(Saved::parse("{}"), Ok(Saved::default()));
         assert!(Saved::parse(r#"{"version":2}"#).is_err());
         assert!(Saved::parse("broken").is_err());

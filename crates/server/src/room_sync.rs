@@ -397,8 +397,8 @@ impl RoomSync {
         self.inner.lock().map(|i| i.r.rooms()).unwrap_or_default()
     }
 
-    /// "Same room?": move this machine into `into`; its own description
-    /// stays restorable there. The next step takes in that room.
+    /// "Same room?": move this machine into `into`. The next step takes
+    /// in that room.
     pub fn join_room(&self, into: &str) -> bool {
         let Ok(mut i) = self.inner.lock() else { return false };
         let now = Self::now(&mut i);

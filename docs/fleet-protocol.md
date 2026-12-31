@@ -60,8 +60,6 @@ wins**. Fields that only make sense together are in one group. An edit sends
 only the groups it changed, so two people changing different things don't undo
 each other. A group from a newer version is kept and passed on unread.
 
-If another machine's edit replaces the shape, the old one is remembered.
-
 **History.** Corrections, airing and the heater, kept for 90 days. Every
 machine numbers its own entries and the others collect them, so nothing can
 conflict. A machine new in the fleet brings its room's past along, without
