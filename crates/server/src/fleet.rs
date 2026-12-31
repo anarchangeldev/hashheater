@@ -18,6 +18,9 @@ pub const SERVICE: &str = "_hashheater._tcp.local.";
 const POLL_EVERY: Duration = Duration::from_secs(2);
 /// Members not seen for this long are dropped.
 const FORGET_AFTER: Duration = Duration::from_secs(120);
+/// More announcements than this are not a home: the rest are ignored, so
+/// nobody on the network can fill the memory or crowd out the real machines.
+const MAX_PEERS: usize = 32;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Member {
@@ -180,21 +183,20 @@ fn looks_like_address(name: &str) -> bool {
 
 /// Addresses we can actually reach: no loopback, no unspecified, and no IPv6
 /// link-local (fe80::/10 needs a scope id like %en0, which mDNS doesn't give us).
+/// An address a fleet machine can have: private IPv4, the only kind this
+/// app listens on (see `lan`). Anything else in an announcement is somebody
+/// pointing this machine's requests somewhere they shouldn't go.
 fn usable(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_unspecified() && !v4.is_link_local(),
-        IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified() && (v6.segments()[0] & 0xffc0) != 0xfe80,
-    }
+    matches!(ip, IpAddr::V4(v4) if v4.is_private())
 }
 
-/// Merge new addresses into the known ones, IPv4 first.
+/// Merge new addresses into the known ones.
 fn merge_addrs(known: &mut Vec<IpAddr>, new: impl IntoIterator<Item = IpAddr>) {
     for ip in new.into_iter().filter(usable) {
         if !known.contains(&ip) {
             known.push(ip);
         }
     }
-    known.sort_by_key(|a| !a.is_ipv4());
 }
 
 fn unix_now() -> f64 {
@@ -238,6 +240,9 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
                     continue;
                 }
                 if let Ok(mut map) = peers.write() {
+                    if map.len() >= MAX_PEERS && !map.contains_key(&instance) {
+                        continue;
+                    }
                     let p = map.entry(instance).or_default();
                     // Address records can arrive in several events; keep them all.
                     merge_addrs(&mut p.addrs, info.get_addresses().iter().copied());
@@ -280,8 +285,16 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
             Ok(map) => map.iter().map(|(n, p)| (n.clone(), p.addrs.clone(), p.port)).collect(),
             Err(_) => continue,
         };
-        for (name, addrs, port) in targets {
-            let result = addrs.iter().find_map(|ip| fetch(&agent, *ip, port).ok());
+        // All at once: one machine that doesn't answer must not make the
+        // others look gone while the round waits for it.
+        let results: Vec<_> = std::thread::scope(|s| {
+            let asked: Vec<_> = targets
+                .iter()
+                .map(|(_, addrs, port)| s.spawn(|| addrs.iter().find_map(|ip| fetch(&agent, *ip, *port).ok())))
+                .collect();
+            asked.into_iter().map(|a| a.join().ok().flatten()).collect()
+        });
+        for ((name, ..), result) in targets.into_iter().zip(results) {
             let Ok(mut map) = peers.write() else { continue };
             let Some(p) = map.get_mut(&name) else { continue };
             match result {
@@ -340,13 +353,15 @@ mod tests {
     }
 
     #[test]
-    fn link_local_and_loopback_are_skipped_and_ipv4_comes_first() {
+    fn only_home_network_addresses_are_kept() {
         let mut known = vec!["fe80::1".parse().unwrap()];
         known.retain(usable);
         merge_addrs(&mut known, ["fe80::abcd".parse().unwrap(), "2001:db8::5".parse().unwrap()]);
         merge_addrs(&mut known, ["127.0.0.1".parse().unwrap(), "192.168.1.20".parse().unwrap()]);
-        merge_addrs(&mut known, ["192.168.1.20".parse().unwrap()]);
-        let expected: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "2001:db8::5".parse().unwrap()];
+        merge_addrs(&mut known, ["192.168.1.20".parse().unwrap(), "10.0.0.7".parse().unwrap()]);
+        // An announcement can't point this machine at the internet.
+        merge_addrs(&mut known, ["203.0.113.9".parse().unwrap(), "100.101.102.103".parse().unwrap()]);
+        let expected: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "10.0.0.7".parse().unwrap()];
         assert_eq!(known, expected);
     }
 
