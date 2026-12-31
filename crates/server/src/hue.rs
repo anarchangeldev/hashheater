@@ -4,7 +4,8 @@
 //! Nothing is asked until a bridge is paired and Hue is on. Lamps and
 //! temperatures every 30 s; rooms and devices every 5 minutes and right
 //! after pairing. A busy bridge keeps the last reading, which still gets
-//! older; the engine goes by a reading only while it is fresh.
+//! older; the engine goes by a reading only while it is fresh. A changed
+//! certificate or a refused key stops polling until the bridge is paired again.
 
 use hashheater_core::config::{Hints, HueConfig};
 use hashheater_core::sensors::{DeviceKind, DeviceSample};
@@ -115,12 +116,13 @@ impl Poller {
 fn failed(e: ReadError, out: &Published) -> bool {
     match e {
         ReadError::SkipRound => true,
-        ReadError::BridgeChanged => {
+        // Asking again can't help: only pairing again does.
+        ReadError::BridgeChanged | ReadError::KeyRejected => {
             out.tell(|p| (p.error, p.halted) = (Some(e.to_string()), true));
 
             false
         }
-        ReadError::KeyRejected | ReadError::Other(_) => {
+        ReadError::Other(_) => {
             out.tell(|p| p.error = Some(e.to_string()));
 
             true
@@ -466,15 +468,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_refused_key_says_pair_again() {
+    fn a_refused_key_stops_polling_until_paired_again() {
         let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
         bridge.fail.lock().unwrap().push(ReadError::KeyRejected);
 
-        assert!(poller.round(&bridge, ROOM, 1000.0, &out));
+        assert!(!poller.round(&bridge, ROOM, 1000.0, &out), "not asked every 30 s for ever");
 
-        assert!(polled(&out).error.unwrap().ends_with("pair again"));
+        let p = polled(&out);
+        assert!(p.error.as_deref().is_some_and(|e| e.ends_with("pair again")), "{:?}", p.error);
+        assert!(p.halted);
+    }
+
+    #[test]
+    fn another_failure_is_told_and_polling_goes_on() {
+        let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
+        bridge.fail.lock().unwrap().push(ReadError::Other("made-up hiccup".into()));
+
+        assert!(poller.round(&bridge, ROOM, 1000.0, &out));
+        assert!(polled(&out).error.unwrap().contains("made-up hiccup"));
         poller.round(&bridge, ROOM, 1030.0, &out);
+
         assert_eq!(polled(&out).error, None, "a good round clears it");
+    }
+
+    #[test]
+    fn a_refused_key_ends_the_thread_and_says_so() {
+        let (asked, bridge, settings) = (Arc::new(AtomicU32::new(0)), StandIn::default(), Settings::default());
+        settings.set(paired).unwrap();
+        bridge.fail.lock().unwrap().push(ReadError::KeyRejected);
+        let link = counting(&asked, &bridge);
+
+        assert!(link.start(&settings));
+
+        assert!(until(|| !link.is_running()), "polling stops");
+        assert!(link.polled().error.unwrap().ends_with("pair again"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(bridge.reads.load(Ordering::SeqCst), 1, "asked once, not again");
     }
 
     fn counting(asked: &Arc<AtomicU32>, bridge: &StandIn) -> HueLink {

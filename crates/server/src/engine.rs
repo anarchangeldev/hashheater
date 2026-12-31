@@ -869,6 +869,7 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hashheater_core::config::RoomSensorConfig;
     use hashheater_core::sensors::DeviceKind;
 
     #[test]
@@ -1055,6 +1056,60 @@ mod tests {
         assert_eq!((sensor.calibrations, sensor.offset_c), (1, -1.5), "calibrated like any room sensor");
         let estimate = snap.room.sensor_estimate.clone().unwrap();
         assert_eq!((estimate.label.as_str(), estimate.sensor_c, estimate.room_c), ("Hue sensor", 19.5, Some(21.0)));
+    }
+
+    /// What a room sensor that gives nothing leaves: the estimate in the
+    /// snapshot, the room sensor's settings after a correction, and whether
+    /// any device still carries the sensor's id.
+    fn without_a_reading(sensor_id: &str, hue: impl FnOnce(&Engine, f64)) -> (bool, RoomSensorConfig, bool) {
+        let settings = in_office();
+        let calibrated = RoomSensorConfig { sensor_id: Some(sensor_id.into()), offset_c: 2.5, calibrations: 4 };
+        settings.set(|c| c.room_sensor = calibrated.clone()).unwrap();
+        let mut run = Stepped::new(settings.clone(), |e| e);
+        hue(&run.engine, run.ts);
+        run.ts += 200.0;
+        run.step();
+
+        run.engine.observation().set(21.0).unwrap();
+        run.step();
+        let snap = run.step();
+
+        let device = snap.devices.iter().any(|d| d.id == sensor_id || d.sensors.iter().any(|s| s.id == sensor_id));
+        (snap.room.sensor_estimate.is_some(), settings.read(|c| c.room_sensor.clone()), device)
+    }
+
+    #[test]
+    fn a_missing_hue_thermometer_is_like_an_unplugged_sensor() {
+        use hashheater_core::config::RoomSensorConfig as Kept;
+        let kept = |id: &str| Kept { sensor_id: Some(id.into()), offset_c: 2.5, calibrations: 4 };
+        let unplugged = without_a_reading("/lpc/made-up/temperature/9", |_, _| {});
+
+        for (why, gone) in [
+            ("never read", without_a_reading("hue:temp-made-up-1", |_, _| {})),
+            ("the last reading is old", without_a_reading("hue:temp-made-up-1", |e, ts| e.hue.publish(hue_seen(), ts))),
+            (
+                "the room has no thermometer",
+                without_a_reading("hue:temp-made-up-1", |e, ts| {
+                    let seen = hashheater_core::smart::hue::Seen { temperature_c: None, sensor_id: None, ..hue_seen() };
+                    e.hue.publish(seen, ts + 200.0);
+                }),
+            ),
+            (
+                "the bridge was forgotten",
+                without_a_reading("hue:temp-made-up-1", |e, ts| {
+                    e.hue.publish(hue_seen(), ts + 200.0);
+                    e.hue.stop();
+                }),
+            ),
+        ] {
+            assert_eq!(
+                (gone.0, gone.2, unplugged.0, unplugged.2),
+                (false, false, false, false),
+                "{why}: no reading and no stale value, as for an unplugged sensor"
+            );
+            assert_eq!(gone.1, kept("hue:temp-made-up-1"), "{why}: still chosen, nothing learned from nothing");
+        }
+        assert_eq!(unplugged.1, kept("/lpc/made-up/temperature/9"));
     }
 
     #[test]
