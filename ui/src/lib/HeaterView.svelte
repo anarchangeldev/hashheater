@@ -213,7 +213,7 @@
               <span class="people" title="People in the room warm it too (~70 W each, sitting). Only your fleet sees it: not in metrics, hidden from other computers on the network.">
                 🧑
                 {#each [0, 1, 2, 3] as n}
-                  <button class={['act', 'num', { on: (snap.room.activity.people ?? 0) === n || (n === 3 && (snap.room.activity.people ?? 0) > 3) }]} disabled={activityBusy} onclick={() => changeActivity({ people: n })}>{n === 3 ? '3+' : n}</button>
+                  <button class={['act', 'num', { on: (snap.room.activity.people ?? 0) === n || (n === 3 && (snap.room.activity.people ?? 0) > 3) }]} disabled={activityBusy} onclick={() => changeActivity({ people: n === 3 ? Math.max(3, snap?.room.activity?.people ?? 0) : n })}>{n === 3 ? '3+' : n}</button>
                 {/each}
               </span>
               <button class={['cat-toggle', { on: snap.room.activity.cat }]} disabled={activityBusy} onclick={() => toggleActivity('cat')} aria-label="Cat in the room" title={snap.room.activity.cat ? 'Cat counted in the model — click to remove' : 'Is the cat here? (it counts, a little)'}>🐈</button>

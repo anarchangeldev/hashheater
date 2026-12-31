@@ -146,17 +146,51 @@ pub fn http_get_json(port: u16, path: &str, timeout: Duration) -> Result<Value, 
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    s.take(4 << 20).read_to_end(&mut raw).map_err(|e| format!("API read failed: {e}"))?;
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("API answer has no HTTP header")?;
-    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
-    let body = &raw[split + 4..];
+    let raw = read_answer(s).map_err(|e| format!("API read failed: {e}"))?;
+    let (head, body) = split_answer(&raw).ok_or("API answer has no HTTP header")?;
     let status = head.split_whitespace().nth(1).unwrap_or("");
     if status != "200" {
         return Err(format!("API answered HTTP {status}"));
     }
-    let body = if head.contains("transfer-encoding: chunked") { dechunk(body)? } else { body.to_vec() };
+    let body = if is_chunked(&head) { dechunk(body)? } else { body.to_vec() };
     serde_json::from_slice(&body).map_err(|e| format!("API answer is not JSON: {e}"))
+}
+
+/// Read until the answer is whole or the miner closes the connection: some
+/// keep it open although they are asked not to.
+fn read_answer(s: TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut s = s.take(4 << 20);
+    let (mut raw, mut part) = (Vec::new(), [0; 16 << 10]);
+    while !is_whole(&raw) {
+        match s.read(&mut part)? {
+            0 => break,
+            n => raw.extend_from_slice(&part[..n]),
+        }
+    }
+
+    Ok(raw)
+}
+
+fn is_whole(raw: &[u8]) -> bool {
+    let Some((head, body)) = split_answer(raw) else { return false };
+    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok());
+
+    if is_chunked(&head) {
+        body.ends_with(b"0\r\n\r\n") && dechunk(body).is_ok()
+    } else {
+        length.is_some_and(|n| body.len() >= n)
+    }
+}
+
+/// The header in lower case, and the body.
+fn split_answer(raw: &[u8]) -> Option<(String, &[u8])> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+
+    Some((String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase(), &raw[end + 4..]))
+}
+
+fn is_chunked(head: &str) -> bool {
+    head.contains("transfer-encoding: chunked")
 }
 
 pub(super) fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {

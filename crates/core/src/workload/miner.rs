@@ -663,6 +663,33 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_counts_even_when_the_miner_keeps_the_connection_open() {
+        let answers = [
+            "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{\"a\":1}",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"a\":1}\r\n0\r\n\r\n",
+        ];
+        for answer in answers {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let server = std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0; 1024]);
+                // In two parts, as a slow miner sends it.
+                let (first, rest) = answer.split_at(answer.len() - 9);
+                s.write_all(first.as_bytes()).unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+                s.write_all(rest.as_bytes()).unwrap();
+                let _ = wait.recv();
+            });
+            let got = http_get_json(port, "/", Duration::from_millis(700));
+            drop(done);
+            server.join().unwrap();
+            assert_eq!(got.map(|v| v["a"].as_u64()), Ok(Some(1)));
+        }
+    }
+
+    #[test]
     fn http_get_reads_plain_and_chunked_answers() {
         use std::net::TcpListener;
         for (body, chunked) in [(r#"{"a":1}"#, false), (r#"{"a":2}"#, true)] {
