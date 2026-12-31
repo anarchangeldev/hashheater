@@ -7,9 +7,9 @@
 //!   started.
 //! - **Linux**: own process group, plus `PR_SET_PDEATHSIG = SIGKILL`, so the
 //!   kernel kills the child when HashHeater dies. Drop kills the group.
-//! - **macOS**: own process group, killed on drop and normal exit. If
-//!   HashHeater is killed with SIGKILL the child survives — TODO: a kqueue
-//!   (`NOTE_EXIT`) watcher in the child's wrapper.
+//! - **macOS**: own process group, plus a tiny watcher process that holds
+//!   the reading end of a pipe from HashHeater. However HashHeater ends, the
+//!   kernel closes the pipe and the watcher kills the group.
 
 use std::io;
 use std::process::{Child, Command};
@@ -18,6 +18,8 @@ pub struct SupervisedChild {
     child: Child,
     #[cfg(windows)]
     job: windows_job::Job,
+    #[cfg(target_os = "macos")]
+    watcher: watcher::Watcher,
 }
 
 impl SupervisedChild {
@@ -54,6 +56,19 @@ impl SupervisedChild {
                     Ok(())
                 });
             }
+            #[cfg(target_os = "macos")]
+            {
+                // The watcher first: without one, nothing is started.
+                let mut watcher = watcher::Watcher::start()?;
+                let mut child = cmd.spawn()?;
+                if let Err(e) = watcher.watch(child.id()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+                Ok(Self { child, watcher })
+            }
+            #[cfg(not(target_os = "macos"))]
             Ok(Self { child: cmd.spawn()? })
         }
     }
@@ -69,7 +84,13 @@ impl SupervisedChild {
 
     /// `Some(status)` once it has exited.
     pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
+        let status = self.child.try_wait()?;
+        // Its number may now go to another process: stop watching it.
+        #[cfg(target_os = "macos")]
+        if status.is_some() {
+            self.watcher.stop();
+        }
+        Ok(status)
     }
 
     /// Kill the child and everything it started, and reap it.
@@ -81,6 +102,9 @@ impl SupervisedChild {
             libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
         }
         let _ = self.child.kill();
+        // Before the child is reaped and its number can be reused.
+        #[cfg(target_os = "macos")]
+        self.watcher.stop();
         let _ = self.child.wait();
     }
 }
@@ -88,6 +112,56 @@ impl SupervisedChild {
 impl Drop for SupervisedChild {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod watcher {
+    use std::io::{self, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    /// Waits for the group's number, then for the end of the pipe. Without a
+    /// number there is nothing to kill.
+    const SCRIPT: &str = r#"read -r g && [ "$g" -gt 1 ] || exit 0; read -r _; kill -KILL -- "-$g""#;
+
+    pub struct Watcher(Child);
+
+    impl Watcher {
+        pub fn start() -> io::Result<Self> {
+            Command::new("/bin/sh")
+                .args(["-c", SCRIPT])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                // Its own group: Ctrl-C in a terminal must not take it first.
+                .process_group(0)
+                .spawn()
+                .map(Self)
+        }
+
+        /// Kill the process group `group` once this process is gone.
+        pub fn watch(&mut self, group: u32) -> io::Result<()> {
+            let pipe = self.0.stdin.as_mut().ok_or_else(|| io::Error::other("the watcher has no pipe"))?;
+            writeln!(pipe, "{group}")
+        }
+
+        #[cfg(test)]
+        pub fn pid(&self) -> i32 {
+            self.0.id() as i32
+        }
+
+        /// Stop watching. Killed, not told by closing the pipe: that means "kill the group".
+        pub fn stop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            self.stop();
+        }
     }
 }
 
@@ -217,6 +291,76 @@ mod tests {
         let t = Instant::now();
         drop(c);
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    fn wait_gone(pid: i32) -> bool {
+        let t = Instant::now();
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if t.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    }
+
+    /// The part of a HashHeater that crashes; started by the test below.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "helper process of a_hard_kill_takes_the_child_along"]
+    fn crashing_parent() {
+        let Some(out) = std::env::var_os("HASHHEATER_TEST_PIDS") else { return };
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", r#"sleep 30 & echo "$$ $!" > "$0.tmp"; mv "$0.tmp" "$0"; wait"#]).arg(out);
+        let _child = SupervisedChild::spawn(&mut cmd).unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_kill_takes_the_child_along() {
+        let file = std::env::temp_dir().join(format!("hh-supervise-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "workload::supervise::tests::crashing_parent"])
+            .env("HASHHEATER_TEST_PIDS", &file)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        let text = loop {
+            if let Ok(s) = std::fs::read_to_string(&file) {
+                break s;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "the helper didn't start its child");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = std::fs::remove_file(&file);
+        let pids: Vec<i32> = text.split_whitespace().map(|p| p.parse().unwrap()).collect();
+        assert_eq!(pids.len(), 2, "{text}");
+        assert!(pids.iter().all(|&p| unsafe { libc::kill(p, 0) } == 0), "both run");
+        // SIGKILL: no destructor, no exit handler.
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        assert!(wait_gone(pids[0]), "the child outlived a hard kill");
+        // Linux only promises the child itself.
+        #[cfg(target_os = "macos")]
+        assert!(wait_gone(pids[1]), "what the child started outlived a hard kill");
+        unsafe { libc::kill(pids[1], libc::SIGKILL) };
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_finished_child_is_no_longer_watched() {
+        let mut c = SupervisedChild::spawn(&mut Command::new("/usr/bin/true")).unwrap();
+        let t = Instant::now();
+        while c.try_wait().unwrap().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let watcher = c.watcher.pid();
+        assert!(wait_gone(watcher), "the watcher stayed and could hit a reused number");
     }
 
     /// Closing the job handle (what Windows does when HashHeater crashes)
