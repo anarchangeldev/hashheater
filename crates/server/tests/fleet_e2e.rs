@@ -140,6 +140,8 @@ async fn three_machines_share_one_room() {
     a.put_weather(json!({ "enabled": true, "label": "Home", "latitude": 10.0, "longitude": 20.0 }));
     a.post("/api/fleet/password", json!({ "create": true }));
     let password = a.password();
+    // A is in the fleet before the others: it leads until somebody chooses.
+    a.until("a room in the fleet", |a| a.sync.my_room().is_some()).await;
     for m in [&b, &c] {
         m.post("/api/fleet/password", json!({ "password": password }));
     }
