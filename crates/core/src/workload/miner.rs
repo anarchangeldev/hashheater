@@ -210,10 +210,7 @@ mod tests {
     fn mining_status_hides_games_and_accounts_for_the_network() {
         let account = || profit::KryptexAccount {
             workers: vec![],
-            unpaid: Some(1.5),
-            paid: None,
-            reward_week: None,
-            reward_month: None,
+            payouts: profit::KryptexPayouts { unpaid: Some(1.5), ..Default::default() },
         };
         let profile = || ProfileState {
             id: "k".into(),

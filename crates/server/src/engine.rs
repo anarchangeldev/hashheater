@@ -406,11 +406,13 @@ impl Engine {
         let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
         let peers = if fleet.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
         let others_w = if fleet.is_some() { self.sync_others_w } else { peers.iter().map(|p| p.heat_w).sum() };
+        // Before the others' heat is counted: whether they went on all night
+        // isn't known here, and one that did tells the temperature itself.
+        let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &thermal, slept);
         thermal.add("fleet", others_w);
         let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
         self.last_heat_w = pc_heat.value;
 
-        let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &thermal, slept);
         let learned = self.learning_now(&config, &thermal, activity, dt + slept.max(0.0));
         let typed =
             self.observation.take().map(|temp_c| Correction { id: new_correction_id(), origin: None, temp_c, at: now });
@@ -1123,6 +1125,26 @@ mod tests {
         assert_eq!((snap.room.current_c, snap.room.uncertain_after_h), (26.0, None));
         assert_eq!(settings.read(|c| c.room.learned.corrections), 0);
         assert_eq!((snap.room.correction.clone(), run.events()), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_night_asleep_is_not_warmed_by_what_the_others_did_before() {
+        use crate::room_sync::tests::hub;
+        let after_a_night = |others_w: f64| {
+            let (hub, dir) = hub("sleeper", &crate::link::Password::generate());
+            let sync = RoomSync::new(hub, dir.clone(), "sleeper", "machine".into());
+            let mut run = Stepped::new(in_office(), |e| e.with_sync(sync));
+            run.step();
+            run.engine.sync_others_w = others_w; // heard just before falling asleep
+            run.ts += 8.0 * 3600.0;
+            let _ = std::fs::remove_dir_all(dir);
+
+            run.step().room.current_c
+        };
+
+        let warmer_c = after_a_night(750.0) - after_a_night(0.0);
+
+        assert!(warmer_c < 0.1, "{warmer_c} °C from heat nobody knows went on");
     }
 
     #[test]

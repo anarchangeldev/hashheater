@@ -232,9 +232,7 @@ impl MinerWorkload {
                 }
             }
             let account = match (&p.revenue, profit::kryptex_account(&p.wallet)) {
-                (Revenue::Kryptex { coin, .. }, Some(id)) => {
-                    quotes.accounts.iter().find(|(c, a, _)| c == coin && *a == id).map(|(_, _, acc)| acc.clone())
-                }
+                (Revenue::Kryptex { coin, .. }, Some(id)) => quotes.account(coin, &id),
                 _ => None,
             };
             states.push(ProfileState {

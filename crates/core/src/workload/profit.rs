@@ -146,8 +146,10 @@ pub struct Quotes {
     pub kryptex: Vec<(String, KryptexPool)>,
     /// Coin prices in the electricity currency, by CoinGecko id.
     pub coin_prices: Vec<(String, f64)>,
-    /// Kryptex account stats by (coin, account), when asked for.
-    pub accounts: Vec<(String, String, KryptexAccount)>,
+    /// Kryptex accounts' workers and balances by (coin, account), when asked
+    /// for. Two requests: one can fail without the other.
+    workers: Vec<(String, String, Vec<KryptexWorker>)>,
+    payouts: Vec<(String, String, KryptexPayouts)>,
     pub error: Option<String>,
     /// When each source (see [`source`]) last answered.
     arrived: BTreeMap<String, Instant>,
@@ -155,7 +157,7 @@ pub struct Quotes {
 
 /// Names of the sources: each fails, and runs out, on its own.
 mod source {
-    use super::{KryptexAccount, KryptexPool, Pool};
+    use super::{KryptexPayouts, KryptexPool, KryptexWorker, Pool};
 
     pub const BTC: &str = "btc";
 
@@ -168,8 +170,11 @@ mod source {
     pub fn coin(c: &(String, f64)) -> String {
         format!("coin/{}", c.0)
     }
-    pub fn account(a: &(String, String, KryptexAccount)) -> String {
-        format!("account/{}/{}", a.0, a.1)
+    pub fn workers(a: &(String, String, Vec<KryptexWorker>)) -> String {
+        format!("workers/{}/{}", a.0, a.1)
+    }
+    pub fn payouts(a: &(String, String, KryptexPayouts)) -> String {
+        format!("payouts/{}/{}", a.0, a.1)
     }
 }
 
@@ -179,7 +184,8 @@ impl Quotes {
         let mut names: Vec<String> = self.rates.iter().map(source::rate).collect();
         names.extend(self.kryptex.iter().map(source::pool));
         names.extend(self.coin_prices.iter().map(source::coin));
-        names.extend(self.accounts.iter().map(source::account));
+        names.extend(self.workers.iter().map(source::workers));
+        names.extend(self.payouts.iter().map(source::payouts));
         names.extend(self.btc_price.map(|_| source::BTC.to_string()));
         self.arrived = names.into_iter().map(|name| (name, now)).collect();
 
@@ -193,18 +199,32 @@ impl Quotes {
         let fresh = |t: &Instant| now.saturating_duration_since(*t) <= wanted.refresh * 3;
         last.arrived.retain(|_, t| fresh(t));
         let known = &last.arrived;
-        last.accounts.retain(|(coin, account, _)| wanted.accounts.iter().any(|w| w.0 == *coin && w.1 == *account));
+        let asked = |coin: &str, account: &str| wanted.accounts.iter().any(|w| w.0 == coin && w.1 == account);
+        last.workers.retain(|(coin, account, _)| asked(coin, account));
+        last.payouts.retain(|(coin, account, _)| asked(coin, account));
 
         fill(&mut self.rates, last.rates, known, source::rate);
         fill(&mut self.kryptex, last.kryptex, known, source::pool);
         fill(&mut self.coin_prices, last.coin_prices, known, source::coin);
-        fill(&mut self.accounts, last.accounts, known, source::account);
+        fill(&mut self.workers, last.workers, known, source::workers);
+        fill(&mut self.payouts, last.payouts, known, source::payouts);
         self.btc_price = self.btc_price.or(last.btc_price.filter(|_| known.contains_key(source::BTC)));
         self.fetched = self.fetched.or(last.fetched.filter(fresh));
         last.arrived.append(&mut self.arrived);
         self.arrived = last.arrived;
 
         self
+    }
+
+    /// What is known about a Kryptex account.
+    pub fn account(&self, coin: &str, account: &str) -> Option<KryptexAccount> {
+        let workers = self.workers.iter().find(|(c, a, _)| c == coin && a == account).map(|w| w.2.clone());
+        let payouts = self.payouts.iter().find(|(c, a, _)| c == coin && a == account).map(|p| p.2.clone());
+        if workers.is_none() && payouts.is_none() {
+            return None;
+        }
+
+        Some(KryptexAccount { workers: workers.unwrap_or_default(), payouts: payouts.unwrap_or_default() })
     }
 
     pub fn rate(&self, pool: Pool, algorithm: &str) -> Option<f64> {
@@ -331,10 +351,17 @@ pub struct KryptexWorker {
     pub last_share: Option<f64>,
 }
 
-/// What Kryptex says about the account (amounts in the coin).
+/// What Kryptex says about the account.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct KryptexAccount {
     pub workers: Vec<KryptexWorker>,
+    #[serde(flatten)]
+    pub payouts: KryptexPayouts,
+}
+
+/// Amounts in the coin.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct KryptexPayouts {
     pub unpaid: Option<f64>,
     pub paid: Option<f64>,
     pub reward_week: Option<f64>,
@@ -362,11 +389,13 @@ pub fn parse_kryptex_workers(v: &Value) -> Vec<KryptexWorker> {
         .collect()
 }
 
-pub fn parse_kryptex_payouts(v: &Value, into: &mut KryptexAccount) {
-    into.unpaid = num(&v["unpaid"]);
-    into.paid = num(&v["paid"]);
-    into.reward_week = num(&v["reward"]["week"]);
-    into.reward_month = num(&v["reward"]["month"]);
+pub fn parse_kryptex_payouts(v: &Value) -> KryptexPayouts {
+    KryptexPayouts {
+        unpaid: num(&v["unpaid"]),
+        paid: num(&v["paid"]),
+        reward_week: num(&v["reward"]["week"]),
+        reward_month: num(&v["reward"]["month"]),
+    }
 }
 
 pub fn kryptex_workers_url(coin: &str, account: &str) -> String {
@@ -739,18 +768,11 @@ fn fetch_quotes(w: &Wanted, fetch: &(dyn Fn(&str) -> Result<Value, String> + Sen
         }
     }
     for (coin, account) in &w.accounts {
-        let mut a = KryptexAccount::default();
-        let mut got = false;
         if let Some(v) = ok("Kryptex account", fetch(&kryptex_workers_url(coin, account))) {
-            a.workers = parse_kryptex_workers(&v);
-            got = true;
+            q.workers.push((coin.clone(), account.clone(), parse_kryptex_workers(&v)));
         }
         if let Some(v) = ok("Kryptex payouts", fetch(&kryptex_payouts_url(coin, account))) {
-            parse_kryptex_payouts(&v, &mut a);
-            got = true;
-        }
-        if got {
-            q.accounts.push((coin.clone(), account.clone(), a));
+            q.payouts.push((coin.clone(), account.clone(), parse_kryptex_payouts(&v)));
         }
     }
     for coin in &w.kryptex {
@@ -1131,8 +1153,7 @@ mod tests {
         assert!(w[0].online && w[0].worker == "pc" && w[0].valid == 23);
         assert!(w[0].hashrate_30m.unwrap() > 1e13 && w[0].last_share.unwrap() > 1.7e9);
         assert!(!w[1].online);
-        let mut a = KryptexAccount::default();
-        parse_kryptex_payouts(&fixture("kryptex-prl-payouts-stats.json"), &mut a);
+        let a = parse_kryptex_payouts(&fixture("kryptex-prl-payouts-stats.json"));
         assert_eq!((a.unpaid, a.reward_week), (Some(0.0), Some(0.0)));
     }
 
@@ -1249,15 +1270,22 @@ mod tests {
     #[test]
     fn account_figures_stay_over_a_failed_refresh_while_they_are_wanted() {
         let now = Instant::now();
-        let account =
-            |c: &str| (c.to_string(), "me".to_string(), KryptexAccount { unpaid: Some(1.5), ..Default::default() });
-        let old = Quotes { accounts: vec![account("prl")], ..Default::default() }.arrived_at(now);
+        let at = |minutes: u64| now + Duration::from_secs(minutes * 60);
+        let prl = |unpaid| ("prl".into(), "me".into(), KryptexPayouts { unpaid: Some(unpaid), ..Default::default() });
+        let old = Quotes { payouts: vec![prl(1.5)], ..Default::default() }.arrived_at(now);
         let refresh = Duration::from_secs(600);
         let asked = Wanted { refresh, accounts: vec![("prl".into(), "me".into())], ..Default::default() };
 
-        assert_eq!(Quotes::default().or_last(old.clone(), now, &asked).accounts, [account("prl")]);
+        let unpaid = |q: &Quotes| q.account("prl", "me").and_then(|a| a.payouts.unpaid);
+        assert_eq!(unpaid(&Quotes::default().or_last(old.clone(), now, &asked)), Some(1.5));
+        // Only the workers answer from now on.
+        let workers = || Quotes { workers: vec![("prl".into(), "me".into(), vec![])], ..Default::default() };
+        let q = workers().arrived_at(at(10)).or_last(old.clone(), at(10), &asked);
+        assert_eq!(unpaid(&q), Some(1.5), "the balance doesn't blink");
+        let q = workers().arrived_at(at(40)).or_last(q, at(40), &asked);
+        assert_eq!(q.account("prl", "me"), Some(KryptexAccount::default()), "but an old one goes");
         let turned_off = Wanted { refresh, ..Default::default() };
-        assert!(Quotes::default().or_last(old, now, &turned_off).accounts.is_empty());
+        assert_eq!(Quotes::default().or_last(old, now, &turned_off).account("prl", "me"), None);
     }
 
     #[test]
