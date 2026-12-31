@@ -82,7 +82,7 @@
     {/if}
     <p class="small">Press the button on the bridge, then pair. <button onclick={pair} disabled={busy || !address.trim()}>Pair</button></p>
   {:else if hue}
-    <p class="small">Paired with the bridge at {hue.address}{hue.bridge_id ? ` (${hue.bridge_id})` : ''}. {#if hue.enabled}{seenLine(hue.seen)}{:else}Off.{/if}</p>
+    <p class="small">Paired with the bridge at {hue.address}{hue.bridge_id ? ` (${hue.bridge_id})` : ''}. {#if hue.enabled}{seenLine(hue)}{:else}Off.{/if}</p>
     <div class="row">
       <label>Hue room
         <select value={shown} onchange={(e) => (picked = e.currentTarget.value)}>
