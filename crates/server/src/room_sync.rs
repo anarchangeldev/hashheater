@@ -171,10 +171,19 @@ impl RoomSync {
             log_id_path,
             name,
         });
-        let t = this.clone();
-        hub.set_on_message(Arc::new(move |from, bytes| t.receive(from, bytes)));
-        let t = this.clone();
-        hub.set_on_link(Arc::new(move |id, _up| t.link(id)));
+        // Weak: this one keeps the hub, so the hub must not keep it.
+        let me = Arc::downgrade(&this);
+        hub.set_on_message(Arc::new(move |from, bytes| {
+            if let Some(me) = me.upgrade() {
+                me.receive(from, bytes);
+            }
+        }));
+        let me = Arc::downgrade(&this);
+        hub.set_on_link(Arc::new(move |id, _up| {
+            if let Some(me) = me.upgrade() {
+                me.link(id);
+            }
+        }));
         this
     }
 
@@ -964,6 +973,16 @@ pub(crate) mod tests {
         s.step(&mut room, &mut act, 20.0, 0.0, true);
 
         assert_eq!((room.base_c, room.learned.offset_c), (12.0, 0.0));
+    }
+
+    #[test]
+    fn a_closed_program_lets_go_of_its_room() {
+        let (s, h, _) = alone();
+        let watch = Arc::downgrade(&s);
+
+        drop((s, h));
+
+        assert!(watch.upgrade().is_none());
     }
 
     #[test]
