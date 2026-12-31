@@ -118,7 +118,8 @@
       <h3>🔑 API token</h3>
       <p class="muted small">Needed to save settings from a browser. Run <code>hashheater token</code> and paste it here. It stays in this browser only.</p>
       <div class="row">
-        <input class="token" type="password" placeholder={hasToken ? 'saved — paste a new one to replace' : 'paste token'} bind:value={tokenInput} />
+        <!-- Not a setting: it must not clear what the last save said. -->
+        <input class="token" type="password" placeholder={hasToken ? 'saved — paste a new one to replace' : 'paste token'} bind:value={tokenInput} onchange={(e) => e.stopPropagation()} />
         <button onclick={saveToken} disabled={!tokenInput.trim()}>Save token</button>
       </div>
       {#if tokenMsg}<p class="muted small" role="status">{tokenMsg}</p>{/if}
