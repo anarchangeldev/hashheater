@@ -145,7 +145,7 @@
   }
 
   /** Send a change of the setup; the core answers with the whole setup. */
-  async function send(change: unknown, done: (now: MiningConfig) => void) {
+  async function send(change: unknown, done: (now: MiningConfig) => void, success = 'Saved.') {
     message = ''
     saved = ''
     if (!getToken()) {
@@ -155,7 +155,7 @@
     busy = true
     try {
       if (change !== undefined) done(await patchMining(change))
-      saved = 'Saved.'
+      saved = success
       refresh()
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
@@ -177,7 +177,7 @@
     Object.assign(cfg, options)
     await send(edits(loaded, { ...loaded, ...options, cpu_lane }), (now) => {
       loaded = { ...structuredClone(now), profiles: loaded!.profiles, selected: loaded!.selected }
-    })
+    }, 'Options saved.')
   }
 
   /** Only the choice is sent: profiles being edited are neither saved nor lost. */

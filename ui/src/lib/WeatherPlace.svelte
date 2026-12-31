@@ -62,6 +62,7 @@
 <h4>Outdoor temperature from the weather</h4>
 {#if weatherCfg}
   <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!placeName} onchange={(e) => turn(e.currentTarget)} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
+  <p class="muted small">Switching it on or off makes HashHeater learn the room from the start: 📍 Correct the temperature afterwards.</p>
   <div class="row">
     <label>Place <span><input maxlength="80" placeholder="your city" bind:value={placeQuery} onkeydown={(e) => e.key === 'Enter' && findPlace()} /> <button class="ghost" onclick={findPlace} disabled={!placeQuery.trim()}>Find</button></span></label>
   </div>

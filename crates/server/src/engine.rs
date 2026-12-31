@@ -407,7 +407,8 @@ impl Engine {
         let peers = if fleet.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
         let others_w = if fleet.is_some() { self.sync_others_w } else { peers.iter().map(|p| p.heat_w).sum() };
         // Before the others' heat is counted: whether they went on all night
-        // isn't known here, and one that did tells the temperature itself.
+        // isn't known here. In a fleet, one that did tells the temperature
+        // itself; without one the night counts as unheated.
         let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &thermal, slept);
         thermal.add("fleet", others_w);
         let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
