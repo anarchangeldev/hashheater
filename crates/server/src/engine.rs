@@ -4,7 +4,7 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, LearnedOffset, RoomActivity, RoomConfig};
+use hashheater_core::config::{Config, RoomActivity, RoomConfig};
 use hashheater_core::room::learning::{Learning, DESCRIBED};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
@@ -174,12 +174,9 @@ pub struct Engine {
     uncertain_after_h: Option<f64>,
     /// Unix seconds of the last correction (from the event log at start).
     last_correction_ts: Option<f64>,
-    /// The room as described when learning last started over; `None` until
-    /// the first step.
-    described: Option<RoomConfig>,
-    /// Whether the weather was on, and the outdoor temperature it was
-    /// calculated with.
-    outdoor_used: Option<(bool, f64)>,
+    /// The room as described, and whether the weather is on, when learning
+    /// last started over; `None` until the first step.
+    described: Option<(RoomConfig, bool)>,
     /// When learning started over while this engine ran, unix seconds.
     restarted_ts: Option<f64>,
     /// The fleet room this machine is in, to notice a move.
@@ -281,7 +278,6 @@ impl Engine {
                 uncertain_after_h: None,
                 last_correction_ts: None,
                 described: None,
-                outdoor_used: None,
                 restarted_ts: None,
                 fleet_room: None,
                 weather,
@@ -402,7 +398,6 @@ impl Engine {
         // The weather is this machine's reading, not part of the shared
         // description: into the room only now.
         let outdoor = self.outdoor_c(&config, ts);
-        self.work_in_a_switched_weather(&mut config, outdoor);
         if let Some(c) = outdoor {
             config.room.surroundings.outdoor_c = c;
         }
@@ -494,7 +489,7 @@ impl Engine {
             });
             if described {
                 // Known now, so it isn't taken for a change made here.
-                self.described = Some(config.room.clone());
+                self.described = Some((config.room.clone(), config.weather.enabled));
                 self.log_described(ts as i64);
                 self.restart_learning(ts);
             }
@@ -517,8 +512,8 @@ impl Engine {
                 }
                 config.weather = c.weather.clone();
             });
-            // Worked into what this room learned where it was switched.
-            if let Some((weather_on, _)) = self.outdoor_used.as_mut().filter(|_| same_room) {
+            // What this room learned was started over where it was switched.
+            if let Some((_, weather_on)) = self.described.as_mut().filter(|_| same_room) {
                 *weather_on = config.weather.enabled;
             }
         }
@@ -538,16 +533,17 @@ impl Engine {
         Some(InFleet { sync, adopt_c })
     }
 
-    /// The room is described differently here: what was learned before doesn't
-    /// apply, and the estimate first has to go where the new description says.
-    /// Small changes add up.
+    /// The room is described differently here, or the weather was switched on
+    /// or off: what was learned before doesn't apply, and the estimate first
+    /// has to go where the new description says. Small changes add up.
     fn notice_description(&mut self, config: &mut Config, fleet: Option<&InFleet>, ts: f64) {
-        let Some(room) = &mut self.described else {
-            self.described = Some(config.room.clone());
+        let weather_on = config.weather.enabled;
+        let Some((room, weather_before)) = &mut self.described else {
+            self.described = Some((config.room.clone(), weather_on));
             return;
         };
         let learned_before = std::mem::replace(&mut room.learned, config.room.learned);
-        if !room.description_changed(&config.room) {
+        if !room.description_changed(&config.room) && *weather_before == weather_on {
             return;
         }
 
@@ -557,7 +553,7 @@ impl Engine {
             remember(&self.settings, "what the room learned", |c| c.room.learned = Default::default());
             self.log_described(ts as i64);
         }
-        self.described = Some(config.room.clone());
+        self.described = Some((config.room.clone(), weather_on));
         self.restart_learning(ts);
         if let Some(fleet) = fleet {
             fleet.sync.log(DESCRIBED);
@@ -585,32 +581,6 @@ impl Engine {
             &model,
         );
         self.take_learning(learning);
-    }
-
-    /// The weather was switched on or off, so another outdoor temperature
-    /// counts. Corrections said where the room settles, whichever of the two
-    /// was used: what was learned takes up the difference.
-    fn work_in_a_switched_weather(&mut self, config: &mut Config, outdoor: Option<f64>) {
-        let weather_on = config.weather.enabled;
-        // Switched on, but not here yet: later.
-        let Some(outdoor_c) = outdoor.or((!weather_on).then_some(config.room.surroundings.outdoor_c)) else { return };
-        let before = self.outdoor_used.replace((weather_on, outdoor_c));
-        let Some((_, before_c)) = before.filter(|(was_on, _)| *was_on != weather_on) else { return };
-        if config.room.learned.corrections == 0 {
-            return;
-        }
-
-        let settles_at = |outdoor_c: f64| {
-            let mut room = config.room.clone();
-            room.surroundings.outdoor_c = outdoor_c;
-
-            room.described().base_c
-        };
-        let max = LearnedOffset::MAX_C;
-        let offset_c = config.room.learned.offset_c - (settles_at(outdoor_c) - settles_at(before_c));
-        config.room.learned.offset_c = offset_c.clamp(-max, max);
-        let learned = config.room.learned;
-        remember(&self.settings, "what the room learned", |c| c.room.learned = learned);
     }
 
     /// Outdoors from the weather, when it's on and fresh (else the setting).
@@ -1105,71 +1075,24 @@ mod tests {
         (settings.read(|c| c.room.learned.offset_c), run.events())
     }
 
-    /// Switch the weather on with `switch`, while it is 11 °C outside and the
-    /// setting says 3: where the room settles before and after, what it had
-    /// learned after, and the events.
-    fn weather_switched_on(corrections: u32, switch: impl Fn(&Settings, &RoomSync)) -> (f64, f64, f64, Vec<String>) {
-        use crate::room_sync::tests::hub;
-        use hashheater_core::physics::{Boundary, BoundaryKind};
-        let wall = |kind| Boundary { kind, area_m2: 30.0, u_value: 1.0, ..Default::default() };
-        let settings = in_office();
-        settings
-            .set(|c| {
-                c.room.boundaries = vec![wall(BoundaryKind::Outdoor), wall(BoundaryKind::Heated)];
-                c.room.surroundings.outdoor_c = 3.0;
-                c.room.learned.offset_c = if corrections > 0 { 2.0 } else { 0.0 };
-                c.room.learned.corrections = corrections;
-            })
-            .unwrap();
-        let (hub, dir) = hub("weather", &crate::link::Password::generate());
-        let sync = RoomSync::new(hub, dir.clone(), "weather", "machine".into());
-        let mut run = Stepped::new(settings.clone(), |e| e.with_sync(sync.clone()));
-        run.engine.learn_weight = Some(1.0);
-        let before = run.step().room.base_c;
-
-        switch(&settings, &sync);
-        run.step();
-        assert!(settings.read(|c| c.weather.enabled));
-        assert_eq!(run.step().room.base_c, before, "the weather isn't here yet");
-        run.engine.weather().lock().unwrap().hourly.points = vec![(run.ts as i64, 11.0)];
-        run.step();
-        let after = run.step().room.base_c;
-
-        let _ = std::fs::remove_dir_all(dir);
-        (before, after, settings.read(|c| c.room.learned.offset_c), run.events())
-    }
-
-    fn turn_the_weather_on(settings: &Settings, _: &RoomSync) {
-        settings.set(|c| c.weather.enabled = true).unwrap();
-    }
-
     #[test]
-    fn switching_the_weather_on_keeps_what_the_room_learned() {
-        let (before, after, offset_c, events) = weather_switched_on(3, turn_the_weather_on);
-
-        assert!((before - after).abs() < 0.01, "it settles where corrections said: {before} -> {after}");
-        assert!(offset_c < 1.0, "a part of what it learned was the outdoor temperature: {offset_c}");
-        assert!(!events.contains(&"room.described".to_string()));
-    }
-
-    #[test]
-    fn the_weather_counts_at_once_in_a_room_that_learned_nothing() {
-        let (before, after, offset_c, _) = weather_switched_on(0, turn_the_weather_on);
-
-        assert!(after - before > 2.0, "{before} -> {after}");
-        assert_eq!(offset_c, 0.0);
-    }
-
-    #[test]
-    fn the_weather_switched_on_elsewhere_is_worked_in_once_per_room() {
+    fn the_weather_turned_on_elsewhere_starts_learning_over_once_per_room() {
         use crate::room_sync::tests::others_turn_the_weather_on;
+        let turned_on_in = |room: Option<&str>| {
+            learned_after(|settings, sync, step| {
+                let mine = sync.my_room().unwrap();
+                others_turn_the_weather_on(sync, room.unwrap_or(&mine));
+                step();
+                assert!(settings.read(|c| c.weather.enabled));
+            })
+        };
 
-        let (.., here, _) =
-            weather_switched_on(3, |_, sync| others_turn_the_weather_on(sync, &sync.my_room().unwrap()));
-        assert_eq!(here, 2.0, "the machine it was switched on at does it for this room");
+        let (offset_c, events) = turned_on_in(None);
+        assert_eq!(offset_c, 2.0, "in this room it was started over there");
+        assert!(!events.contains(&"room.described".to_string()));
 
-        let (.., offset_c, _) = weather_switched_on(3, |_, sync| others_turn_the_weather_on(sync, "kitchen"));
-        assert!(offset_c < 1.0, "nobody there does it for this room: {offset_c}");
+        let (offset_c, _) = turned_on_in(Some("kitchen"));
+        assert_eq!(offset_c, 0.0, "learned against the fixed outdoor temperature");
     }
 
     #[test]
