@@ -255,6 +255,7 @@ mod tests {
     use crate::caller::private_event;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
+    use hashheater_core::config::HueConfig;
     use hashheater_core::sensors::{Availability, DeviceKind, SensorHub};
     use hashheater_core::workload::{Mode, Workload, WorkloadKind, WorkloadManager};
     use http_body_util::BodyExt;
@@ -634,6 +635,18 @@ mod tests {
                 latitude: 12.3456,
                 longitude: 65.4321,
             };
+            // A paired Hue bridge, and its thermometer chosen for the room.
+            c.smart.hue = HueConfig {
+                enabled: true,
+                address: Some("192.168.77.77".into()),
+                bridge_id: "001788fffe0b1d9e".into(),
+                key: Some("hue-key-marker".into()),
+                room_id: Some("hue-room-marker".into()),
+                lamp_w: 8.25,
+                ..Default::default()
+            };
+            c.smart.hue.set_pin([0x5c; 32]);
+            c.room_sensor.sensor_id = Some("hue:sensor-marker".into());
         };
         state.settings.set(private).unwrap();
         {
@@ -651,18 +664,25 @@ mod tests {
         assert!(work.status().stopped.unwrap().reason.contains("someone"), "the marker is in the status");
         state.workload = work.shared();
         let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
+        // The Hue thermometer, and a lamp lit in the room.
+        let mut devices = devices;
+        devices.push(hue_thermometer("hue:sensor-marker", 19.8765));
         let snap = hashheater_core::snapshot::Snapshot::build(
             0.0,
             true,
             devices,
             hub.statuses(),
-            &Config::default(),
+            &state.settings.get(),
             20.0,
             activity,
             &[],
             0.0,
         );
+        let mut snap = snap;
+        snap.room.heat_sources.push(hashheater_core::config::HeatSource { source: "lights", watts: 7.4321 });
+        snap.room.other_heat_w += 7.4321;
         assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
+        assert!(snap.room.sensor_estimate.is_some(), "the Hue temperature is in the snapshot");
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx);
         state.latest = rx;
@@ -694,6 +714,18 @@ mod tests {
                 "12.3456",
                 "65.4321",
                 "someone",
+                // Philips Hue: the bridge, its thermometer, a lit lamp.
+                "hue:",
+                "Hue sensor",
+                "sensor-marker",
+                "19.8765",
+                "\"lights\"",
+                "7.4321",
+                "192.168.77.77",
+                "001788fffe0b1d9e",
+                "hue-key-marker",
+                "hue-room-marker",
+                "5c5c5c5c",
             ] {
                 assert!(!flat.contains(bad), "{method} {route} shows {bad} to the LAN: {body}");
             }
@@ -1016,6 +1048,68 @@ mod tests {
             let saved = state.settings.read(|c| c.room.presence.people);
             assert_eq!((saved, state.activity.get().people), (2, 2), "{method} {uri}: saved as it is now");
         }
+    }
+
+    fn hue_thermometer(id: &str, temp_c: f64) -> hashheater_core::sensors::DeviceSample {
+        let mut d = hashheater_core::sensors::DeviceSample::new(id, DeviceKind::Board, "Hue sensor");
+        d.temp_c = Some(hashheater_core::sensors::Reading::measured(temp_c));
+
+        d
+    }
+
+    fn paired_hue(c: &mut Config) {
+        c.smart.hue = HueConfig {
+            enabled: true,
+            address: Some("192.168.50.20".into()),
+            bridge_id: "001788fffe00aa01".into(),
+            key: Some("made-up-application-key-0001".into()),
+            room_id: Some("room-made-up-1".into()),
+            ..Default::default()
+        };
+        c.smart.hue.set_pin([7; 32]);
+    }
+
+    #[tokio::test]
+    async fn the_hue_bridge_is_not_a_setting() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let before = state.settings.read(|c| c.smart.clone());
+        let app = router(state.clone(), UiSource::None);
+        let mut page = state.settings.get();
+        page.smart = Default::default();
+        let theirs =
+            json!({ "hue": { "enabled": false, "address": "192.168.50.99", "key": "another-key", "lamp_w": 50 } });
+
+        for (from_where, method, body) in [
+            ("127.0.0.1", "PUT", serde_json::to_value(&page).unwrap()),
+            ("127.0.0.1", "PATCH", json!({ "smart": theirs })),
+            ("192.168.1.30", "PUT", serde_json::to_value(&page).unwrap()),
+        ] {
+            let (status, body) = call(app.clone(), from(from_where, with_token(method, "/api/config", body))).await;
+            assert_eq!(status, StatusCode::OK, "{method} from {from_where}: {body}");
+            assert_eq!(state.settings.read(|c| c.smart.clone()), before, "{method} from {from_where}: kept as it is");
+        }
+        let (status, _) =
+            call(app, from("192.168.1.30", with_token("PATCH", "/api/config", json!({ "smart": theirs })))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "said out loud to another machine");
+    }
+
+    #[tokio::test]
+    async fn another_machine_leaves_the_hue_thermometer_chosen() {
+        let state = state_with_snapshot();
+        state.settings.set(|c| c.room_sensor.sensor_id = Some("hue:sensor-made-up".into())).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let (_, seen) = call(app.clone(), from("192.168.1.30", with_token("GET", "/api/config", json!({})))).await;
+        let mut theirs: Config = serde_json::from_str(&seen).unwrap();
+        theirs.room.target_c = 21.5;
+
+        let (status, body) =
+            call(app, from("192.168.1.30", with_token("PUT", "/api/config", serde_json::to_value(&theirs).unwrap())))
+                .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let now = state.settings.read(|c| (c.room.target_c, c.room_sensor.sensor_id.clone()));
+        assert_eq!(now, (21.5, Some("hue:sensor-made-up".into())));
     }
 
     #[tokio::test]

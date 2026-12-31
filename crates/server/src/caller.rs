@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use hashheater_core::config::{Config, RoomActivity};
+use hashheater_core::smart::hue::{self, is_hue_device};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::Event;
 use hashheater_core::workload::miner::{MiningConfig, MiningState};
@@ -52,8 +53,17 @@ pub(crate) trait Shown: Sized {
 }
 
 impl Shown for Snapshot {
-    /// Without who is in the room and what the room learned.
-    fn for_others(self) -> Self {
+    /// Without who is in the room, what the room learned, and anything of a
+    /// Philips Hue bridge: its thermometer, the lamps lit (their heat is
+    /// folded out like people's) and whether there is one at all.
+    fn for_others(mut self) -> Self {
+        self.devices.retain(|d| !is_hue_device(&d.id));
+        self.room.heat_sources.retain(|h| h.source != hue::LIGHTS);
+        if self.room.sensor_estimate.as_ref().is_some_and(|e| is_hue_device(&e.sensor_id)) {
+            self.room.sensor_estimate = None;
+        }
+
+        // Sums the heat sources again and takes the forecast built without them.
         self.redacted_for_network()
     }
 }
@@ -71,6 +81,12 @@ impl Shown for Config {
         self.weather = Default::default();
         // Approved networks name the home router's MAC, which can locate a home.
         self.fleet.networks.clear();
+        // A Hue bridge: its key and certificate, where it is, which room,
+        // and whether there is one. Its thermometer chosen for the room too.
+        self.smart = Default::default();
+        if self.room_sensor.sensor_id.as_deref().is_some_and(is_hue_device) {
+            self.room_sensor = Default::default();
+        }
 
         self
     }
@@ -137,6 +153,13 @@ impl Shown for Vec<Event> {
 /// Events other machines must not see: who is in the room.
 pub(crate) fn private_event(kind: &str) -> bool {
     kind == "room.people" || kind.starts_with("room.cat")
+}
+
+/// History other machines must not see: what the room model went by (the
+/// heat of people, entered or learned from corrections, which snapshots
+/// leave out), and a Hue thermometer.
+pub(crate) fn private_series(series: &str) -> bool {
+    series.starts_with("room/") || is_hue_device(series)
 }
 
 impl Shown for crate::lan::Status {

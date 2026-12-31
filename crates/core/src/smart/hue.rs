@@ -33,6 +33,16 @@ pub const MIN_V2_SWVERSION: u64 = 1_948_086_000;
 const ROUND_BRIDGE_MODEL: &str = "BSB001";
 /// Watts of a typical LED bulb at full brightness.
 pub const DEFAULT_LAMP_W: f64 = 9.0;
+/// Ids of the devices a Hue thermometer shows as start with this.
+pub const DEVICE_PREFIX: &str = "hue:";
+/// The heat source the lit lamps are counted as.
+pub const LIGHTS: &str = "lights";
+
+/// A device id that is a Hue thermometer.
+pub fn is_hue_device(id: &str) -> bool {
+    id.starts_with(DEVICE_PREFIX)
+}
+
 /// A temperature report older than this is not used.
 pub const STALE_AFTER_S: i64 = 30 * 60;
 /// The bridge allows 19 characters for the device part of `devicetype`.

@@ -10,9 +10,7 @@ pub(crate) struct HistoryQuery {
 }
 
 pub(crate) async fn history(State(st): State<AppState>, caller: Caller, Query(q): Query<HistoryQuery>) -> Response {
-    if !caller.is_here() && q.series.starts_with("room/") {
-        // What the model went by: the heat of people, entered or learned
-        // from corrections, which snapshots leave out for the network.
+    if !caller.is_here() && crate::caller::private_series(&q.series) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };

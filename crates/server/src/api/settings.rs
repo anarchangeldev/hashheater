@@ -35,6 +35,14 @@ pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> C
     new.workload.mining = current.workload.mining.clone();
     // Who is in the room changes through /api/room/activity.
     new.room.presence = current.room.presence;
+    // The Hue bridge changes only through /api/hue.
+    new.smart = current.smart.clone();
+    // Other machines don't see a Hue thermometer chosen for the room, so
+    // they can't unchoose it.
+    let hue_sensor = current.room_sensor.sensor_id.as_deref().is_some_and(hashheater_core::smart::hue::is_hue_device);
+    if !local && hue_sensor {
+        new.room_sensor = current.room_sensor.clone();
+    }
     // Other machines don't see who folds or where this machine is, so they
     // can't change it.
     if !local {
@@ -113,10 +121,11 @@ pub(crate) async fn patch_config(
     }
 
     // Said out loud, where a whole saved page would quietly keep them.
-    let private = ["/weather", "/workload/folding", "/room/presence"];
+    let private = ["/weather", "/workload/folding", "/room/presence", "/smart"];
     let change = serde_json::Value::from(change);
     if !caller.is_here() && private.iter().any(|path| change.pointer(path).is_some()) {
-        let why = "the weather place, who folds and who is in the room can only be changed on that machine";
+        let why =
+            "the weather place, who folds, who is in the room and the Hue bridge can only be changed on that machine";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
 
