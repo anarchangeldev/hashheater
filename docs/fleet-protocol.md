@@ -113,6 +113,9 @@ The heat of a machine that went silent still counts for 60 s.
 - Received values pass the same checks as a config file, but a member can
   still set a wrong temperature or description for its fleet. A machine that
   can't take an edit gives everyone its own value back, so they stay equal.
+- The name of a machine that has been silent for 15 s can be taken over by
+  another one in the list of machines. Links are not affected: they need the
+  fleet password.
 - A file or message of a newer version is set aside or skipped, not guessed.
 
 ## Tests
