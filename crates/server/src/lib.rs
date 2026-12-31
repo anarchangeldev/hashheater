@@ -1049,7 +1049,7 @@ mod tests {
             c.workload.mining.gaming.programs = vec!["secret-game.exe".into()];
             c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
             c.fleet.networks = vec!["10.9.8.0/24 via de:ad:be:ef:00:01".into()];
-            c.room.learned = hashheater_core::config::LearnedOffset { offset_c: 3.14159, weight: 0.5, corrections: 7 };
+            c.room.learned = hashheater_core::config::LearnedOffset { offset_c: 4.6271, weight: 0.5, corrections: 7 };
         }
         {
             let mut m = state.mining.lock().unwrap();
@@ -1101,7 +1101,7 @@ mod tests {
                 "secret-game",
                 "hidden-launcher",
                 "de:ad:be:ef",
-                "3.14159",
+                "4.6271",
             ] {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
