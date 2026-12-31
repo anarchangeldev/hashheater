@@ -23,13 +23,6 @@ pub(crate) fn full_config_json(c: &Config) -> serde_json::Value {
     v
 }
 
-/// What the room learned was learned against `current` and says nothing about
-/// `new`: another description, or another outdoor temperature (the weather's
-/// instead of the setting).
-fn described_anew(current: &Config, new: &Config) -> bool {
-    current.room.description_changed(&new.room) || current.weather.enabled != new.weather.enabled
-}
-
 /// What a saved settings page may change: `new`, with everything that has
 /// a route of its own or is learned kept from `current`.
 pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> Config {
@@ -50,7 +43,8 @@ pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> C
     // What the room learned changes only by learning (reset: PATCH
     // /api/room), unless the room is now described differently enough
     // that it was learned against something else.
-    new.room.learned = if described_anew(current, &new) { Default::default() } else { current.room.learned };
+    new.room.learned =
+        if current.room.description_changed(&new.room) { Default::default() } else { current.room.learned };
     // Choosing a room sensor is a setting; its learned offset is not.
     if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
         new.room_sensor = current.room_sensor.clone();
@@ -71,7 +65,7 @@ pub(crate) fn save_page(
 ) -> Response {
     let saved = st.settings.change(|c| {
         let new = page_settings(c, page(c)?, caller.is_here());
-        let described = described_anew(c, &new);
+        let described = c.room.description_changed(&new.room);
         *c = new;
 
         Ok((c.clone(), described))
