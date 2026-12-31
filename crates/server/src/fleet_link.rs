@@ -465,4 +465,43 @@ mod tests {
         assert!(dial(a.clone(), addr).await.is_err());
         assert!(a.links().is_empty() && also_a.links().is_empty());
     }
+
+    #[tokio::test]
+    #[ignore = "fails until sending no longer blocks receiving"]
+    async fn both_can_send_much_at_once() {
+        let p = Password::generate();
+        let (a, b) = (temp_hub("a", &p), temp_hub("b", &p));
+        let got = Arc::new(Mutex::new((0, 0)));
+        let (ga, gb) = (got.clone(), got.clone());
+        a.set_on_message(Arc::new(move |_, _| ga.lock().unwrap().0 += 1));
+        b.set_on_message(Arc::new(move |_, _| gb.lock().unwrap().1 += 1));
+        let addr = serve(b.clone()).await;
+        tokio::spawn(dial(a.clone(), addr));
+        assert!(until(|| a.is_linked("b") && b.is_linked("a")).await);
+        a.send("b", vec![1; 4_000_000]);
+        b.send("a", vec![2; 4_000_000]);
+        assert!(until(|| *got.lock().unwrap() == (1, 1)).await, "stuck: {:?}", got.lock().unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "fails until a link is checked against the current password"]
+    async fn a_password_change_stops_a_handshake_under_way() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let p = Password::generate();
+        let b = temp_hub("b", &p);
+        let addr = serve(b.clone()).await;
+        let (mut raw, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/link")).await.unwrap();
+        let (init, first) = link::Initiator::start(&p.key().unwrap(), PROLOGUE).unwrap();
+        raw.send(Message::Binary(first.into())).await.unwrap();
+        let mut s = init.finish(&raw.next().await.unwrap().unwrap().into_data()).unwrap();
+        b.use_password(&Password::generate()).unwrap();
+        let hello = Hello { proto: 1, id: "a".into(), boot: "x".into(), name: "a".into(), version: "x".into() };
+        for f in s.seal_message(&serde_json::to_vec(&hello).unwrap()).unwrap() {
+            // May fail: the other side is free to hang up.
+            let _ = raw.send(Message::Binary(f.into())).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!b.is_linked("a"), "linked with the old password");
+    }
 }
