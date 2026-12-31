@@ -49,6 +49,7 @@ pub struct Running {
     pub fleet: Arc<crate::lan::FleetControl>,
     engine: crate::engine::EngineThread,
     sync: Option<Arc<crate::room_sync::RoomSync>>,
+    mqtt: Option<crate::mqtt::publish::Thread>,
 }
 
 impl Running {
@@ -60,6 +61,8 @@ impl Running {
     /// First what heats, then the fleet. Takes a second or two.
     pub fn stop(self) {
         self.engine.stop();
+        // The broker hears "offline" once nothing heats any more.
+        self.mqtt.into_iter().for_each(crate::mqtt::publish::Thread::stop);
         if self.sync.is_some_and(|s| s.goodbye()) {
             std::thread::sleep(crate::room_sync::TO_GO_OUT);
         }
@@ -146,6 +149,10 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         None => engine,
     };
     let engine = engine.spawn();
+    // Simulated numbers are nobody's home: they go to no broker.
+    let mqtt = (!opts.sim).then(|| crate::mqtt::Mqtt::load(Some(token_path.with_file_name("mqtt-broker"))));
+    let names = crate::mqtt::payload::Names { id: fleet.service_id().to_string(), machine: crate::fleet::host_name() };
+    let telling = mqtt.clone().map(|m| crate::mqtt::publish::spawn(m, names, latest.clone())).transpose()?;
 
     let state = AppState {
         latest,
@@ -164,6 +171,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         join_desk: Default::default(),
         joining: Default::default(),
         sync: sync.clone(),
+        mqtt,
     };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());
@@ -172,7 +180,15 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         // `--lan` is explicit consent for the networks we're on now (this run only).
         fleet.set_enabled(true, crate::lan::Approve::AllHere);
     }
-    Ok(Built { router, db_path, token_path, token, running: Running { fleet, engine, sync: sync.clone() }, sync, link })
+    Ok(Built {
+        router,
+        db_path,
+        token_path,
+        token,
+        running: Running { fleet, engine, sync: sync.clone(), mqtt: telling },
+        sync,
+        link,
+    })
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).

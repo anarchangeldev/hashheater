@@ -72,8 +72,8 @@ impl Session<'_> {
         let discovery = payload::discovery(self.names, &snapshot);
         let topics: Vec<String> = discovery.iter().map(|(topic, _)| topic.clone()).collect();
         if self.told.topics != topics {
-            let gone = self.told.topics.iter().filter(|t| !topics.contains(t));
-            let said = gone.map(|t| self.retained(t, Vec::new())).all(|ok| ok)
+            let mut gone = self.told.topics.iter().filter(|t| !topics.contains(t));
+            let said = gone.all(|t| self.retained(t, Vec::new()))
                 && discovery.iter().all(|(topic, payload)| self.retained(topic, payload.to_string().into_bytes()))
                 && self.retained(&self.names.availability(), b"online".to_vec());
             if !said {
