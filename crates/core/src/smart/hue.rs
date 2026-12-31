@@ -31,11 +31,9 @@ pub use super::hue_tls::TlsMode;
 pub const MIN_V2_SWVERSION: u64 = 1_948_086_000;
 /// Model id of the first, round bridge, which never got API v2.
 const ROUND_BRIDGE_MODEL: &str = "BSB001";
-/// Watts of a typical LED bulb at full brightness.
-pub const DEFAULT_LAMP_W: f64 = 9.0;
 /// Ids of the devices a Hue thermometer shows as start with this.
 pub const DEVICE_PREFIX: &str = "hue:";
-/// The heat source the lit lamps are counted as.
+/// The heat source lamps were counted as; nothing adds it any more.
 pub const LIGHTS: &str = "lights";
 
 /// A device id that is a Hue thermometer.
@@ -342,8 +340,6 @@ pub struct Light {
     /// Device that owns the lamp.
     pub owner: String,
     pub on: bool,
-    /// 0..100; a lamp that can't dim counts as 100.
-    pub brightness: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -381,11 +377,7 @@ impl Reading {
     pub fn from_json(lights: &Value, temps: &Value) -> Reading {
         let lights = data(lights)
             .iter()
-            .map(|l| Light {
-                owner: owner(l),
-                on: l["on"]["on"].as_bool().unwrap_or(false),
-                brightness: l["dimming"]["brightness"].as_f64().unwrap_or(100.0).clamp(0.0, 100.0),
-            })
+            .map(|l| Light { owner: owner(l), on: l["on"]["on"].as_bool().unwrap_or(false) })
             .collect();
         let sensors = data(temps)
             .iter()
@@ -406,20 +398,13 @@ impl Reading {
     }
 }
 
-/// A lamp that is on.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Lamp {
-    /// 0..100.
-    pub brightness: f64,
-}
-
 /// What the bridge shows about one room.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Seen {
     /// Every room on the bridge, (id, name), to choose from.
     pub rooms: Vec<(String, String)>,
-    /// Lamps on in the chosen room.
-    pub lit: Vec<Lamp>,
+    /// How many lamps are on in the chosen room.
+    pub lit: usize,
     /// The freshest usable temperature in the chosen room.
     pub temperature_c: Option<f64>,
     /// The id of the sensor that temperature is from.
@@ -433,8 +418,7 @@ impl Seen {
             return Seen { rooms, ..Seen::default() };
         };
         let here = |owner: &String| room.devices.contains(owner);
-        let lit =
-            now.lights.iter().filter(|l| l.on && here(&l.owner)).map(|l| Lamp { brightness: l.brightness }).collect();
+        let lit = now.lights.iter().filter(|l| l.on && here(&l.owner)).count();
         let freshest = now
             .sensors
             .iter()
@@ -457,14 +441,9 @@ impl Seen {
         Seen::new(&RoomMap::from_json(rooms, devices), &Reading::from_json(lights, temps), room_id, now_unix)
     }
 
-    /// Heat from the lit lamps: `lamp_w` per lamp at full brightness.
-    pub fn heat_w(&self, lamp_w: f64) -> f64 {
-        self.lit.iter().map(|l| lamp_w * l.brightness / 100.0).sum()
-    }
-
     /// A lamp on in the room hints that somebody is there.
     pub fn somebody_hint(&self) -> bool {
-        !self.lit.is_empty()
+        self.lit > 0
     }
 }
 
@@ -627,10 +606,8 @@ mod tests {
         json!({"errors": [], "data": [
             {"id": "l1", "type": "light", "owner": {"rid": "dev-1", "rtype": "device"},
              "on": {"on": true}, "dimming": {"brightness": 50.0}},
-            {"id": "l2", "type": "light", "owner": {"rid": "dev-2", "rtype": "device"}, "on": {"on": false},
-             "dimming": {"brightness": 100.0}},
-            {"id": "l3", "type": "light", "owner": {"rid": "dev-3", "rtype": "device"},
-             "on": {"on": true}, "dimming": {"brightness": 100.0}}
+            {"id": "l2", "type": "light", "owner": {"rid": "dev-2", "rtype": "device"}, "on": {"on": false}},
+            {"id": "l3", "type": "light", "owner": {"rid": "dev-3", "rtype": "device"}, "on": {"on": true}}
         ]})
     }
 
@@ -735,28 +712,16 @@ mod tests {
     #[test]
     fn lamps_of_another_room_are_not_counted() {
         let s = seen(&lights(), &temps(vec![]));
-        // l1 (50 %) is lit in the study; l2 is off; l3 is in the kitchen.
-        assert_eq!(s.lit, vec![Lamp { brightness: 50.0 }]);
-        assert!((s.heat_w(DEFAULT_LAMP_W) - 4.5).abs() < 1e-9);
+        // l1 (dimmed, but on) is lit in the study; l2 is off; l3 is in the kitchen.
+        assert_eq!(s.lit, 1);
         assert!(s.somebody_hint());
     }
 
     #[test]
-    fn a_lamp_without_dimming_counts_as_full() {
-        let l = json!({"errors": [], "data": [
-            {"id": "l1", "owner": {"rid": "dev-1", "rtype": "device"}, "on": {"on": true}}
-        ]});
-        let s = seen(&l, &temps(vec![]));
-        assert_eq!(s.lit, vec![Lamp { brightness: 100.0 }]);
-        assert!((s.heat_w(9.0) - 9.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn no_lamp_lit_is_no_hint_and_no_heat() {
+    fn no_lamp_lit_is_no_hint() {
         let l = json!({"errors": [], "data": []});
         let s = seen(&l, &temps(vec![]));
         assert!(!s.somebody_hint());
-        assert_eq!(s.heat_w(9.0), 0.0);
     }
 
     #[test]
@@ -799,7 +764,7 @@ mod tests {
     fn an_unknown_room_sees_nothing() {
         let t = temps(vec![temp("dev-s", true, true, "2026-01-15T11:59:00Z", 21.5)]);
         let s = Seen::from_json(&rooms(), &devices(), &lights(), &t, "room-gone", NOW);
-        assert!(s.lit.is_empty());
+        assert_eq!(s.lit, 0);
         assert_eq!(s.temperature_c, None);
         assert_eq!(s.rooms.len(), 2);
     }
@@ -835,7 +800,7 @@ mod tests {
         let map = hue.read_map().unwrap();
         let now = hue.read_now().unwrap();
         let seen = Seen::new(&map, &now, "room-a", NOW);
-        assert_eq!(seen.lit, vec![Lamp { brightness: 50.0 }]);
+        assert_eq!(seen.lit, 1);
         assert_eq!(seen.temperature_c, Some(21.5));
         let got = s.got.lock().unwrap();
         assert_eq!(got.len(), 4);

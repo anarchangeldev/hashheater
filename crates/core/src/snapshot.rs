@@ -283,18 +283,18 @@ mod tests {
     }
 
     #[test]
-    fn lamps_and_the_hint_count_here_and_not_in_the_forecast_for_others() {
+    fn the_hint_counts_here_and_not_in_the_forecast_for_others() {
         use crate::config::{Config, Hints, RoomActivity};
         let cfg = Config::default();
         let act = RoomActivity { space_heater: true, ..Default::default() };
         let plain = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
-        let hints = Hints { lights_w: 18.0, somebody: true };
+        let hints = Hints { somebody: true, ..Default::default() };
 
         let hinted = Snapshot::build_here(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0, hints);
 
         let sources: Vec<_> = hinted.room.heat_sources.iter().map(|h| (h.source, h.watts)).collect();
-        assert_eq!(sources, [("space_heater", 2000.0), ("people", 70.0), ("lights", 18.0)]);
-        assert_eq!(hinted.room.other_heat_w, 2088.0);
+        assert_eq!(sources, [("space_heater", 2000.0), ("people", 70.0)]);
+        assert_eq!(hinted.room.other_heat_w, 2070.0);
         assert!(hinted.forecast.equilibrium_c > plain.forecast.equilibrium_c);
         assert_eq!(hinted.room.activity, act, "the hint is not who was entered");
         let theirs = serde_json::to_value(hinted.redacted_for_network().forecast).unwrap();
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn a_lamp_hints_one_person_and_no_more() {
         use crate::config::{Hints, RoomActivity};
-        let hint = Hints { lights_w: 0.0, somebody: true };
+        let hint = Hints { somebody: true, ..Default::default() };
 
         assert_eq!(hint.activity(RoomActivity::default()).people, 1);
         assert_eq!(hint.activity(RoomActivity { people: 3, ..Default::default() }).people, 3);

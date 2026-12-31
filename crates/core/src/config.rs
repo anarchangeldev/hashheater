@@ -421,7 +421,8 @@ pub struct SmartConfig {
 
 /// A Philips Hue bridge (see [`crate::smart::hue`]). This machine's alone:
 /// cleared whole for other machines, and changed only through `/api/hue`.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+/// A file from before still loads: the lamps' watts it may hold are left out.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HueConfig {
     /// Poll the bridge (once it is paired).
@@ -436,22 +437,6 @@ pub struct HueConfig {
     pub cert_sha256: Option<String>,
     /// The Hue room whose lamps and thermometer count.
     pub room_id: Option<String>,
-    /// Watts of one lamp at full brightness.
-    pub lamp_w: f64,
-}
-
-impl Default for HueConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            address: None,
-            bridge_id: String::new(),
-            key: None,
-            cert_sha256: None,
-            room_id: None,
-            lamp_w: crate::smart::hue::DEFAULT_LAMP_W,
-        }
-    }
 }
 
 impl std::fmt::Debug for HueConfig {
@@ -465,16 +450,12 @@ impl std::fmt::Debug for HueConfig {
             .field("key", &redacted(&self.key))
             .field("cert_sha256", &redacted(&self.cert_sha256))
             .field("room_id", &self.room_id)
-            .field("lamp_w", &self.lamp_w)
             .finish()
     }
 }
 
 impl HueConfig {
-    pub const MAX_LAMP_W: f64 = 100.0;
-
     pub fn validate(&self) -> Result<(), String> {
-        check_ranges(&[("lamp power", self.lamp_w, 0.0, Self::MAX_LAMP_W)])?;
         let plain = |s: &str, max: usize| s.len() <= max && s.chars().all(|c| c.is_ascii_graphic());
         if !self.address.as_deref().is_none_or(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
             return Err("the Hue bridge address must be an IPv4 address".into());
@@ -515,9 +496,9 @@ impl HueConfig {
         self.cert_sha256 = Some(pin.iter().map(|b| format!("{b:02x}")).collect());
     }
 
-    /// Pairing, room and the reading forgotten; the lamp power stays.
+    /// Pairing and room forgotten.
     pub fn forget(&mut self) {
-        *self = Self { lamp_w: self.lamp_w, ..Self::default() };
+        *self = Self::default();
     }
 }
 
@@ -918,8 +899,7 @@ mod tests {
     #[test]
     fn a_nonsense_hue_part_costs_only_the_hue_part() {
         for broken in [
-            HueConfig { lamp_w: 500.0, ..paired_hue() },
-            HueConfig { lamp_w: -1.0, ..paired_hue() },
+            HueConfig { bridge_id: "not an id".into(), ..paired_hue() },
             HueConfig { cert_sha256: Some("not hex".into()), ..paired_hue() },
             HueConfig { address: Some("bridge.example".into()), ..paired_hue() },
         ] {
@@ -936,12 +916,15 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_the_bridge_keeps_only_the_lamp_power() {
-        let mut hue = HueConfig { lamp_w: 6.5, ..paired_hue() };
+    fn a_hue_part_from_before_still_loads_without_the_lamp_watts() {
+        let old =
+            r#"{"room":{"name":"Office"},"smart":{"hue":{"enabled":true,"room_id":"room-made-up-1","lamp_w":9.0}}}"#;
 
-        hue.forget();
+        let mut c: Config = serde_json::from_str(old).unwrap();
 
-        assert_eq!(hue, HueConfig { lamp_w: 6.5, ..Default::default() });
+        assert_eq!(c.repair(), Vec::<&str>::new());
+        assert_eq!((c.smart.hue.enabled, c.smart.hue.room_id.as_deref()), (true, Some("room-made-up-1")));
+        assert!(!serde_json::to_string(&c).unwrap().contains("lamp_w"), "and is not written back");
     }
 
     #[test]
