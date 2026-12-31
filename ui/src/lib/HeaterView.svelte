@@ -245,9 +245,9 @@
             <span class="name">{d.name}</span>
           </div>
           <div class="stats num">
-            <div><small>power</small><b>{w(d.power_w) ?? '—'} W</b>{#if est(d.power_w)}<span class="est">est.</span>{/if}</div>
-            <div class={tempClass(d.temp_c?.value)}><small>temp</small><b>{w(d.temp_c) ?? '—'} °C</b></div>
-            <div><small>load</small><b>{d.load_pct != null ? Math.round(d.load_pct) : '—'} %</b></div>
+            {#if d.power_w}<div><small>power</small><b>{w(d.power_w)} W</b>{#if est(d.power_w)}<span class="est">est.</span>{/if}</div>{/if}
+            {#if d.temp_c}<div class={tempClass(d.temp_c.value)}><small>temp</small><b>{w(d.temp_c)} °C</b></div>{/if}
+            {#if d.load_pct != null}<div><small>load</small><b>{Math.round(d.load_pct)} %</b></div>{/if}
             {#if d.fan_pct != null}<div><small>fan</small><b>{Math.round(d.fan_pct)} %</b></div>{/if}
           </div>
           {#if d.power_limit_w && d.power_w}
