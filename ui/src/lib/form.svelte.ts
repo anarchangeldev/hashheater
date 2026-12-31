@@ -34,7 +34,8 @@ class Form {
     this.#loaded = fromCore(fresh)
     for (const k of Object.keys(this.#loaded) as (keyof Settings)[]) {
       if (was && !same(now[k], was[k])) continue
-      if (!same(now[k], this.#loaded[k])) Object.assign(settings, { [k]: this.#loaded[k] })
+      // `now` fills in what this browser never knew (`pc`), so look at that too.
+      if (settings[k] === null || !same(now[k], this.#loaded[k])) Object.assign(settings, { [k]: this.#loaded[k] })
     }
     saveSettings()
   }

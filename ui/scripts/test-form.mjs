@@ -49,6 +49,7 @@ await form.load()
 await test('the page shows what the core holds', () => {
   assert.equal(settings.room_name, 'Office')
   assert.equal(settings.target_c, 21)
+  assert.deepEqual(settings.pc, core.heat, 'also in a browser that never saw this machine')
 })
 
 await test('only what was edited is sent', async () => {

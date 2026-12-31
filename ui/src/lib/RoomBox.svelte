@@ -50,9 +50,10 @@
     return lerp(lerp(c[0], c[1], u), lerp(c[3], c[2], u), v)
   }
   const poly = (pts: Pt[]) => pts.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' ')
+  /** Drawn at a slant: only a short name fits. */
+  const isSide = (s: Spot) => s.side === 'left' || s.side === 'right'
   function labelAt(s: Spot): Pt {
-    // Side walls: near the front edge, where they're tallest, above the doors.
-    if (s.side === 'left' || s.side === 'right') return at(s, 0.22, 0.8)
+    // Walls: above the doors and windows.
     return at(s, 0.5, s.face === 'wall' ? 0.9 : 0.5)
   }
   const here = (s: Spot) => settings.boundaries.map((b, i) => ({ b, i })).filter(({ b }) => onSpot(b, s))
@@ -196,7 +197,7 @@
       <polygon class="hl" points={poly(corners(picked))} pointer-events="none" />
     {/if}
     {#each SOLID as s (spotKey(s))}
-      <text x={labelAt(s)[0]} y={labelAt(s)[1]} class={['lbl', { on: spotKey(s) === spotKey(picked) }]} text-anchor="middle" dominant-baseline="central">{spotLabel(s)}</text>
+      <text x={labelAt(s)[0]} y={labelAt(s)[1]} class={['lbl', { on: spotKey(s) === spotKey(picked) }]} text-anchor="middle" dominant-baseline="central">{isSide(s) ? s.side : spotLabel(s)}</text>
     {/each}
   </svg>
   <button class={['front', kindOf(FRONT) ?? 'none', { on: spotKey(FRONT) === spotKey(picked) }]} onclick={() => (picked = FRONT)}>
@@ -313,7 +314,7 @@
 </div>
 
 <style>
-  .roombox { display: grid; gap: 0.6rem; }
+  .roombox { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
   svg { width: 100%; max-width: 520px; height: auto; justify-self: center; }
   .side { stroke: var(--bg, #1a1412); stroke-width: 2; stroke-linejoin: round; cursor: pointer; fill-opacity: 0.4; transition: fill-opacity 0.15s; }
   .side:hover { fill-opacity: 0.6; }
@@ -330,8 +331,12 @@
   .none { fill: #888; }
   .hl { fill: none; stroke: var(--ember, #ff8a3d); stroke-width: 2.5; stroke-linejoin: round; }
   .panel select, .panel input { font: inherit; font-size: 0.9rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
-  .panel input[type='number'] { width: 5.5rem; }
-  .panel input.name { width: 14rem; }
+  .panel .bounds { font-size: 0.85rem; }
+  .panel .bounds th { text-align: left; color: var(--muted); font-weight: 500; }
+  .panel .bounds select { width: auto; }
+  .panel input[type='number'] { width: 5rem; }
+  .panel input.name { width: 12rem; }
+  .panel .x { padding: 2px 8px; }
   .panel input[type='checkbox'] { width: auto; padding: 0; }
   .opening { fill-opacity: 0.9; stroke: #fff; stroke-width: 1; }
   .lbl { font-size: 11px; fill: var(--muted, #999); pointer-events: none; }
@@ -345,7 +350,7 @@
   .chip.outdoor .dot { background: #3b8bd4; }
   .chip.unheated .dot { background: #1d9e75; }
   .chip.heated .dot { background: #e8793c; }
-  .panel { border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem 0.9rem; }
+  .panel { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem 0.9rem; }
   .panel h4 { margin: 0 0 0.5rem; display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
   .inline { display: inline-flex; flex-direction: row; min-width: 0; align-items: center; gap: 0.25rem; }
   input.t { width: 4.5rem; }
