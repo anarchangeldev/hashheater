@@ -12,7 +12,7 @@ use hashheater_core::storage::{Level, Store};
 use hashheater_core::workload::folding::{FoldingAtHome, FoldingHandle};
 use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
@@ -232,7 +232,7 @@ impl Engine {
         let weather = hashheater_core::weather::WeatherHandle::default();
         if !demo {
             let cfg = settings.clone();
-            hashheater_core::weather::spawn_fetcher(move || cfg.read(|c| c.weather.clone()), weather.clone());
+            hashheater_core::weather::spawn_fetcher(move || cfg.read(|c| c.weather.clone()), &weather);
         }
         (
             Self {
@@ -310,26 +310,28 @@ impl Engine {
         self.observation.clone()
     }
 
-    /// Start the engine thread. It stops when every receiver is dropped.
-    pub fn spawn(self) -> std::thread::JoinHandle<()> {
-        std::thread::Builder::new().name("hashheater-engine".into()).spawn(move || self.run()).expect("spawn engine")
+    /// Start the engine thread. It runs for as long as the answer is kept.
+    pub fn spawn(self) -> EngineThread {
+        let (quit, asked) = mpsc::channel();
+        let workload = self.workload();
+        let run = move || self.run(&asked);
+        let thread = std::thread::Builder::new().name("hashheater-engine".into()).spawn(run).expect("spawn engine");
+
+        EngineThread { quit, thread, workload }
     }
 
-    fn run(mut self) {
+    fn run(mut self, quit: &mpsc::Receiver<()>) {
         let mut carried = self.begin(Instant::now(), unix_now());
 
-        loop {
-            std::thread::sleep(TICK);
-            if self.tx.is_closed() {
-                if let Ok(mut w) = self.workload.lock() {
-                    w.shutdown(unix_now());
-                }
-                self.save_session(Instant::now());
-                self.log_workload_events();
-                return;
-            }
+        while quit.recv_timeout(TICK) == Err(mpsc::RecvTimeoutError::Timeout) {
             self.step(&mut carried, Instant::now(), unix_now());
         }
+
+        if let Ok(mut w) = self.workload.lock() {
+            w.shutdown(unix_now());
+        }
+        self.save_session(Instant::now());
+        self.log_workload_events();
     }
 
     /// Where the loop starts from: the stored room estimate and learning.
@@ -757,6 +759,40 @@ impl Engine {
     }
 }
 
+/// How long a stop waits for a step that is still reading its sensors.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
+/// The running engine. Dropping it asks the engine to stop as well, but
+/// doesn't wait for it.
+pub struct EngineThread {
+    quit: mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+    workload: SharedWorkload,
+}
+
+impl EngineThread {
+    /// Before anybody asked it to stop, only an engine that broke is finished.
+    pub fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Stop the engine and whatever heats, and wait until that is done:
+    /// Folding@home is a program of its own and goes on unless it is told.
+    pub fn stop(self) {
+        let _ = self.quit.send(());
+        let patience = Instant::now() + STOP_WITHIN;
+        while !self.thread.is_finished() && Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // One that hangs can't be told anything: what heats ends with its lease.
+        if self.thread.is_finished() && self.thread.join().is_err() {
+            let mut work = self.workload.lock().unwrap_or_else(|broken| broken.into_inner());
+            work.shutdown(unix_now());
+        }
+    }
+}
+
 impl Drop for Engine {
     /// Stopped or broken: the last snapshot must not go on looking live, here
     /// or on the other machines. (The load stops by itself: its lease runs out.)
@@ -779,9 +815,43 @@ mod tests {
             Vec::new()
         }));
 
-        assert!(engine.spawn().join().is_err());
+        let engine = engine.spawn();
+        while !engine.is_finished() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(latest.borrow().is_none(), "the last numbers would look live for ever");
     }
+
+    #[test]
+    fn stopping_an_engine_stops_the_load_also_when_it_broke() {
+        for breaks in [false, true] {
+            let settings = Settings::default();
+            let (engine, _latest) = Engine::new(SensorHub::simulated(), true, settings.clone(), None);
+            let workload = engine.workload();
+            let running = workload.clone();
+            let engine = engine.with_members(Box::new(move || {
+                let on = running.lock().is_ok_and(|w| w.status().running);
+                assert!(!(breaks && on), "broken on purpose");
+                Vec::new()
+            }));
+            set_workload(&workload, &settings, Some(Mode::Heat), Some(50.0)).unwrap();
+            let engine = engine.spawn();
+            let patience = Instant::now() + Duration::from_secs(20);
+            while !workload.lock().unwrap().status().running && Instant::now() < patience {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            while breaks && !engine.is_finished() && Instant::now() < patience {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(engine.is_finished(), breaks);
+
+            engine.stop();
+
+            let stopped = workload.lock().unwrap().status().stopped.map(|s| s.reason);
+            assert_eq!(stopped.as_deref(), Some("HashHeater is closing"), "breaks: {breaks}");
+        }
+    }
+
     use crate::fleet::Member;
     use hashheater_core::config::RoomConfig;
 

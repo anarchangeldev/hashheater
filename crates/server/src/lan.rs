@@ -24,7 +24,7 @@ use axum::Router;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -483,13 +483,13 @@ pub struct FleetControl {
     service_id: String,
     guard: Arc<Guard>,
     handle: tokio::runtime::Handle,
-    router: OnceLock<Router>,
+    router: Mutex<Option<Router>>,
     inner: Mutex<Inner>,
 }
 
 impl FleetControl {
     pub fn new(port: u16, name: String, service_id: String, guard: Arc<Guard>, handle: tokio::runtime::Handle) -> Self {
-        Self { port, name, service_id, guard, handle, router: OnceLock::new(), inner: Mutex::default() }
+        Self { port, name, service_id, guard, handle, router: Mutex::default(), inner: Mutex::default() }
     }
 
     /// This install's stable random id.
@@ -497,9 +497,20 @@ impl FleetControl {
         &self.service_id
     }
 
-    /// The router LAN listeners serve (set once, after it is built).
+    /// The router LAN listeners serve (set after it is built).
     pub fn set_router(&self, router: Router) {
-        let _ = self.router.set(router);
+        if let Ok(mut r) = self.router.lock() {
+            *r = Some(router);
+        }
+    }
+
+    /// This instance ends: leave the network (not saved as the user's
+    /// choice). Without the router, which holds this again, all of it is freed.
+    pub fn close(&self) {
+        self.set_enabled(false, Approve::Nothing);
+        if let Ok(mut r) = self.router.lock() {
+            *r = None;
+        }
     }
 
     /// Restore the saved state at start. `approved` are the networks the user
@@ -627,7 +638,8 @@ impl FleetControl {
         }
         // Open new ones.
         let mut errors = Vec::new();
-        if let Some(router) = self.router.get() {
+        let router = self.router.lock().ok().and_then(|r| r.clone());
+        if let Some(router) = router {
             for addr in want.iter().filter(|a| !i.listeners.contains_key(a)).copied().collect::<Vec<_>>() {
                 match self.listen(addr, router.clone()) {
                     Ok(tx) => {

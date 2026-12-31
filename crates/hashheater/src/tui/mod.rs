@@ -83,7 +83,7 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> any
     let observation = engine.observation();
     let activity = engine.activity();
     let workload = engine.workload();
-    engine.spawn();
+    let engine = engine.spawn();
     let mut app = App {
         latest,
         settings,
@@ -103,6 +103,7 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> any
     let mut terminal = ratatui::init();
     let result = app.run(&mut terminal);
     ratatui::restore();
+    engine.stop();
     result
 }
 

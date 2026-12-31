@@ -13,9 +13,9 @@
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use hashheater_server::lan::{Approve, FleetControl};
 use hashheater_server::{app, UiSource};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
@@ -49,16 +49,20 @@ fn is_dev() -> bool {
 
 /// A backend this app started itself.
 struct Owned {
-    fleet: Arc<FleetControl>,
-    engine: std::thread::JoinHandle<()>,
+    running: app::Running,
     started: Instant,
     runtime: tokio::runtime::Runtime,
 }
 
 impl Owned {
+    /// On a thread of its own: a runtime can't be ended from another one's
+    /// thread, and an update asks from there.
     fn stop(self) {
-        self.fleet.set_enabled(false, Approve::Nothing); // mDNS goodbye
-        self.runtime.shutdown_timeout(Duration::from_secs(2));
+        let stopping = std::thread::spawn(move || {
+            self.running.stop();
+            self.runtime.shutdown_timeout(Duration::from_secs(2));
+        });
+        let _ = stopping.join();
     }
 }
 
@@ -68,13 +72,18 @@ const RESTART_AFTER: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct Core {
     owned: Mutex<Option<Owned>>,
+    /// The app is on its way out: nothing starts any more.
+    closing: AtomicBool,
 }
 
 impl Core {
     /// Make sure a HashHeater answers on our port: ours, or someone else's.
     fn ensure(&self) -> anyhow::Result<()> {
         let mut owned = self.owned.lock().map_err(|_| anyhow::anyhow!("lock"))?;
-        if let Some(broken) = owned.take_if(|o| o.engine.is_finished() && o.started.elapsed() > RESTART_AFTER) {
+        if self.closing.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if let Some(broken) = owned.take_if(|o| o.running.broke() && o.started.elapsed() > RESTART_AFTER) {
             broken.stop();
         }
         if owned.is_some() || app::already_running(port()) {
@@ -98,18 +107,18 @@ impl Core {
         runtime.spawn(async move {
             let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
             if let Err(e) = axum::serve(listener, app).await {
-                eprintln!("server stopped: {e}");
+                tracing::error!("server stopped: {e}");
             }
         });
-        *owned = Some(Owned { fleet: built.fleet, engine: built.engine, started: Instant::now(), runtime });
+        *owned = Some(Owned { running: built.running, started: Instant::now(), runtime });
         Ok(())
     }
 
     fn shutdown(&self) {
-        if let Ok(mut o) = self.owned.lock() {
-            if let Some(o) = o.take() {
-                o.stop();
-            }
+        self.closing.store(true, Ordering::Relaxed);
+        let mut owned = self.owned.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(owned) = owned.take() {
+            owned.stop();
         }
     }
 }
@@ -208,7 +217,14 @@ async fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
 
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
-    let Some(update) = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())? else {
+    // Windows ends the app inside `install`, past its usual way out.
+    let leaving = app.clone();
+    let updater = app.updater_builder().on_before_exit(move || {
+        leaving.state::<Arc<Core>>().shutdown();
+        leaving.cleanup_before_exit();
+    });
+    let updater = updater.build().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Err("no update available".into());
     };
     // download_and_install verifies the signature against the configured
@@ -221,10 +237,7 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
         let _ = hashheater_core::config::take_update_restart();
         return Err(e.to_string());
     }
-    if let Some(core) = app.try_state::<Arc<Core>>() {
-        core.shutdown();
-    }
-    app.restart();
+    app.restart(); // on the way out it stops the core
 }
 
 /// Started with the computer: no window. An update starts the app again
@@ -237,31 +250,13 @@ fn main() {
     // Before the engine starts: it uses the update's marker up.
     let hidden = starts_hidden(std::env::args(), hashheater_core::config::restarted_by_update());
     let core = Arc::new(Core::default());
-    if let Err(e) = core.ensure() {
-        eprintln!("HashHeater could not start: {e}");
-        std::process::exit(1);
-    }
-    // Same user, same token file whether we own the server or not.
-    let token = app::token().unwrap_or_default();
-    // The token is hex, so it is safe to put inside a JS string literal.
-    let init = format!("window.__HASHHEATER_TOKEN__ = '{token}'; window.__HASHHEATER_DESKTOP__ = true;");
-
-    // Watchdog: if the server we attached to goes away, start our own.
-    {
-        let core = core.clone();
-        std::thread::Builder::new()
-            .name("hashheater-core-watch".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(3));
-                if let Err(e) = core.ensure() {
-                    eprintln!("could not start the HashHeater core: {e}");
-                }
-            })
-            .expect("spawn watchdog");
-    }
-
     let core_for_exit = core.clone();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if !is_dev() {
+        // First of all plugins: starting the app again only shows its window.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
+    }
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::Builder::new().arg(IN_BACKGROUND).build())
@@ -276,6 +271,32 @@ fn main() {
             set_autostart
         ])
         .setup(move |app| {
+            // Not before: a second start of the app has ended by now.
+            let core = app.state::<Arc<Core>>().inner().clone();
+            if let Err(e) = core.ensure() {
+                eprintln!("HashHeater could not start: {e}");
+                tracing::error!("HashHeater could not start: {e}");
+                std::process::exit(1);
+            }
+            // Same user, same token file whether we own the server or not.
+            let token = app::token().unwrap_or_default();
+            // The token is hex, so it is safe to put inside a JS string literal.
+            let init = format!("window.__HASHHEATER_TOKEN__ = '{token}'; window.__HASHHEATER_DESKTOP__ = true;");
+
+            // Watchdog: if the server we attached to goes away, start our own.
+            {
+                let core = core.clone();
+                std::thread::Builder::new()
+                    .name("hashheater-core-watch".into())
+                    .spawn(move || loop {
+                        std::thread::sleep(Duration::from_secs(3));
+                        if let Err(e) = core.ensure() {
+                            tracing::error!("could not start the HashHeater core: {e}");
+                        }
+                    })
+                    .expect("spawn watchdog");
+            }
+
             let url = format!("http://localhost:{}/", port());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title(window_title())

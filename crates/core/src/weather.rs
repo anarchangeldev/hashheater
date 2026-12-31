@@ -190,11 +190,12 @@ impl WeatherState {
 pub type WeatherHandle = std::sync::Arc<std::sync::Mutex<WeatherState>>;
 
 /// Fetch once an hour (at a random minute) while turned on; again at once
-/// when the place changes. Runs until the process ends.
-pub fn spawn_fetcher(config: impl Fn() -> WeatherConfig + Send + 'static, state: WeatherHandle) {
+/// when the place changes. Ends when nobody holds `state` any more.
+pub fn spawn_fetcher(config: impl Fn() -> WeatherConfig + Send + 'static, state: &WeatherHandle) {
+    let state = std::sync::Arc::downgrade(state);
     let _ = std::thread::Builder::new().name("hashheater-weather".into()).spawn(move || {
         let offset = rand_minute() * 60.0;
-        loop {
+        while let Some(state) = state.upgrade() {
             let cfg = config();
             let (url, now) = (cfg.url(), unix_now());
             if cfg.enabled && state.lock().is_ok_and(|s| s.due(&url, now, offset)) {
@@ -203,6 +204,7 @@ pub fn spawn_fetcher(config: impl Fn() -> WeatherConfig + Send + 'static, state:
                     s.answered(url, now, answer);
                 }
             }
+            drop(state);
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     });

@@ -4,8 +4,6 @@ use hashheater_core::physics::{Construction, Insulation, RoomGeometry, RoomModel
 use hashheater_core::sensors::{Availability, Quality, Reading, SensorHub};
 use hashheater_core::settings::Settings;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -237,7 +235,7 @@ fn serve(
         home: None,
         dial: Vec::new(),
     })?;
-    let fleet = built.fleet.status();
+    let fleet = built.running.fleet.status();
 
     println!(
         "🔥 HashHeater {}{} running at http://localhost:{port}",
@@ -269,32 +267,41 @@ fn serve(
         println!("   ⚠ fleet: {e}");
     }
 
-    let (router, engine) = (built.router, built.engine);
-    let broke = Arc::new(AtomicBool::new(false));
-    let tell = broke.clone();
-    rt.block_on(async move {
-        axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(async move {
-                let broke = async {
-                    while !engine.is_finished() {
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    }
-                };
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = broke => tell.store(true, Ordering::Relaxed),
-                }
-            })
-            .await?;
-        anyhow::Ok(())
-    })?;
-    built.fleet.set_enabled(false, hashheater_server::lan::Approve::Nothing); // withdraw the mDNS record on exit (not saved)
-    anyhow::ensure!(
-        !broke.load(Ordering::Relaxed),
-        "HashHeater's engine broke; hashheater.log in the data folder says where"
-    );
+    let (router, running) = (built.router, built.running);
+    let served = rt.block_on(async {
+        let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::select! {
+            served = axum::serve(listener, service) => served,
+            () = asked_to_stop() => Ok(()),
+            () = broken(&running) => Ok(()),
+        }
+    });
+    let broke = running.broke();
+    running.stop();
 
+    served?;
+    anyhow::ensure!(!broke, "HashHeater's engine broke; hashheater.log in the data folder says where");
     Ok(())
+}
+
+/// Ctrl-C, or the system ending the program.
+async fn asked_to_stop() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        return;
+    }
+
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn broken(running: &hashheater_server::app::Running) {
+    while !running.broke() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 fn main() -> anyhow::Result<()> {

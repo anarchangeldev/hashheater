@@ -36,13 +36,31 @@ pub struct Built {
     pub db_path: Option<PathBuf>,
     pub token_path: PathBuf,
     pub token: String,
-    pub fleet: Arc<crate::lan::FleetControl>,
+    pub running: Running,
     /// The shared room, when this instance can link to a fleet.
     pub sync: Option<Arc<crate::room_sync::RoomSync>>,
     /// The fleet links of this instance.
     pub link: Option<Arc<crate::fleet_link::Hub>>,
-    /// Ends only when the engine broke, or when nobody listens any more.
-    pub engine: std::thread::JoinHandle<()>,
+}
+
+/// What runs in an instance. Keep it for as long as the instance is wanted
+/// and `stop` it at the end: that is what ends heating, mining and folding.
+pub struct Running {
+    pub fleet: Arc<crate::lan::FleetControl>,
+    engine: crate::engine::EngineThread,
+}
+
+impl Running {
+    /// The engine ended without anybody stopping it.
+    pub fn broke(&self) -> bool {
+        self.engine.is_finished()
+    }
+
+    /// First what heats, then the fleet. Takes a second or two.
+    pub fn stop(self) {
+        self.engine.stop();
+        self.fleet.close();
+    }
 }
 
 /// Load config, open history, start the engine thread and build the router.
@@ -148,7 +166,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         // `--lan` is explicit consent for the networks we're on now (this run only).
         fleet.set_enabled(true, crate::lan::Approve::AllHere);
     }
-    Ok(Built { router, db_path, token_path, token, fleet, sync, link, engine })
+    Ok(Built { router, db_path, token_path, token, running: Running { fleet, engine }, sync, link })
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).

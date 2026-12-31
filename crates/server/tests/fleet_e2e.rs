@@ -16,6 +16,7 @@ struct Machine {
     home: PathBuf,
     sync: Arc<RoomSync>,
     hub: Arc<Hub>,
+    _running: app::Running,
 }
 
 impl Machine {
@@ -37,7 +38,15 @@ impl Machine {
         .unwrap();
         let service = built.router.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-        let m = Self { name, addr, token: built.token, home, sync: built.sync.unwrap(), hub: built.link.unwrap() };
+        let m = Self {
+            name,
+            addr,
+            token: built.token,
+            home,
+            sync: built.sync.unwrap(),
+            hub: built.link.unwrap(),
+            _running: built.running,
+        };
         m.until("its first snapshot", |m| m.try_get("/api/snapshot").is_some()).await;
         m
     }
@@ -279,4 +288,32 @@ async fn a_machine_joins_with_six_digits_and_moves_in() {
     let end = join(&c, &a, "reject").await;
     assert!(matches!(end, JoinState::Failed { .. }), "{end:?}");
     assert!(!c.hub.has_password());
+}
+
+#[test]
+fn nothing_of_an_instance_that_stopped_goes_on() {
+    let home = std::env::temp_dir().join(format!("hh-e2e-stop-{:08x}", rand::random::<u32>()));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let built = app::build(app::Options {
+        sim: true,
+        allow_hosts: Vec::new(),
+        ui: UiSource::None,
+        history: true,
+        port: 0,
+        lan: false,
+        handle: runtime.handle().clone(),
+        home: Some(home.clone()),
+        dial: Vec::new(),
+    })
+    .unwrap();
+    let fleet = Arc::downgrade(&built.running.fleet);
+    let app::Built { router, running, sync, link, .. } = built;
+    assert!(!running.broke());
+
+    running.stop();
+    drop((router, sync, link));
+    runtime.shutdown_timeout(Duration::from_secs(2));
+
+    assert!(fleet.upgrade().is_none(), "the fleet, and with it the API and the work it holds");
+    let _ = std::fs::remove_dir_all(home);
 }
