@@ -20,7 +20,7 @@
   } from './api'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { members }: { members: { name: string; online: boolean; you: boolean }[] } = $props()
+  let { members }: { members: { name: string; you: boolean }[] } = $props()
 
   let links = $state<LinksView | null>(null)
   let joining = $state<JoinState>({ state: 'idle' })
@@ -64,7 +64,7 @@
       refresh()
     }
   }
-  const others = $derived(members.filter((m) => !m.you && m.online))
+  const others = $derived(members.filter((m) => !m.you))
   const spaced = (d: string) => `${d.slice(0, 3)} ${d.slice(3)}`
 </script>
 
@@ -115,7 +115,7 @@
       {#if joining.state === 'compare'}
         <div class="request">
           <b>Do both screens show <span class="digits">{spaced(joining.digits)}</span>?</b>
-          <span class="muted small">Look at {joining.member}. Only if they match:</span>
+          <span class="muted small">Look at {joining.member}. Only if they match, say so here and approve there, within 2 minutes:</span>
           <div class="row">
             <button disabled={busy} onclick={() => act(() => confirmJoin(true))}>Yes, the same</button>
             <button class="ghost" disabled={busy} onclick={() => act(() => confirmJoin(false))}>No</button>

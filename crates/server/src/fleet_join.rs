@@ -373,7 +373,7 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
             }
         })
         .await
-        .unwrap_or(false);
+        .map_err(|_| anyhow::anyhow!("nobody answered here within {} minutes; ask again", OPEN_FOR.as_secs() / 60))?;
         anyhow::ensure!(same, "the digits weren't confirmed here");
         desk.set(JoinState::Waiting { member: member.clone(), digits: agreed.digits.clone() });
         let (init, first) = link::Initiator::start(&agreed.key, PROLOGUE)?;

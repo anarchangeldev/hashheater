@@ -16,6 +16,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SERVICE: &str = "_hashheater._tcp.local.";
 const POLL_EVERY: Duration = Duration::from_secs(2);
+/// How long one question may take: a weak Wi-Fi needs a second or two.
+const POLL_TIMEOUT: Duration = Duration::from_secs(4);
+/// A machine counts as online this long after its last answer, so that a
+/// lost answer or two doesn't make it look gone.
+const ONLINE_FOR: Duration = Duration::from_secs(15);
 /// Members not seen for this long are dropped.
 const FORGET_AFTER: Duration = Duration::from_secs(120);
 /// More announcements than this are not a home: the rest are ignored, so
@@ -97,7 +102,7 @@ impl Fleet {
                 address: p.addrs.first().map(|a| a.to_string()).unwrap_or_default(),
                 port: p.port,
                 version: p.version.clone(),
-                online: p.last_good.is_some_and(|t| t.elapsed() < POLL_EVERY * 4),
+                online: p.last_good.is_some_and(|t| t.elapsed() < ONLINE_FOR),
                 last_seen: p.last_seen_unix,
                 error: p.error.clone(),
                 snapshot: p.snapshot.clone(),
@@ -321,7 +326,7 @@ fn lan_agent(timeout: Duration) -> ureq::Agent {
 }
 
 fn poll_agent() -> ureq::Agent {
-    lan_agent(Duration::from_millis(1500))
+    lan_agent(POLL_TIMEOUT)
 }
 
 fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {

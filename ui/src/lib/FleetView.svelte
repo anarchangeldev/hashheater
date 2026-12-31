@@ -250,7 +250,7 @@
     {#if message}<p class="err small">{message}</p>{/if}
 
     {#if view.can_change}
-      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, online: m.online, you: i === 0 }))} />
+      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, you: i === 0 }))} />
       <FleetRooms />
     {/if}
     {#each rooms as room (room.name)}
