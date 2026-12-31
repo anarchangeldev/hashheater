@@ -343,6 +343,20 @@ export const confirmJoin = async (same: boolean): Promise<void> => {
   await call('POST', '/api/fleet/joining/confirm', { same })
 }
 
+export interface CatalogueRoom {
+  id: string
+  name: string
+  mine: boolean
+  machines: { id: string; name: string; away: boolean; main: boolean; leads: boolean; you: boolean }[]
+}
+export const getRooms = async (): Promise<{ rooms: CatalogueRoom[]; linked: string[] }> => (await call('GET', '/api/rooms')).json()
+export const moveToRoom = async (room: string): Promise<void> => {
+  await call('POST', '/api/rooms/move', { room })
+}
+export const setMain = async (room: string, machine: string): Promise<void> => {
+  await call('POST', '/api/rooms/main', { room, machine })
+}
+
 export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }

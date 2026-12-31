@@ -14,6 +14,35 @@ use hashheater_sync::{room_key, Msg, Now, Out, Replica, Saved, Tick};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+/// The fleet's rooms, for the Rooms list.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Catalogue {
+    pub rooms: Vec<CatalogueRoom>,
+    /// Machines linked right now.
+    pub linked: Vec<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct CatalogueRoom {
+    pub id: String,
+    pub name: String,
+    /// This machine is in it.
+    pub mine: bool,
+    pub machines: Vec<CatalogueMachine>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct CatalogueMachine {
+    pub id: String,
+    pub name: String,
+    pub away: bool,
+    /// Chosen as the room's main machine.
+    pub main: bool,
+    /// Its temperature counts first right now (main, or first stand-in).
+    pub leads: bool,
+    pub you: bool,
+}
+
 /// What one engine tick got from the fleet.
 #[derive(Debug, Default)]
 pub struct Step {
@@ -260,6 +289,56 @@ impl RoomSync {
         i.pending.clear();
     }
 
+    /// The fleet's rooms with who is in them and who leads, for the Rooms
+    /// list.
+    pub fn catalogue(&self) -> Catalogue {
+        let Ok(i) = self.inner.lock() else { return Catalogue::default() };
+        let me = self.hub.id().to_string();
+        let machines = i.r.machines();
+        let mine = machines.iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room.clone());
+        let rooms =
+            i.r.rooms()
+                .into_iter()
+                .map(|(id, name)| {
+                    let order = i.r.order(&id);
+                    let roles = i.r.roles(&id);
+                    let in_room = machines
+                        .iter()
+                        .filter(|(_, m)| m.room.as_deref() == Some(id.as_str()))
+                        .map(|(mid, m)| CatalogueMachine {
+                            id: mid.clone(),
+                            name: m.name.clone(),
+                            away: m.away,
+                            main: roles.main.as_deref() == Some(mid.as_str()),
+                            leads: order.first() == Some(mid),
+                            you: *mid == me,
+                        })
+                        .collect();
+                    CatalogueRoom { mine: mine.as_deref() == Some(id.as_str()), id, name, machines: in_room }
+                })
+                .collect();
+        Catalogue { rooms, linked: self.hub.links().into_iter().map(|l| l.id).collect() }
+    }
+
+    /// Make `machine` the main machine of `room` (whose temperature counts
+    /// when it's there).
+    pub fn set_main(&self, room: &str, machine: &str) -> bool {
+        let Ok(mut i) = self.inner.lock() else { return false };
+        if !i.r.machines().iter().any(|(id, m)| id == machine && m.room.as_deref() == Some(room)) {
+            return false;
+        }
+        let now = Self::now(&mut i);
+        let mut roles = i.r.roles(room);
+        roles.main = Some(machine.to_string());
+        roles.stand_ins.retain(|s| s != machine);
+        let Ok(v) = serde_json::to_value(&roles) else { return false };
+        let out = i.r.set(&room_key(room, "roles"), v, now);
+        self.save(&i);
+        drop(i);
+        self.send(out);
+        true
+    }
+
     /// All rooms of the fleet: (id, name).
     pub fn rooms(&self) -> Vec<(String, String)> {
         self.inner.lock().map(|i| i.r.rooms()).unwrap_or_default()
@@ -465,5 +544,20 @@ mod tests {
         }
         assert!(s.join_room("other"));
         assert_eq!(s.my_room().as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn the_catalogue_shows_rooms_and_the_main_machine() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig { name: "Pokoj".into(), ..Default::default() }, RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let c = s.catalogue();
+        assert_eq!(c.rooms.len(), 1);
+        let r = &c.rooms[0];
+        assert!(r.mine && r.name == "Pokoj");
+        assert!(r.machines[0].you && r.machines[0].leads && !r.machines[0].main);
+        assert!(s.set_main(&r.id, "a"));
+        assert!(s.catalogue().rooms[0].machines[0].main);
+        assert!(!s.set_main(&r.id, "nobody"));
     }
 }

@@ -143,6 +143,9 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/fleet/requests", get(join_requests).post(decide_join))
         .route("/api/fleet/joining", get(joining_state).post(start_joining))
         .route("/api/fleet/joining/confirm", post(confirm_joining))
+        .route("/api/rooms", get(rooms_list))
+        .route("/api/rooms/move", post(rooms_move))
+        .route("/api/rooms/main", post(rooms_main))
         .route("/api/fleet/password", get(get_fleet_password).post(set_fleet_password).delete(forget_fleet_password))
         .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/workload/mining", get(get_mining).put(put_mining))
@@ -559,6 +562,54 @@ async fn fleet_join_ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) ->
             .max_frame_size(fleet_link::MAX_WS)
             .on_upgrade(move |socket| fleet_join::serve(hub, st.join_desk, socket)),
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// The fleet's rooms (this machine only; needs a fleet password).
+async fn rooms_list(State(st): State<AppState>, peer: Peer) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match st.sync.as_ref().filter(|s| s.active()) {
+        Some(s) => Json(s.catalogue()).into_response(),
+        None => Json(room_sync::Catalogue::default()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RoomRef {
+    room: String,
+    machine: Option<String>,
+}
+
+/// Move this machine into another fleet room ("same room").
+async fn rooms_move(State(st): State<AppState>, peer: Peer, headers: HeaderMap, Json(b): Json<RoomRef>) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    match st.sync.as_ref().filter(|s| s.active()) {
+        Some(s) if s.join_room(&b.room) => StatusCode::NO_CONTENT.into_response(),
+        Some(_) => (StatusCode::NOT_FOUND, "no such room").into_response(),
+        None => (StatusCode::NOT_FOUND, "not in a fleet").into_response(),
+    }
+}
+
+/// Choose a room's main machine.
+async fn rooms_main(State(st): State<AppState>, peer: Peer, headers: HeaderMap, Json(b): Json<RoomRef>) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let Some(machine) = b.machine else { return (StatusCode::UNPROCESSABLE_ENTITY, "which machine").into_response() };
+    match st.sync.as_ref().filter(|s| s.active()) {
+        Some(s) if s.set_main(&b.room, &machine) => StatusCode::NO_CONTENT.into_response(),
+        Some(_) => (StatusCode::NOT_FOUND, "that machine isn't in that room").into_response(),
+        None => (StatusCode::NOT_FOUND, "not in a fleet").into_response(),
     }
 }
 

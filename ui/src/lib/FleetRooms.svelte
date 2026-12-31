@@ -1,0 +1,89 @@
+<script lang="ts">
+  // The fleet's rooms: who is in which, whose temperature counts, and
+  // moving this machine into another room.
+  import { onMount } from 'svelte'
+  import { ApiError, getRooms, moveToRoom, setMain, type CatalogueRoom } from './api'
+
+  let rooms = $state<CatalogueRoom[]>([])
+  let linked = $state<string[]>([])
+  let msg = $state('')
+  async function refresh() {
+    try {
+      const c = await getRooms()
+      rooms = c.rooms
+      linked = c.linked
+    } catch {
+      // try again on the next round
+    }
+  }
+  onMount(() => {
+    refresh()
+    const t = setInterval(refresh, 3000)
+    return () => clearInterval(t)
+  })
+  async function act(f: () => Promise<void>) {
+    msg = ''
+    try {
+      await f()
+    } catch (e) {
+      msg = e instanceof ApiError ? e.message : String(e)
+    }
+    refresh()
+  }
+  const mine = $derived(rooms.find((r) => r.mine))
+  /** Another room with the same name: probably the same room, described twice. */
+  const twin = $derived(mine ? rooms.find((r) => !r.mine && r.name.trim().toLocaleLowerCase() === mine.name.trim().toLocaleLowerCase()) : undefined)
+</script>
+
+{#if rooms.length}
+  <section class="card rooms">
+    <h3>🏠 Rooms in the fleet</h3>
+    {#if twin}
+      <div class="twin">
+        <b>Another machine has a room called "{twin.name}" too. Is it the same room?</b>
+        <span class="muted small">Moving takes that room's description; this machine's own one can be restored there.</span>
+        <div><button onclick={() => act(() => moveToRoom(twin.id))}>Yes, same room</button></div>
+      </div>
+    {/if}
+    <ul>
+      {#each rooms as r (r.id)}
+        <li class={{ mine: r.mine }}>
+          <div class="head">
+            <b>{r.name || 'Room without a name'}</b>
+            {#if r.mine}<span class="badge">this machine</span>{:else}<button class="ghost" onclick={() => act(() => moveToRoom(r.id))}>Move this machine here</button>{/if}
+          </div>
+          <div class="machines">
+            {#each r.machines as m (m.id)}
+              <span class={['m', { off: m.away || (!m.you && !linked.includes(m.id)) }]}>
+                {m.name}{m.you ? ' (this one)' : ''}
+                {#if m.main}<span class="tag">main</span>{:else if m.leads}<span class="tag">fills in</span>{/if}
+                {#if m.away}<span class="muted small">away</span>{/if}
+                {#if !m.main && !m.away}<button class="linkish" onclick={() => act(() => setMain(r.id, m.id))}>make main</button>{/if}
+              </span>
+            {/each}
+            {#if !r.machines.length}<span class="muted small">No machine in it right now.</span>{/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+    <p class="muted small">The main machine's temperature counts for the room; when it's off or away, the next one fills in.</p>
+    {#if msg}<p class="warn small">{msg}</p>{/if}
+  </section>
+{/if}
+
+<style>
+  .rooms { display: grid; gap: 8px; margin: 12px 0; }
+  ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 6px; }
+  li.mine { border-color: var(--ember); }
+  .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .machines { display: flex; gap: 12px; flex-wrap: wrap; }
+  .m { display: inline-flex; gap: 6px; align-items: center; }
+  .m.off { opacity: 0.55; }
+  .tag, .badge { font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
+  .twin { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
+  .small { font-size: 0.8rem; }
+  .muted { color: var(--muted); }
+  .warn { color: var(--warn); }
+  .linkish { background: none; border: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 0.8rem; text-decoration: underline; }
+</style>
