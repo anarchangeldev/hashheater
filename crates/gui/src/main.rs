@@ -17,7 +17,18 @@ use hashheater_server::{app, UiSource};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// Bring the window back (from the tray, the Dock or a second start).
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -198,13 +209,44 @@ fn main() {
                 .min_inner_size(420.0, 520.0)
                 .initialization_script(&init)
                 .build()?;
+            // A heater keeps heating with its window closed: it lives in the
+            // tray, and Quit there really stops it.
+            let open = MenuItem::with_id(app, "open", "Open HashHeater", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit HashHeater (stops heating)", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let mut tray = TrayIconBuilder::with_id("main").tooltip("HashHeater").menu(&menu).show_menu_on_left_click(false);
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.on_menu_event(|app, e| match e.id.as_ref() {
+                "open" => show_main(app),
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    show_main(tray.app_handle());
+                }
+            })
+            .build(app)?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window hides it; HashHeater keeps running in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while starting HashHeater")
-        .run(move |_, event| {
-            if let RunEvent::Exit = event {
-                core_for_exit.shutdown();
+        .run(move |app, event| match event {
+            RunEvent::Exit => core_for_exit.shutdown(),
+            // macOS: clicking the Dock icon brings the hidden window back.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => show_main(app),
+            _ => {
+                let _ = app;
             }
         });
 }
