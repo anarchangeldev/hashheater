@@ -330,7 +330,7 @@ impl RoomSync {
         let pending = std::mem::take(&mut i.pending);
         // Edits made here come back in the changes too: those are not news.
         let theirs = changes.groups.iter().filter(|k| i.r.saved().groups.get(*k).is_some_and(|g| g.at.by != me));
-        let keys: std::collections::BTreeSet<String> = pending.into_iter().chain(theirs.cloned()).collect();
+        let keys: std::collections::BTreeSet<String> = pending.iter().chain(theirs).cloned().collect();
         step.room_entries = changes.entries.iter().any(|e| e.room.as_deref() == Some(room_id.as_str()));
         let mut incoming: Vec<&str> = keys.iter().filter_map(|key| key.strip_prefix(&prefix)).collect();
         // Last, and again after a new description: what was learned holds for one only.
@@ -357,7 +357,18 @@ impl RoomSync {
                     step.incoming.push((g.to_string(), v));
                 }
                 Ok(false) => {}
-                Err(e) => tracing::warn!("fleet: room group {g} not taken: {e}"),
+                Err(e) => {
+                    tracing::warn!("fleet: room group {g} not taken: {e}");
+                    // An edit made elsewhere is undone for all, or this machine would stay
+                    // different without a word. Not in a room just moved into (what is here
+                    // is of another one), nor with a value the others couldn't take either.
+                    let own = groups::of(room, *act).into_iter().find(|(own, _)| *own == g).map(|(_, v)| v);
+                    let good = own.filter(|v| groups::apply(g, v, &mut room.clone(), &mut act.clone()).is_ok());
+                    let key = room_key(&room_id, g);
+                    if let Some(v) = good.filter(|_| !pending.contains(&key)) {
+                        out.extend(i.r.set(&key, v, now));
+                    }
+                }
             }
         }
         i.synced = Some((room.clone(), *act));
@@ -883,18 +894,25 @@ pub(crate) mod tests {
         }
     }
 
-    /// The weather was switched on on a machine in `room`.
-    pub(crate) fn others_turn_the_weather_on(s: &RoomSync, room: &str) {
-        let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
+    /// Another machine makes its changes and greets this one.
+    fn another_machine(s: &RoomSync, change: impl FnOnce(&mut Replica, Now)) {
         let mut i = s.inner.lock().unwrap();
         let now = RoomSync::now(&mut i);
         let mut other = Replica::new("other", "other-log", Saved::default(), now);
-        other.set_me("Other", Some(room), false, now);
-        other.set(WEATHER_KEY, on, now);
+        change(&mut other, Now { utc_ms: now.utc_ms + 1000, ..now });
         i.r.connected("other");
-        for (_, msg) in other.connected("weather") {
+        for (_, msg) in other.connected("this") {
             i.r.receive("other", msg, now);
         }
+    }
+
+    /// The weather was switched on on a machine in `room`.
+    pub(crate) fn others_turn_the_weather_on(s: &RoomSync, room: &str) {
+        let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
+        another_machine(s, |other, now| {
+            other.set_me("Other", Some(room), false, now);
+            other.set(WEATHER_KEY, on, now);
+        });
     }
 
     #[test]
@@ -1031,6 +1049,53 @@ pub(crate) mod tests {
         room.name = "Den".into();
         s.step(&mut room, &mut act, 20.0, 0.0, true);
         assert_eq!(s.rooms()[0].1, "Den", "a new name here replaces it for all");
+    }
+
+    #[test]
+    fn a_value_not_taken_here_is_not_left_with_the_others() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let key = room_key(&s.my_room().unwrap(), groups::TARGET);
+
+        another_machine(&s, |other, now| {
+            other.set(&key, 900.0.into(), now);
+        });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(s.inner.lock().unwrap().r.get(&key), Some(&room.target_c.into()));
+    }
+
+    #[test]
+    fn a_machine_with_a_bad_value_of_its_own_undoes_nothing() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity { people: 200, ..Default::default() });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let key = room_key(&s.my_room().unwrap(), groups::TARGET);
+
+        another_machine(&s, |other, now| {
+            other.set(&key, 24.0.into(), now);
+        });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(s.inner.lock().unwrap().r.get(&key), Some(&24.0.into()));
+    }
+
+    #[test]
+    fn a_room_moved_into_keeps_what_this_machine_cannot_take() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let long = "x".repeat(60);
+        another_machine(&s, |other, now| {
+            other.set(&room_key("other", groups::NAME), long.clone().into(), now);
+        });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert!(s.join_room("other"));
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(s.rooms(), [("other".to_string(), long)], "not named after the room it came from");
     }
 
     #[test]
