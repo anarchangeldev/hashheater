@@ -479,8 +479,7 @@ fn resources(groups: &[&Value], info: &Value) -> Resources {
 
 /// What folds once `change` (from [`resource_config`]) is made: Science makes
 /// it when it is turned on. While the client folds, also what it uses now.
-fn planned_resources(state: &Value, change: Option<&Value>) -> Resources {
-    let view = summarize(state);
+fn planned_resources(state: &Value, view: &ClientView, change: Option<&Value>) -> Resources {
     let Some(change) = change.and_then(|c| c["groups"].as_object()) else { return view.resources };
     let config = |(name, new): (&String, &Value)| {
         let mut c = state["groups"][name]["config"].clone();
@@ -823,7 +822,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         let client_team = view.team;
         let science_on = g.started;
         let change = resource_config(&state, g.settings.devices);
-        view.resources = planned_resources(&state, change.as_ref());
+        view.resources = planned_resources(&state, &view, change.as_ref());
         g.view = view;
         match action {
             Action::Fold if due(last_fold) => {
@@ -1515,7 +1514,7 @@ mod tests {
     #[test]
     fn needs_only_the_temperature_of_what_will_fold() {
         let mut s = initial();
-        let choice = |s: &Value, d: FoldDevices| planned_resources(s, resource_config(s, d).as_ref());
+        let choice = |s: &Value, d: FoldDevices| planned_resources(s, &summarize(s), resource_config(s, d).as_ref());
         s["groups"][""]["config"]["paused"] = json!(true);
         assert_eq!(choice(&s, FoldDevices::Cpu), Resources { cpus: true, gpus: false });
         assert_eq!(choice(&s, FoldDevices::Gpu), Resources { cpus: false, gpus: true });
