@@ -1,6 +1,8 @@
 //! The fleet: on/off, rooms, links, passwords and joining.
 
 use crate::*;
+use axum::extract::ConnectInfo;
+use std::net::SocketAddr;
 
 #[derive(serde::Serialize)]
 pub(crate) struct FleetView {
@@ -118,12 +120,16 @@ pub(crate) async fn fleet_link_ws(State(st): State<AppState>, upgrade: WebSocket
 }
 
 /// A machine that isn't in the fleet asks to join through this one.
-pub(crate) async fn fleet_join_ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+pub(crate) async fn fleet_join_ws(
+    State(st): State<AppState>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     match st.link {
         Some(hub) if hub.has_password() => upgrade
             .max_message_size(fleet_link::MAX_WS)
             .max_frame_size(fleet_link::MAX_WS)
-            .on_upgrade(move |socket| fleet_join::serve(hub, st.join_desk, socket)),
+            .on_upgrade(move |socket| fleet_join::serve(hub, st.join_desk, from.ip(), socket)),
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }

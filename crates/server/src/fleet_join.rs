@@ -15,6 +15,7 @@ use crate::join::{Agreed, Joiner, Key, Member};
 use crate::link::{self, Password};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -81,13 +82,15 @@ struct Open {
     tx: watch::Sender<Option<Decision>>,
     /// Which attempt this is: only it may change or end it.
     serial: u64,
+    from: IpAddr,
 }
 
 #[derive(Default)]
 struct DeskState {
     open: Option<Open>,
     last_start: Option<Instant>,
-    blocked: HashSet<String>,
+    /// By address: the id is what the asker says it is.
+    blocked: HashSet<IpAddr>,
     /// Attempts that stopped before the digits (possible guessing).
     abandoned: u32,
     next: u64,
@@ -125,18 +128,18 @@ impl Desk {
         if o.started.elapsed() > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
             return false;
         }
-        let id = o.req.id.clone();
+        let from = o.from;
         o.req.approved = d == Decision::Approve;
         let _ = o.tx.send(Some(d));
         if d == Decision::Block {
-            s.blocked.insert(id);
+            s.blocked.insert(from);
         }
         true
     }
 
     /// A new attempt from `ask`: refused while another has its time, within
     /// [`START_EVERY`] of the last start, or from a blocked machine.
-    fn begin(&self, ask: &Ask) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
+    fn begin(&self, ask: &Ask, from: IpAddr) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(o) = &s.open {
             let its_time = if o.req.approved { OPEN_FOR } else { GIVES_WAY_AFTER };
@@ -146,20 +149,19 @@ impl Desk {
             s.last_start.is_none_or(|t| t.elapsed() >= START_EVERY),
             "too soon, try again in a few seconds"
         );
-        let id: String = ask.id.chars().take(64).collect();
-        anyhow::ensure!(!s.blocked.contains(&id), "blocked");
+        anyhow::ensure!(!s.blocked.contains(&from), "blocked");
         s.last_start = Some(Instant::now());
         let (tx, rx) = watch::channel(None);
         let req = Request {
             name: ask.name.chars().take(60).collect(),
-            id,
+            id: ask.id.chars().take(64).collect(),
             digits: None,
             approved: false,
             expires_in_s: OPEN_FOR.as_secs(),
         };
         s.next += 1;
         let serial = s.next;
-        s.open = Some(Open { req, started: Instant::now(), tx, serial });
+        s.open = Some(Open { req, started: Instant::now(), tx, serial, from });
         Ok((serial, rx))
     }
 
@@ -189,12 +191,12 @@ impl Desk {
 }
 
 /// The member's side of `/api/fleet/join`.
-pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSocket) {
+pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, from: IpAddr, ws: axum::extract::ws::WebSocket) {
     let mut ws = Frames::answering(ws);
     let Ok(raw) = ws.recv_within(STEP).await else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
     // A refused attempt leaves the open one alone.
-    let (serial, mut decided) = match desk.begin(&ask) {
+    let (serial, mut decided) = match desk.begin(&ask, from) {
         Ok(x) => x,
         Err(e) => {
             tracing::info!("fleet join request refused: {e}");
@@ -395,6 +397,8 @@ mod tests {
     use super::*;
     use crate::fleet_link::tests::{new_hub, serve_ws, temp_hub, until};
 
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
     #[test]
     fn a_key_that_is_not_hex_is_refused_not_a_crash() {
         let key = hex(&[7; 32]);
@@ -408,7 +412,7 @@ mod tests {
     }
 
     async fn serve_member(hub: Arc<Hub>, desk: Arc<Desk>) -> String {
-        serve_ws("/api/fleet/join", move |s| serve(hub.clone(), desk.clone(), s)).await
+        serve_ws("/api/fleet/join", move |s| serve(hub.clone(), desk.clone(), HERE, s)).await
     }
 
     #[tokio::test]
@@ -527,13 +531,14 @@ mod tests {
     fn a_blocked_machine_stays_blocked_whatever_its_id() {
         let desk = Desk::default();
         let ask = Ask { id: "x".repeat(100), name: "x".into(), commit: String::new() };
-        let (serial, _rx) = desk.begin(&ask).unwrap();
+        let (serial, _rx) = desk.begin(&ask, HERE).unwrap();
         desk.set_digits(serial, "123456");
         assert!(desk.decide(Decision::Block, "123456"));
         desk.end(serial, true);
         desk.s.lock().unwrap().last_start = None;
 
-        assert_eq!(desk.begin(&ask).unwrap_err().to_string(), "blocked");
+        let renamed = Ask { id: "y".into(), ..ask };
+        assert_eq!(desk.begin(&renamed, HERE).unwrap_err().to_string(), "blocked");
     }
 
     #[tokio::test]
@@ -555,7 +560,7 @@ mod tests {
     fn an_approval_that_went_out_cannot_be_taken_back() {
         let desk = Desk::default();
         let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
-        let (serial, _rx) = desk.begin(&ask).unwrap();
+        let (serial, _rx) = desk.begin(&ask, HERE).unwrap();
         desk.set_digits(serial, "123456");
         assert!(!desk.close_approved(serial), "nobody approved");
         assert!(desk.decide(Decision::Approve, "123456") && desk.decide(Decision::Reject, "123456"));
@@ -568,7 +573,7 @@ mod tests {
     fn a_request_nobody_approves_gives_way_after_a_minute() {
         let desk = Desk::default();
         let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
-        let mut serial = desk.begin(&ask).unwrap().0;
+        let mut serial = desk.begin(&ask, HERE).unwrap().0;
         desk.set_digits(serial, "123456");
         let after = |seconds| {
             let mut s = desk.s.lock().unwrap();
@@ -578,18 +583,18 @@ mod tests {
         };
 
         after(50);
-        assert!(desk.begin(&ask).is_err(), "time to walk over and approve it");
+        assert!(desk.begin(&ask, HERE).is_err(), "time to walk over and approve it");
         after(70);
         assert!(desk.view().request.is_some(), "it stays while nobody else asks");
-        serial = desk.begin(&ask).unwrap().0;
+        serial = desk.begin(&ask, HERE).unwrap().0;
         desk.set_digits(serial, "654321");
         assert!(!desk.decide(Decision::Approve, "123456"), "of the one before");
 
         assert!(desk.decide(Decision::Approve, "654321"));
         after(70);
-        assert!(desk.begin(&ask).is_err(), "approved: it waits for the other side");
+        assert!(desk.begin(&ask, HERE).is_err(), "approved: it waits for the other side");
         after(130);
-        assert!(desk.begin(&ask).is_ok());
+        assert!(desk.begin(&ask, HERE).is_ok());
     }
 
     #[tokio::test]
@@ -612,7 +617,7 @@ mod tests {
     #[test]
     fn nothing_to_approve_before_the_digits() {
         let desk = Desk::default();
-        let _rx = desk.begin(&Ask { id: "x".into(), name: "x".into(), commit: String::new() }).unwrap();
+        let _rx = desk.begin(&Ask { id: "x".into(), name: "x".into(), commit: String::new() }, HERE).unwrap();
         assert!(!desk.decide(Decision::Approve, ""));
     }
 }
