@@ -1,26 +1,8 @@
-// Tests for src/lib/room.ts without extra dependencies: transpile with the
-// project's TypeScript, then run plain assertions. `npm run test`.
+// Tests for src/lib/room.ts.
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { createRequire } from 'node:module'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { load, test } from './testing.mjs'
 
-const here = path.dirname(fileURLToPath(import.meta.url))
-const ts = createRequire(import.meta.url)('typescript')
-const src = fs.readFileSync(path.join(here, '../src/lib/room.ts'), 'utf8')
-const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hh-room-')), 'room.mjs')
-fs.writeFileSync(out, js)
-const room = await import(pathToFileURL(out).href)
-
-let n = 0
-function test(name, fn) {
-  fn()
-  n++
-  console.log(`ok - ${name}`)
-}
+const room = await load('/src/lib/room.ts')
 
 // Made-up rooms. Transforms are column-major 4×4 with y up (RoomPlan).
 const T = (dx, dz, px, pz) => [dx, 0, dz, 0, 0, 1, 0, 0, -dz, 0, dx, 0, px, 1.25, pz, 1]
@@ -104,4 +86,3 @@ test('turning the room moves walls and swaps width and length', () => {
   assert.deepEqual(room.turnRoom(g, bs, 4).geometry, g)
 })
 
-console.log(`${n} tests passed`)

@@ -1,25 +1,8 @@
-// Tests for src/lib/merge.ts, set up like test-room.mjs.
+// Tests for src/lib/merge.ts.
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { createRequire } from 'node:module'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { load, test } from './testing.mjs'
 
-const here = path.dirname(fileURLToPath(import.meta.url))
-const ts = createRequire(import.meta.url)('typescript')
-const src = fs.readFileSync(path.join(here, '../src/lib/merge.ts'), 'utf8')
-const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hh-merge-')), 'merge.mjs')
-fs.writeFileSync(out, js)
-const { edits, refill, same } = await import(pathToFileURL(out).href)
-
-let n = 0
-function test(name, fn) {
-  fn()
-  n++
-  console.log(`ok - ${name}`)
-}
+const { edits, refill, same } = await load('/src/lib/merge.ts')
 
 const loaded = { room: { name: 'Office', target_c: 21, walls: [{ a: 1 }, { a: 2 }] }, sensor: 'x', weather: { on: false } }
 const edit = (change) => edits(loaded, change(structuredClone(loaded)))
@@ -54,4 +37,3 @@ test('an emptied number goes back to the saved one, nothing else does', () => {
   })
   assert.equal(edits(saved.room, refill({ height_m: null, name: 'Office' }, saved.room)), undefined)
 })
-console.log(`${n} tests passed`)

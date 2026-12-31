@@ -17,6 +17,13 @@
 
   const isDefault = $derived(edits.every((k) => same($state.snapshot(settings[k]), DEFAULTS[k])))
 
+  /** Asked once more: the room may be shared with the whole fleet. */
+  let sure = $state(false)
+  function reset() {
+    if (sure) form.reset(edits)
+    sure = !sure
+  }
+
   const jump = (id: string) => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   /** #room/walls opens the page at that card. */
   const jumpToHash = () => {
@@ -56,7 +63,7 @@
       {:else if form.state === 'error'}Not saved: {form.error}
       {/if}
     </span>
-    <button onclick={() => form.reset(edits)} disabled={isDefault}>Reset this page to defaults</button>
+    <button onclick={reset} onblur={() => (sure = false)} disabled={isDefault}>{sure ? 'Click again to reset' : 'Reset this page to defaults'}</button>
   </footer>
 </div>
 

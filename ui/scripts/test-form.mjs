@@ -1,0 +1,127 @@
+// Tests for src/lib/form.svelte.ts, against a made-up core.
+import assert from 'node:assert/strict'
+import { load, test } from './testing.mjs'
+
+const stored = new Map([['hashheater.token', 'made-up']])
+globalThis.localStorage = {
+  getItem: (k) => stored.get(k) ?? null,
+  setItem: (k, v) => stored.set(k, String(v)),
+  removeItem: (k) => stored.delete(k),
+}
+globalThis.window ??= {}
+
+const { form } = await load('/src/lib/form.svelte.ts')
+const { settings } = await load('/src/lib/settings.svelte.ts')
+
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
+const merged = (a, b) => (isObject(a) && isObject(b) ? Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, k in b ? merged(a[k], b[k]) : a[k]])) : b)
+
+/** What the core holds, and what the page sent it. */
+let core
+let sent = []
+let refuse = null
+/** Runs after the core has made its answer, before the page gets it. */
+let meanwhile = async () => {}
+globalThis.fetch = async (url, { method = 'GET', body } = {}) => {
+  assert.ok(String(url).endsWith('/api/config'), String(url))
+  if (method === 'PATCH') {
+    if (refuse) return new Response(JSON.stringify({ error: 'refused' }), { status: refuse })
+    sent.push(JSON.parse(body))
+    core = merged(core, JSON.parse(body))
+  }
+  const answer = JSON.stringify(core)
+  const during = meanwhile
+  meanwhile = async () => {}
+  await during()
+  return new Response(answer, { status: 200 })
+}
+
+core = {
+  room: { name: 'Office', away: false, geometry: { width_m: 4, length_m: 5, height_m: 3 }, insulation: 'average', construction: 'medium', base_c: 20, target_c: 21, boundaries: [], surroundings: { outdoor_c: 5, unheated_c: 10, heated_c: 20, air_changes_per_h: 0.5 }, space_heater_w: 2000 },
+  heat: { psu_efficiency: 0.9, rest_of_system_w: 8, case_airflow_cfm: 20 },
+  electricity: { price_per_kwh: 5, currency: 'CZK' },
+  room_sensor: { sensor_id: null },
+  weather: { enabled: false, label: '', latitude: 0, longitude: 0 },
+}
+form.live = true
+await form.load()
+
+await test('the page shows what the core holds', () => {
+  assert.equal(settings.room_name, 'Office')
+  assert.equal(settings.target_c, 21)
+})
+
+await test('only what was edited is sent', async () => {
+  settings.target_c = 23
+  await form.push()
+  assert.deepEqual(sent, [{ room: { target_c: 23 } }])
+  assert.equal(form.state, 'saved')
+})
+
+await test('nothing edited sends nothing', async () => {
+  sent = []
+  await form.push()
+  assert.deepEqual(sent, [])
+})
+
+await test('a config read before a save does not undo it', async () => {
+  core.electricity.price_per_kwh = 6
+  meanwhile = async () => {
+    settings.target_c = 24
+    await form.push()
+  }
+  await form.load()
+  assert.equal(settings.target_c, 24)
+  assert.equal(core.room.target_c, 24)
+})
+
+await test('an edit not saved yet stays when others change something', async () => {
+  settings.target_c = 19
+  core.electricity.price_per_kwh = 7
+  await form.load()
+  assert.equal(settings.target_c, 19)
+  assert.equal(settings.price_per_kwh, 7)
+  await form.push()
+  assert.equal(core.room.target_c, 19)
+  assert.equal(core.electricity.price_per_kwh, 7)
+})
+
+await test('what is typed while a save is on its way stays', async () => {
+  settings.target_c = 20
+  meanwhile = async () => {
+    settings.room_name = 'Study'
+  }
+  await form.push()
+  assert.equal(settings.room_name, 'Study')
+  await form.push()
+  assert.equal(core.room.name, 'Study')
+})
+
+await test('saving the weather shows what others changed and keeps an edit', async () => {
+  core.room.base_c = 18
+  settings.target_c = 22
+  await form.patch({ weather: { enabled: true, label: 'Testville', latitude: 1, longitude: 2 } })
+  assert.equal(form.core.weather.enabled, true)
+  assert.equal(settings.base_c, 18)
+  assert.equal(settings.target_c, 22)
+  await form.push()
+})
+
+await test('a refused value goes back to the saved one', async () => {
+  refuse = 422
+  settings.target_c = 999
+  await form.push()
+  assert.equal(form.state, 'error')
+  assert.equal(settings.target_c, 22)
+  refuse = null
+})
+
+await test('without a token the edit waits for one', async () => {
+  stored.delete('hashheater.token')
+  settings.target_c = 20
+  await form.push()
+  assert.equal(form.state, 'needs-token')
+  stored.set('hashheater.token', 'made-up')
+  await form.push()
+  assert.equal(core.room.target_c, 20)
+})
