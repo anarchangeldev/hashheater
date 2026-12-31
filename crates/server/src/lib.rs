@@ -977,7 +977,12 @@ struct HistoryQuery {
     to: Option<i64>,
 }
 
-async fn history(State(st): State<AppState>, Query(q): Query<HistoryQuery>) -> Response {
+async fn history(State(st): State<AppState>, peer: Peer, Query(q): Query<HistoryQuery>) -> Response {
+    if !is_local(&peer) && q.series == "room/base_c" {
+        // Includes what corrections taught (the heat of people nobody
+        // entered), which snapshots leave out for the network.
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
     let to = q.to.unwrap_or(i64::MAX);
     let from = q.from.unwrap_or(0);
@@ -1514,6 +1519,28 @@ mod tests {
         assert!(private_event("room.people"));
         assert!(private_event("room.cat.on") && private_event("room.cat.off"));
         assert!(!private_event("room.airing.start"));
+    }
+
+    #[tokio::test]
+    async fn the_learned_base_temperature_is_not_in_the_history_for_the_lan() {
+        use axum::extract::ConnectInfo;
+        let mut state = state_with_snapshot();
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(60, &[("room/base_c", 21.6271), ("room_c", 20.5)]).unwrap();
+        state.store = Some(Arc::new(Mutex::new(store)));
+        let app = router(state, UiSource::None);
+        let ask = |series: &str, from: &str| {
+            let uri = format!("/api/history?series={series}");
+            let mut r = HttpRequest::get(uri).header("host", "localhost").body(Body::empty()).unwrap();
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
+            call(app.clone(), r)
+        };
+        for series in ["room/base_c", "room%2Fbase_c"] {
+            let (st, body) = ask(series, "192.168.1.30:50000").await;
+            assert_eq!((st, body.contains("21.6")), (StatusCode::FORBIDDEN, false), "{series}");
+            assert!(ask(series, "127.0.0.1:50000").await.1.contains("21.6"), "this machine sees it");
+        }
+        assert!(ask("room_c", "192.168.1.30:50000").await.1.contains("20.5"));
     }
 
     #[tokio::test]
