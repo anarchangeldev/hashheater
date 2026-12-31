@@ -22,13 +22,22 @@
 
   let { live }: { live: boolean } = $props()
 
+  let view = $state<Fleet | null>(null)
+
   const AWAY = '\u0000away'
+  /** Only heard on this network: in no room of the fleet and not linked. Without a fleet password there is no telling. */
+  const stranger = (m: Member, i: number) => i > 0 && !!links?.password && !linked(m) && !(m.id && roomOf.has(m.id))
+  const all = $derived((view?.members ?? []).map((m, i) => ({ m, i })))
+  const strangers = $derived(all.filter(({ m, i }) => stranger(m, i)))
+  const ours = $derived(all.filter(({ m, i }) => !stranger(m, i)))
+  const awake = $derived(ours.filter(({ m }) => m.online))
+  const total_w = $derived(awake.reduce((s, { m }) => s + heat(m), 0))
+
   /** Machines grouped by the room they say they're in; named rooms first, away last. */
   const rooms = $derived.by(() => {
-    if (!view?.members) return []
     const by = new Map<string, { m: Member; i: number }[]>()
     const names = new Map<string, string>()
-    view.members.forEach((m, i) => {
+    ours.forEach(({ m, i }) => {
       // Same room name whatever the case (like the core): shown as first seen.
       const shown = (m.snapshot?.room.name ?? (m.id ? roomOf.get(m.id) : undefined) ?? '').trim()
       const key = m.snapshot?.room.away ? AWAY : shown.toLocaleLowerCase()
@@ -56,7 +65,6 @@
   const roomOf = $derived(new Map(catalogue.flatMap((room) => room.machines.map((m) => [m.id, room.name] as const))))
   const linked = (m: Member) => m.id != null && linkedIds.has(m.id)
 
-  let view = $state<Fleet | null>(null)
   let failed = $state('')
   let busy = $state(false)
   let confirming = $state(false)
@@ -206,11 +214,11 @@
     </section>
   {:else if view}
     <section class="hero">
-      <Flame intensity={Math.min(1, view.total_heat_w / 1500)} />
+      <Flame intensity={Math.min(1, total_w / 1500)} />
       <div>
         <div class="muted">Your home is heating with</div>
-        <div class="big num">{fmtKw(view.total_heat_w)}</div>
-        <div class="muted">{view.online} of {view.members.length} machine{view.members.length === 1 ? '' : 's'} online</div>
+        <div class="big num">{fmtKw(total_w)}</div>
+        <div class="muted">{awake.length} of {ours.length} machine{ours.length === 1 ? '' : 's'} online</div>
       </div>
       <div class="state">
         <span class="on"><span class="dot on"></span> Fleet is on</span>
@@ -281,6 +289,17 @@
       {/each}
     </section>
     {/each}
+    {#if strangers.length}
+      <section class="others">
+        <h3>Also on this network</h3>
+        <ul>
+          {#each strangers as { m, i } (i)}
+            <li><b>{m.name}</b>{#if m.version}<span class="muted small">{m.version}</span>{/if}</li>
+          {/each}
+        </ul>
+        <p class="muted small">Not in your fleet. To add one, open HashHeater on it and ask this machine to let it in.</p>
+      </section>
+    {/if}
   {/if}
 </div>
 
@@ -324,4 +343,7 @@
   .kind { font-size: 0.65rem; font-weight: 700; color: var(--ember); border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; }
   .warn { margin-top: 6px; }
   .foot { margin-top: 12px; }
+  .others { margin-top: 28px; }
+  .others ul { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
+  .others li { display: flex; gap: 10px; align-items: baseline; }
 </style>
