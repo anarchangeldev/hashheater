@@ -137,7 +137,7 @@ impl Hub {
     }
 
     /// The key with its generation, read together (under the links lock).
-    fn key_now(&self) -> Option<([u8; 32], u64)> {
+    pub(crate) fn key_now(&self) -> Option<([u8; 32], u64)> {
         let _l = self.links.lock().ok()?;
         let g = self.generation.load(std::sync::atomic::Ordering::SeqCst);
         Some((self.key()?, g))

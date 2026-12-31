@@ -94,6 +94,18 @@ struct DeskState {
     /// Attempts that stopped before the digits (possible guessing).
     abandoned: u32,
     next: u64,
+    /// How far tests are ahead of the clock.
+    #[cfg(test)]
+    ahead: Duration,
+}
+
+impl DeskState {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        return Instant::now() + self.ahead;
+        #[cfg(not(test))]
+        Instant::now()
+    }
 }
 
 /// The member's side: at most one request open.
@@ -111,11 +123,12 @@ pub struct DeskView {
 impl Desk {
     pub fn view(&self) -> DeskView {
         let s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        let now = s.now();
         let request = s
             .open
             .as_ref()
-            .filter(|o| o.started.elapsed() <= OPEN_FOR)
-            .map(|o| Request { expires_in_s: OPEN_FOR.saturating_sub(o.started.elapsed()).as_secs(), ..o.req.clone() });
+            .filter(|o| now - o.started <= OPEN_FOR)
+            .map(|o| Request { expires_in_s: OPEN_FOR.saturating_sub(now - o.started).as_secs(), ..o.req.clone() });
         DeskView { request, abandoned: s.abandoned }
     }
 
@@ -124,8 +137,9 @@ impl Desk {
     /// approval can't land on another request than the one compared.
     pub fn decide(&self, d: Decision, digits: &str) -> bool {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        let now = s.now();
         let Some(o) = s.open.as_mut() else { return false };
-        if o.started.elapsed() > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
+        if now - o.started > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
             return false;
         }
         let from = o.from;
@@ -141,16 +155,14 @@ impl Desk {
     /// [`START_EVERY`] of the last start, or from a blocked machine.
     fn begin(&self, ask: &Ask, from: IpAddr) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        let now = s.now();
         if let Some(o) = &s.open {
             let its_time = if o.req.approved { OPEN_FOR } else { GIVES_WAY_AFTER };
-            anyhow::ensure!(o.started.elapsed() > its_time, "another request is open");
+            anyhow::ensure!(now - o.started > its_time, "another request is open");
         }
-        anyhow::ensure!(
-            s.last_start.is_none_or(|t| t.elapsed() >= START_EVERY),
-            "too soon, try again in a few seconds"
-        );
+        anyhow::ensure!(s.last_start.is_none_or(|t| now - t >= START_EVERY), "too soon, try again in a few seconds");
         anyhow::ensure!(!s.blocked.contains(&from), "blocked");
-        s.last_start = Some(Instant::now());
+        s.last_start = Some(now);
         let (tx, rx) = watch::channel(None);
         let req = Request {
             name: ask.name.chars().take(60).collect(),
@@ -161,7 +173,7 @@ impl Desk {
         };
         s.next += 1;
         let serial = s.next;
-        s.open = Some(Open { req, started: Instant::now(), tx, serial, from });
+        s.open = Some(Open { req, started: now, tx, serial, from });
         Ok((serial, rx))
     }
 
@@ -195,6 +207,7 @@ pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, from: IpAddr, ws: axum::extra
     let mut ws = Frames::answering(ws);
     let Ok(raw) = ws.recv_within(STEP).await else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
+    let Some((_, fleet)) = hub.key_now() else { return };
     // A refused attempt leaves the open one alone.
     let (serial, mut decided) = match desk.begin(&ask, from) {
         Ok(x) => x,
@@ -235,8 +248,10 @@ pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, from: IpAddr, ws: axum::extra
                 got = ws.recv_within(OPEN_FOR), if hello.is_none() => hello = Some(got?),
             }
         };
-        // Read only now: this machine may have left its fleet since the request came.
-        let password = hub.password().ok_or_else(|| anyhow::anyhow!("not in a fleet any more"))?;
+        // This machine may have left its fleet since the request came, and
+        // the approval was not for another one.
+        let password = hub.password().filter(|_| hub.key_now().is_some_and(|(_, now)| now == fleet));
+        let password = password.ok_or_else(|| anyhow::anyhow!("not in that fleet any more"))?;
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
         ws.send(answer).await?;
         ws.send(s.seal(password.display().as_bytes())?).await?;
@@ -575,25 +590,20 @@ mod tests {
         let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
         let mut serial = desk.begin(&ask, HERE).unwrap().0;
         desk.set_digits(serial, "123456");
-        let after = |seconds| {
-            let mut s = desk.s.lock().unwrap();
-            let then = Instant::now().checked_sub(Duration::from_secs(seconds));
-            s.last_start = then;
-            s.open.as_mut().unwrap().started = then.unwrap();
-        };
+        let wait = |seconds| desk.s.lock().unwrap().ahead += Duration::from_secs(seconds);
 
-        after(50);
+        wait(50);
         assert!(desk.begin(&ask, HERE).is_err(), "time to walk over and approve it");
-        after(70);
+        wait(20);
         assert!(desk.view().request.is_some(), "it stays while nobody else asks");
         serial = desk.begin(&ask, HERE).unwrap().0;
         desk.set_digits(serial, "654321");
         assert!(!desk.decide(Decision::Approve, "123456"), "of the one before");
 
         assert!(desk.decide(Decision::Approve, "654321"));
-        after(70);
+        wait(70);
         assert!(desk.begin(&ask, HERE).is_err(), "approved: it waits for the other side");
-        after(130);
+        wait(60);
         assert!(desk.begin(&ask, HERE).is_ok());
     }
 
@@ -609,6 +619,25 @@ mod tests {
 
         member.forget_password(|| {}).unwrap();
         assert!(jdesk.confirm(true) && desk.decide(Decision::Approve, &digits));
+
+        assert!(until(|| !jdesk.busy()).await);
+        assert!(matches!(jdesk.state(), JoinState::Failed { .. }) && !newbie.has_password());
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_for_the_fleet_it_was_given_in() {
+        let (member, newbie) = (temp_hub("m", &Password::generate()), new_hub("n").0);
+        let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
+        let addr = serve_member(member.clone(), desk.clone()).await;
+        tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
+        assert!(until(|| matches!(jdesk.state(), JoinState::Compare { .. })).await);
+        assert!(until(|| desk.view().request.and_then(|r| r.digits).is_some()).await);
+        let digits = desk.view().request.unwrap().digits.unwrap();
+
+        assert!(desk.decide(Decision::Approve, &digits));
+        member.forget_password(|| {}).unwrap();
+        member.use_password(&Password::generate()).unwrap();
+        assert!(jdesk.confirm(true));
 
         assert!(until(|| !jdesk.busy()).await);
         assert!(matches!(jdesk.state(), JoinState::Failed { .. }) && !newbie.has_password());
