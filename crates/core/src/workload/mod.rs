@@ -767,19 +767,30 @@ impl WorkloadManager {
             if w.started() {
                 w.set_intensity(intensity);
                 w.renew(lease);
-                self.state = if w.running() { RunState::Running } else { RunState::Waiting };
+                let running = w.running();
+                let label = w.label();
+                self.state = if running { RunState::Running } else { RunState::Waiting };
+                // On but waiting until now (a miner's next try): it starts heating.
+                if running && self.since.is_none() {
+                    self.since = Some(ts);
+                    self.event(Level::Info, "workload.start", format!("{label} started at {:.0} %", intensity * 100.0));
+                }
             } else if may_start {
                 let label = w.label();
                 match w.start(intensity, lease) {
                     Ok(()) => {
-                        self.state = if w.running() { RunState::Running } else { RunState::Waiting };
+                        let running = w.running();
+                        self.state = if running { RunState::Running } else { RunState::Waiting };
                         self.retry_at = None;
-                        self.since = Some(ts);
-                        self.event(
-                            Level::Info,
-                            "workload.start",
-                            format!("{label} started at {:.0} %", intensity * 100.0),
-                        );
+                        // Only work that runs has started; on but waiting is told by the workload.
+                        if running {
+                            self.since = Some(ts);
+                            self.event(
+                                Level::Info,
+                                "workload.start",
+                                format!("{label} started at {:.0} %", intensity * 100.0),
+                            );
+                        }
                     }
                     Err(e) => {
                         self.state = RunState::Failed;
@@ -1361,6 +1372,26 @@ mod tests {
         assert_eq!(restart.attempt, 1, "the manager adds no tries of its own");
         assert!((25.0..=30.0).contains(&restart.in_s), "{}", restart.in_s);
         m.set(Some(Mode::Off), None, 61.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_failed_try_is_told_and_nothing_is_said_to_have_started() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-first-try-{}", std::process::id()));
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining_that_cannot_start(&dir)));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+
+        tick(&mut m, 50.0, t0, 100.0);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(1), 100.0);
+
+        let events = m.take_events();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind).collect();
+        assert!(!kinds.contains(&"workload.start"), "nothing runs: {kinds:?}");
+        let told = events.iter().find(|e| e.kind == "workload.mining.restart").expect("the first try is told");
+        assert!(told.message.contains("didn't start"), "{}", told.message);
+        assert!(m.status().since.is_none(), "not heating since anything");
+        m.set(Some(Mode::Off), None, 2.0).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

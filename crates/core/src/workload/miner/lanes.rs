@@ -218,15 +218,13 @@ impl MiningWorkload {
         for i in 0..2 {
             let w = self.lanes()[i];
             if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
-                let first = self.attempts[i] == 0;
+                // Every failed try is told, the first one too.
                 if let Err(e) = self.start_lane(i, lease, now) {
-                    if !first || self.attempts[i] > 1 {
-                        let wait = self.retry_at[i].map_or(0, |t| t.saturating_duration_since(now).as_secs());
-                        self.event(
-                            "workload.mining.restart",
-                            format!("{} didn't start ({e}); next try in {wait} s", Self::lane_name(i)),
-                        );
-                    }
+                    let wait = self.retry_at[i].map_or(0, |t| t.saturating_duration_since(now).as_secs());
+                    self.event(
+                        "workload.mining.restart",
+                        format!("{} didn't start ({e}); next try in {wait} s", Self::lane_name(i)),
+                    );
                 }
             }
         }
