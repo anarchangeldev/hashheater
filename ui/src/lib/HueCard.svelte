@@ -54,6 +54,11 @@
     })
   const pair = () => act(() => pairHue(address.trim()))
   const forget = () => act(forgetHue)
+  /** The switch shows what is true, also when changing it failed. */
+  async function flip(box: HTMLInputElement) {
+    await act(() => patchHue({ enabled: box.checked }))
+    box.checked = hue?.enabled === true
+  }
 
   // Not at mount: a page opened directly is there before the core answers.
   $effect(() => {
@@ -96,7 +101,7 @@
         <button onclick={() => act(() => patchHue({ room_id: shown }))} disabled={busy}>Use this room</button>
       {/if}
     </div>
-    <label class="inline-check"><input type="checkbox" checked={hue.enabled} disabled={busy} onchange={(e) => act(() => patchHue({ enabled: e.currentTarget.checked }))} /> Use the bridge</label>
+    <label class="inline-check"><input type="checkbox" checked={hue.enabled} disabled={busy} onchange={(e) => flip(e.currentTarget)} /> Use the bridge</label>
     <p class="small"><TwiceButton label="Forget the bridge" sure="Click again to forget it" disabled={busy} onsure={forget} /></p>
   {/if}
   {#if hue?.error}<p class="warn small" role="alert">{hue.error}</p>{/if}
