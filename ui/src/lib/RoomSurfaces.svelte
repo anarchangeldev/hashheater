@@ -8,6 +8,8 @@
   import WeatherPlace from './WeatherPlace.svelte'
 
   let { live }: { live: boolean } = $props()
+  // Another fixed temperature would make the room forget what it learned.
+  const byWeather = $derived(form.core?.weather?.enabled ?? false)
 
   // Room scan import (RoomPlan JSON). Parsed here in the page; nothing is uploaded.
   let scan = $state<ScanResult | null>(null)
@@ -208,7 +210,7 @@
   </details>
   <h4>Temperatures behind the surfaces</h4>
   <div class="row">
-    <label>Outdoors <small class="muted">({countOf('outdoor')} surface{countOf('outdoor') === 1 ? '' : 's'}, + air exchange)</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
+    <label>Outdoors <small class="muted">({byWeather ? "from the weather" : `${countOf('outdoor')} surface${countOf('outdoor') === 1 ? '' : 's'}, + air exchange`})</small><span><input type="number" min="-50" max="50" step="0.5" disabled={byWeather} bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
     <label>Unheated space <small class="muted">({countOf('unheated')} surface{countOf('unheated') === 1 ? '' : 's'})</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
     <label>Heated rooms <small class="muted">({countOf('heated')} surface{countOf('heated') === 1 ? '' : 's'})</small><span><input type="number" min="-10" max="40" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
   </div>

@@ -78,7 +78,7 @@
     </p>
   {/if}
   <p class="muted small">
-    This machine asks once an hour, with the place rounded to about 10 km{#if sentCoords} ({sentCoords}){/if}. In a fleet all its machines use the same rounded place and each asks for itself; the place name stays here. Searching sends what you type to Open-Meteo's geocoding.
+    This machine asks once an hour, with the place rounded to about 10 km{sentCoords ? ` (${sentCoords})` : ''}. In a fleet all its machines use the same rounded place and each asks for itself; the place name stays here. Searching sends what you type to Open-Meteo's geocoding.
     Without internet the last reading counts for 48 hours, then the outdoor value above.
     <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo.com</a> · <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">Location data based on GeoNames</a>
   </p>

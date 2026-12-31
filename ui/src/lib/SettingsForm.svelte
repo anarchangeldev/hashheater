@@ -94,7 +94,7 @@
     :where(.settings-form) :where(a) { color: var(--ember-2); }
     :where(.settings-form) :where(button) { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
     :where(.settings-form) :where(button:hover:not(:disabled)) { color: var(--text); }
-    :where(.settings-form) :where(button:disabled) { opacity: 0.4; cursor: default; }
+    :where(.settings-form) :where(button:disabled, input:disabled) { opacity: 0.4; cursor: default; }
     :where(.settings-form) :where(button.linkish) { background: none; border: none; padding: 0; color: var(--ember-2); text-decoration: underline; }
   }
 </style>
