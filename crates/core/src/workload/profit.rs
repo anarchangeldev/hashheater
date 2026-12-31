@@ -302,13 +302,14 @@ pub struct KryptexPool {
 }
 
 pub fn parse_kryptex_pool(v: &Value) -> Option<KryptexPool> {
-    let p = KryptexPool {
-        net_hashrate: num(&v["net_hashrate"]).filter(|x| *x > 0.0)?,
-        block_time: num(&v["block_time"]).filter(|x| *x > 0.0)?,
-        block_reward: num(&v["block_reward"]).filter(|x| *x > 0.0)?,
+    let positive = |key: &str| num(&v[key]).filter(|x| *x > 0.0);
+
+    Some(KryptexPool {
+        net_hashrate: positive("net_hashrate")?,
+        block_time: positive("block_time")?,
+        block_reward: positive("block_reward")?,
         fee: num(&v["fee"]).unwrap_or(0.0).clamp(0.0, 0.5),
-    };
-    Some(p)
+    })
 }
 
 impl KryptexPool {

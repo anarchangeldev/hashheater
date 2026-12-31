@@ -78,6 +78,12 @@ pub struct WorkStat {
     pub unit: String,
 }
 
+impl WorkStat {
+    pub fn new(id: &str, label: &str, value: f64, unit: &str) -> Self {
+        Self { id: id.into(), label: label.into(), value, unit: unit.into() }
+    }
+}
+
 /// What happens to the mode when HashHeater starts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -423,12 +429,6 @@ pub struct WorkloadEvent {
 
 pub type SharedWorkload = Arc<Mutex<WorkloadManager>>;
 
-/// Some device of this kind reports a temperature (what a workload that
-/// heats it needs before it may run).
-pub(crate) fn has_temp(devices: &[DeviceSample], kind: DeviceKind) -> bool {
-    devices.iter().any(|d| d.kind == kind && d.temp_c.is_some_and(|t| t.value.is_finite()))
-}
-
 /// Baseline heat follows idle power with this time constant, s.
 const BASELINE_TAU_S: f64 = 30.0;
 
@@ -643,13 +643,19 @@ impl WorkloadManager {
         self.mode
     }
 
-    /// Stop every started workload.
-    fn stop_all(&mut self, ts: f64, reason: String) {
+    /// Stop the started workloads of every mode but `keep`. Returns their labels.
+    fn stop_started(&mut self, keep: Mode) -> Vec<String> {
         let mut stopped = Vec::new();
-        for (_, w) in self.slots.iter_mut().filter(|(_, w)| w.started()) {
+        for (_, w) in self.slots.iter_mut().filter(|(m, w)| *m != keep && w.started()) {
             w.stop();
             stopped.push(w.label());
         }
+        stopped
+    }
+
+    /// Stop every started workload.
+    fn stop_all(&mut self, ts: f64, reason: String) {
+        let stopped = self.stop_started(Mode::Off);
         if !stopped.is_empty() {
             self.since = None;
             for label in stopped {
@@ -704,7 +710,7 @@ impl WorkloadManager {
             .slots
             .iter()
             .filter_map(|(m, w)| {
-                let k = w.heats().iter().copied().find(|k| !has_temp(devices, *k))?;
+                let k = guard::missing_kind(&self.limits, devices, w.heats())?;
                 Some((*m, Blocked { code: guard::missing_code(k), message: guard::missing_message(k) }))
             })
             .collect();
@@ -753,15 +759,7 @@ impl WorkloadManager {
 
     /// Only the current mode's workload may run.
     fn stop_strays(&mut self) {
-        let mode = self.mode;
-        let mut strays = Vec::new();
-        for (m, w) in self.slots.iter_mut() {
-            if *m != mode && w.started() {
-                w.stop();
-                strays.push(w.label());
-            }
-        }
-        for label in strays {
+        for label in self.stop_started(self.mode) {
             self.event(Level::Warning, "workload.stop", format!("{label} stopped: not the current mode"));
         }
     }
@@ -874,16 +872,17 @@ impl WorkloadManager {
             blocked: self.blocked_for(Mode::Heat).cloned(),
             modes: std::iter::once(Mode::Off)
                 .chain(MODES)
-                .map(|m| ModeInfo {
-                    mode: m,
-                    availability: self.mode_availability(m),
-                    workload: self.slot(m).filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
-                    blocked: self.blocked_for(m).cloned(),
-                    stats: self.slot(m).map(|w| w.stats()).unwrap_or_default(),
-                    action: (!self.mode_availability(m).is_available())
-                        .then(|| self.slot(m).and_then(|w| w.action()))
-                        .flatten(),
-                    client: self.slot(m).and_then(|w| w.identity()),
+                .map(|m| {
+                    let (w, availability) = (self.slot(m), self.mode_availability(m));
+                    ModeInfo {
+                        mode: m,
+                        workload: w.filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
+                        blocked: self.blocked_for(m).cloned(),
+                        stats: w.map(|w| w.stats()).unwrap_or_default(),
+                        action: w.filter(|_| !availability.is_available()).and_then(|w| w.action()),
+                        client: w.and_then(|w| w.identity()),
+                        availability,
+                    }
                 })
                 .collect(),
             stats: cur.map(|w| w.stats()).unwrap_or_default(),

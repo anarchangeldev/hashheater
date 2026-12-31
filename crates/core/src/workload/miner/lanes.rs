@@ -1,6 +1,7 @@
 //! Mining as a workload: the GPU and CPU lanes, restarts and the pause for games.
 
 use super::*;
+use crate::workload::gaming::{scan_once, GamePause, GameWatch, GateChange, PauseGate};
 
 /// A miner binary that was there and then wasn't.
 pub(super) const BINARY_GONE: &str = "miner binary disappeared — an antivirus may have quarantined it";
@@ -26,8 +27,8 @@ pub struct MiningWorkload {
     /// When each lane's miner last started.
     started_at: [Option<Instant>; 2],
     was_started: [bool; 2],
-    games: crate::workload::gaming::GameWatch,
-    gate: crate::workload::gaming::PauseGate,
+    games: GameWatch,
+    gate: PauseGate,
     events: Vec<WorkloadEvent>,
 }
 
@@ -66,8 +67,8 @@ impl MiningWorkload {
             failed: [None, None],
             started_at: [None; 2],
             was_started: [false; 2],
-            games: crate::workload::gaming::GameWatch::new(),
-            gate: crate::workload::gaming::PauseGate::default(),
+            games: GameWatch::new(),
+            gate: PauseGate::default(),
             events: Vec::new(),
         }
     }
@@ -113,6 +114,17 @@ impl MiningWorkload {
         self.failed[i] = None;
     }
 
+    /// The lane didn't start or quit by itself: count the try and set the
+    /// next one. Returns how long that waits.
+    fn failed_try(&mut self, i: usize, why: String, now: Instant) -> Duration {
+        self.attempts[i] = self.attempts[i].saturating_add(1);
+        self.last_error[i] = Some(why);
+        self.failed[i] = Some(self.lanes()[i].chosen().clone());
+        let wait = backoff(self.attempts[i]);
+        self.retry_at[i] = Some(now + wait);
+        wait
+    }
+
     fn start_lane(&mut self, i: usize, lease: Instant, now: Instant) -> anyhow::Result<()> {
         let r = self.lane_mut(i).start(1.0, lease);
         match &r {
@@ -122,13 +134,15 @@ impl MiningWorkload {
                 self.was_started[i] = true;
             }
             Err(e) => {
-                self.attempts[i] = self.attempts[i].saturating_add(1);
-                self.last_error[i] = Some(e.to_string());
-                self.failed[i] = Some(self.lanes()[i].chosen().clone());
-                self.retry_at[i] = Some(now + backoff(self.attempts[i]));
+                self.failed_try(i, e.to_string(), now);
             }
         }
         r
+    }
+
+    /// The saved settings of the pause for games.
+    fn gaming(&self) -> GamePause {
+        self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default()
     }
 
     fn lane_name(i: usize) -> &'static str {
@@ -152,60 +166,14 @@ impl MiningWorkload {
     /// The only place lanes start: `may_start` is set only after the guard
     /// said yes this tick (from `start` and `renew`), never from `poll`.
     pub(super) fn supervise(&mut self, now: Instant, may_start: bool) {
-        let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
-        // Look at running programs only while Mining is on.
-        self.games.want(if self.on { Some(&gaming) } else { None });
-        let resume_after = gaming.resume_after();
-        let game = if gaming.enabled { self.games.game() } else { None };
-        // Until the watcher has looked once, "no game" means "don't know yet".
-        let known = !gaming.enabled || !self.on || self.games.scanned();
-        let change = if known { self.gate.update(game, resume_after, now) } else { None };
-        match change {
-            Some(crate::workload::gaming::GateChange::Paused(g)) => {
-                let was = self.started();
-                self.main.stop();
-                self.cpu.stop();
-                self.was_started = [false; 2];
-                if self.on || was {
-                    self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
-                }
-            }
-            Some(crate::workload::gaming::GateChange::Resumed) if self.on => {
-                self.event("workload.mining.resume", "Mining resumes: the game was closed".into());
-            }
-            _ => {}
-        }
+        self.pause_for_games(now);
         // A corrected or another setup doesn't wait out the old one's retry.
         for i in 0..2 {
             if self.failed[i].as_ref().is_some_and(|failed| !failed.starts_like(self.lanes()[i].chosen())) {
                 self.forget_tries(i);
             }
         }
-        // A miner that quit by itself.
-        for i in 0..2 {
-            let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
-            if self.was_started[i] && !started {
-                self.was_started[i] = false;
-                // Only a miner that ended by itself is a failed try. One
-                // stopped here for another profile is started again below,
-                // at once.
-                let ended = self.lane_mut(i).take_exit();
-                if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
-                    self.attempts[i] = self.attempts[i].saturating_add(1);
-                    self.last_error[i] = Some(why);
-                    self.failed[i] = Some(self.lanes()[i].chosen().clone());
-                    let wait = backoff(self.attempts[i]);
-                    self.retry_at[i] = Some(now + wait);
-                    self.event(
-                        "workload.mining.restart",
-                        format!("{} stopped by itself; starting it again in {} s", Self::lane_name(i), wait.as_secs()),
-                    );
-                }
-            }
-            if self.started_at[i].is_some_and(|t| now.saturating_duration_since(t) >= RAN_FINE) && running {
-                self.forget_tries(i);
-            }
-        }
+        (0..2).for_each(|i| self.note_quit(i, now));
         if !may_start || !self.on || self.gate.paused() {
             return;
         }
@@ -222,6 +190,55 @@ impl MiningWorkload {
                     );
                 }
             }
+        }
+    }
+
+    /// Follow the game watcher: a game that starts stops both lanes.
+    fn pause_for_games(&mut self, now: Instant) {
+        let gaming = self.gaming();
+        // Look at running programs only while Mining is on.
+        self.games.want(if self.on { Some(&gaming) } else { None });
+        let resume_after = gaming.resume_after();
+        let game = if gaming.enabled { self.games.game() } else { None };
+        // Until the watcher has looked once, "no game" means "don't know yet".
+        let known = !gaming.enabled || !self.on || self.games.scanned();
+        let change = if known { self.gate.update(game, resume_after, now) } else { None };
+        match change {
+            Some(GateChange::Paused(g)) => {
+                let was = self.started();
+                self.main.stop();
+                self.cpu.stop();
+                self.was_started = [false; 2];
+                if self.on || was {
+                    self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
+                }
+            }
+            Some(GateChange::Resumed) if self.on => {
+                self.event("workload.mining.resume", "Mining resumes: the game was closed".into());
+            }
+            _ => {}
+        }
+    }
+
+    /// A miner that quit by itself is a failed try; one that has run long
+    /// enough is fine again.
+    fn note_quit(&mut self, i: usize, now: Instant) {
+        let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
+        if self.was_started[i] && !started {
+            self.was_started[i] = false;
+            // Only a miner that ended by itself is a failed try. One stopped
+            // here for another profile is started again by `supervise`, at once.
+            let ended = self.lane_mut(i).take_exit();
+            if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
+                let wait = self.failed_try(i, why, now);
+                self.event(
+                    "workload.mining.restart",
+                    format!("{} stopped by itself; starting it again in {} s", Self::lane_name(i), wait.as_secs()),
+                );
+            }
+        }
+        if self.started_at[i].is_some_and(|t| now.saturating_duration_since(t) >= RAN_FINE) && running {
+            self.forget_tries(i);
         }
     }
 }
@@ -266,12 +283,9 @@ impl Workload for MiningWorkload {
         // The watcher only runs while Mining is on: look once now, so no
         // miner starts during a game.
         if !self.gate.paused() {
-            let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
-            if let Some(g) = crate::workload::gaming::scan_once(&gaming) {
-                let resume_after = gaming.resume_after();
-                if let Some(crate::workload::gaming::GateChange::Paused(g)) =
-                    self.gate.update(Some(g), resume_after, Instant::now())
-                {
+            let gaming = self.gaming();
+            if let Some(g) = scan_once(&gaming) {
+                if let Some(GateChange::Paused(g)) = self.gate.update(Some(g), gaming.resume_after(), Instant::now()) {
                     self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
                 }
             }
@@ -341,7 +355,7 @@ impl Workload for MiningWorkload {
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
         let now = Instant::now();
-        let resume_after = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default().resume_after();
+        let resume_after = self.gaming().resume_after();
         let paused = (self.on && self.gate.paused()).then(|| GamePaused {
             game: self.games.game().or_else(|| self.gate.game().map(str::to_string)),
             resume_in_s: self.gate.resume_in(resume_after, now),
@@ -354,11 +368,11 @@ impl Workload for MiningWorkload {
                 attempt: self.attempts[i],
             })
         });
-        let mut st = self.main.handle().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let handle = self.main.handle();
+        let mut st = handle.lock().unwrap_or_else(|e| e.into_inner());
         st.cpu_lane = cpu_state;
         st.paused = paused;
         st.restart = restart;
-        *self.main.handle().lock().unwrap_or_else(|e| e.into_inner()) = st;
     }
 
     fn take_events(&mut self) -> Vec<WorkloadEvent> {
