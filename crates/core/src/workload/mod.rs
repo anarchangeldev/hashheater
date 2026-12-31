@@ -1364,6 +1364,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Mining with one stand-in miner on the CPU that runs until stopped.
+    fn mining_that_runs() -> miner::MiningWorkload {
+        #[cfg(windows)]
+        let (bin, args) = (
+            std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()))
+                .join("System32\\cmd.exe"),
+            vec!["/C".to_string(), "ping -n 30 127.0.0.1 >NUL".to_string()],
+        );
+        #[cfg(unix)]
+        let (bin, args) = (std::path::PathBuf::from("/bin/sh"), vec!["-c".to_string(), "sleep 30".to_string()]);
+        let p = miner::MinerProfile {
+            id: "sh".into(),
+            miner: miner::MinerKind::Custom,
+            binary: Some(bin),
+            extra_args: args,
+            custom_heats: miner::CustomHeats::Cpu,
+            ..Default::default()
+        };
+        let ctx = miner::MiningContext {
+            mining: miner::MiningConfig {
+                selected: Some("sh".into()),
+                profiles: vec![p],
+                gaming: gaming::GamePause { enabled: false, ..Default::default() },
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+        miner::MiningWorkload::new(Box::new(move || ctx.clone()))
+    }
+
+    #[test]
+    fn a_guard_trip_stops_what_runs_and_mining_starts_nothing_until_it_rearms() {
+        // A plain workload.
+        let (mut m, p, t0) = setup();
+        m.set(Some(Mode::Heat), None, 0.0).unwrap();
+        tick(&mut m, 60.0, t0, 100.0);
+        assert!(p.on.load(Ordering::SeqCst));
+        tick(&mut m, 95.0, t0 + Duration::from_secs(1), 100.0);
+        assert!(!p.on.load(Ordering::SeqCst), "stopped by the trip");
+        assert_eq!(p.stops.load(Ordering::SeqCst), 1);
+
+        // Mining, with a real (stand-in) miner.
+        let (m, _, t0) = setup();
+        let mining = mining_that_runs();
+        let handle = mining.handle();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        tick(&mut m, 60.0, t0, 100.0);
+        assert!(m.status().running, "the stand-in miner runs");
+        tick(&mut m, 60.0, t0 + Duration::from_millis(500), 100.0);
+        assert_eq!(handle.lock().unwrap().running.as_deref(), Some("sh"), "shown from the next poll");
+
+        tick(&mut m, 95.0, t0 + Duration::from_secs(1), 100.0);
+        assert!(!m.any_started(), "the miner is stopped and Mining is no longer on");
+        // Still hot: polling every tick starts nothing.
+        for s in 2..5 {
+            tick(&mut m, 85.0, t0 + Duration::from_secs(s), 100.0);
+            assert!(!m.any_started() && !m.status().running, "{s} s");
+            assert_eq!(handle.lock().unwrap().running, None);
+        }
+        assert_eq!(m.status().state, RunState::Paused);
+
+        // Cool again: it starts.
+        tick(&mut m, 70.0, t0 + Duration::from_secs(5), 100.0);
+        assert!(m.status().running);
+        m.set(Some(Mode::Off), None, 6.0).unwrap();
+        assert!(!m.any_started());
+    }
+
     #[test]
     fn rejects_bad_input_and_unbuilt_modes() {
         let (mut m, _, _) = setup();
