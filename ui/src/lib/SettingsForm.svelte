@@ -83,6 +83,8 @@
     :where(.settings-form) :where(label.inline-check) { flex-direction: row; align-items: center; gap: 8px; margin: 8px 0; color: var(--text); }
     :where(.settings-form) :where(input, select) { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 120px; max-width: 100%; }
     :where(.settings-form) :where(select) { width: 260px; }
+    /* Names and places are longer than numbers. */
+    :where(.settings-form) :where(input:not([type])) { width: 260px; }
     :where(.settings-form) :where(input[type='checkbox']) { width: auto; padding: 0; }
     :where(.settings-form) :where(input, select):focus { outline: 2px solid var(--ember); outline-offset: 1px; }
     :where(.settings-form) :where(p) { margin: 10px 0 0; }

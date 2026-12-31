@@ -230,8 +230,8 @@
   .bounds { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.85rem; }
   .bounds th { text-align: left; color: var(--muted); font-weight: 500; padding: 0 6px 6px 0; }
   .bounds td { padding: 3px 6px 3px 0; }
-  .bounds input, .bounds select { width: 90px; padding: 5px 8px; }
-  .bounds input.name { width: 260px; }
+  .bounds input, .bounds select { width: 64px; padding: 5px 8px; }
+  .bounds input.name { width: 200px; }
   .bounds select { width: 150px; }
   .x { padding: 2px 8px; }
   .envelope { list-style: none; padding: 0; margin: 10px 0 6px; display: grid; gap: 4px; max-width: 520px; font-size: 0.85rem; }
