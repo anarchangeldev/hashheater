@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { load, test } from './testing.mjs'
 
-const { perDay, totals } = await load('/src/lib/history.ts')
+const { perDay, profit, totals } = await load('/src/lib/history.ts')
 const at = (day, hour) => new Date(2026, 2, day, hour).getTime() / 1000
 const session = (start, last, more = {}) => ({ id: start, mode: 'mining', label: 'x', start, last, seconds: last - start, energy_kwh: 0, revenue: null, cost: null, btc: null, currency: 'CZK', ...more })
 
@@ -34,4 +34,10 @@ await test('electricity of folding and heating is added up in one currency too',
     assert.equal(totals(all).cost, 2)
     assert.deepEqual(perDay(all).map((d) => d.cost), [2, null, null], 'not known, or in other money, is not free')
   }
+})
+
+await test('what mining made is not known without the price of its electricity', () => {
+  const made = (cost) => profit(totals([session(at(10, 8), at(10, 9), { revenue: 5, cost })]))
+  assert.deepEqual([made(2), made(7), made(0)], [3, -2, 5])
+  assert.equal(made(null), null)
 })

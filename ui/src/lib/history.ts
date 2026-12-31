@@ -66,6 +66,9 @@ function add(parts: { s: Part; share: number }[], currency: string): Totals {
 
 export const totals = (all: Part[]) => add(all.map((s) => ({ s, share: 1 })), currencyOf(all))
 
+/** What is left after the electricity; null when that is not known. */
+export const profit = (t: Totals) => (t.cost == null ? null : t.revenue - t.cost)
+
 const midnight = (ts: number, plusDays = 0) => {
   const d = new Date(ts * 1000)
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + plusDays).getTime() / 1000
