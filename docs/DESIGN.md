@@ -141,7 +141,7 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
   (heat load threads live in-process and hold a lease the engine renews
   every second; external workloads go through `SupervisedChild`: Job Object
   with kill-on-close on Windows, process group + `PDEATHSIG` on Linux —
-  macOS still lacks crash protection, see `workload/supervise.rs`)
+  a small watcher process on macOS, see `workload/supervise.rs`)
 - ✅ Fail cold on stale data; component guard (stop / re-arm temperatures,
   configurable; a missing CPU temperature keeps the CPU load off)
 - ✅ Built-in heat load: CPU (duty-cycled idle-priority threads, ramped
