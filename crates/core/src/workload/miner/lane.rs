@@ -146,8 +146,14 @@ impl MinerWorkload {
 
     /// Why the miner ended by itself, told once. `None` when it runs, never
     /// ran, or was stopped from here.
+    /// What was kept of that miner (its profile, start, last numbers) goes too.
     pub(super) fn take_exit(&mut self) -> Option<String> {
-        lock(&self.shared).exited.take()
+        let why = lock(&self.shared).exited.take();
+        if why.is_some() {
+            // Ended means no child: stop() only clears what is left of it.
+            self.stop();
+        }
+        why
     }
 
     /// `source` gives the current settings (read on every poll, so changes

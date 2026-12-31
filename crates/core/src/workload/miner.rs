@@ -958,6 +958,55 @@ mod tests {
         assert!(w.stats().is_empty());
     }
 
+    /// A miner that quit by itself leaves nothing behind that says it runs.
+    #[test]
+    fn a_miner_that_quit_by_itself_is_not_shown_as_running() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let body = serde_json::to_string(&fixture("xmrig-summary.json")).unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let _ = s.read(&mut [0u8; 1024]);
+                let _ =
+                    s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        // Runs a few seconds (the API is first read after 3 s), then quits.
+        #[cfg(windows)]
+        let quits = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "6", "127.0.0.1"]);
+            c
+        };
+        #[cfg(unix)]
+        let quits = {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        let mut w = single(cfg(MinerKind::Xmrig));
+        w.poll();
+        w.launch(quits, Instant::now() + Duration::from_secs(60), port, "/1/summary", MinerKind::Xmrig).unwrap();
+        w.poll();
+        assert_eq!(w.handle().lock().unwrap().running.as_deref(), Some("p1"));
+        let t = Instant::now();
+        while w.stats().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(8), "no stats");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        while w.started() {
+            assert!(t.elapsed() < Duration::from_secs(15), "the stand-in should have quit");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        assert!(w.take_exit().is_some_and(|e| e.contains("miner quit")));
+        w.poll();
+
+        assert!(w.stats().is_empty(), "no numbers of a miner that is gone");
+        assert_eq!(w.handle().lock().unwrap().running, None);
+    }
+
     #[test]
     fn a_new_algorithm_forgets_the_old_hashrate() {
         let ctx = Arc::new(Mutex::new(two_profiles(20.0, 30.0, Switching::Manual)));
