@@ -113,6 +113,17 @@ impl MiningWorkload {
         self.failed[i] = None;
     }
 
+    /// The lane didn't start or quit by itself: count the try and set the
+    /// next one. Returns how long that waits.
+    fn failed_try(&mut self, i: usize, why: String, now: Instant) -> Duration {
+        self.attempts[i] = self.attempts[i].saturating_add(1);
+        self.last_error[i] = Some(why);
+        self.failed[i] = Some(self.lanes()[i].chosen().clone());
+        let wait = backoff(self.attempts[i]);
+        self.retry_at[i] = Some(now + wait);
+        wait
+    }
+
     fn start_lane(&mut self, i: usize, lease: Instant, now: Instant) -> anyhow::Result<()> {
         let r = self.lane_mut(i).start(1.0, lease);
         match &r {
@@ -122,10 +133,7 @@ impl MiningWorkload {
                 self.was_started[i] = true;
             }
             Err(e) => {
-                self.attempts[i] = self.attempts[i].saturating_add(1);
-                self.last_error[i] = Some(e.to_string());
-                self.failed[i] = Some(self.lanes()[i].chosen().clone());
-                self.retry_at[i] = Some(now + backoff(self.attempts[i]));
+                self.failed_try(i, e.to_string(), now);
             }
         }
         r
@@ -191,11 +199,7 @@ impl MiningWorkload {
                 // at once.
                 let ended = self.lane_mut(i).take_exit();
                 if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
-                    self.attempts[i] = self.attempts[i].saturating_add(1);
-                    self.last_error[i] = Some(why);
-                    self.failed[i] = Some(self.lanes()[i].chosen().clone());
-                    let wait = backoff(self.attempts[i]);
-                    self.retry_at[i] = Some(now + wait);
+                    let wait = self.failed_try(i, why, now);
                     self.event(
                         "workload.mining.restart",
                         format!("{} stopped by itself; starting it again in {} s", Self::lane_name(i), wait.as_secs()),
