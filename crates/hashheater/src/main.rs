@@ -119,16 +119,20 @@ fn detect(sim: bool) {
 }
 
 fn model_report(days: u16) -> anyhow::Result<()> {
-    use hashheater_core::room::{learning::CORRECTED, report::Report};
+    use hashheater_core::room::learning::{CORRECTED, DESCRIBED};
+    use hashheater_core::room::report::Report;
     use hashheater_core::storage::{default_db_path, Store};
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     let from = now - i64::from(days) * 86_400;
     let events = match default_db_path().filter(|p| p.exists()) {
-        Some(p) => Store::open_read_only(&p)?.events_of(CORRECTED, 0)?,
+        Some(p) => {
+            let s = Store::open_read_only(&p)?;
+            [s.events_of(CORRECTED, 0)?, s.events_of(DESCRIBED, 0)?].concat()
+        }
         None => Vec::new(),
     };
     let Some(r) = Report::of(&events, from) else {
-        println!("No usable corrections in the last {days} days.");
+        println!("No usable corrections in the last {days} days, or since the room's description changed.");
         println!("Type the real temperature into the app now and then, a few hours apart.");
         return Ok(());
     };
