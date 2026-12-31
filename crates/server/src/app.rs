@@ -117,6 +117,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let workload = engine.workload();
     let mining = engine.mining();
     let weather = engine.weather();
+    let hue = engine.hue();
     // Simulated instances share this install's id: they never link, unless
     // they have a home of their own (and so their own id).
     let link = (!opts.sim || opts.home.is_some()).then(|| {
@@ -158,6 +159,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         mining,
         science,
         weather,
+        hue,
         link: link.clone(),
         join_desk: Default::default(),
         joining: Default::default(),

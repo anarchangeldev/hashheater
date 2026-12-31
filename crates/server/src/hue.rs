@@ -9,7 +9,8 @@
 use hashheater_core::config::{Hints, HueConfig};
 use hashheater_core::sensors::{DeviceKind, DeviceSample};
 use hashheater_core::settings::Settings;
-use hashheater_core::smart::hue::{self, Bridge, Hue, Key, ReadError, Reading, RoomMap, Seen, TlsMode};
+use hashheater_core::smart::hue::{self, Bridge, Hue, Key, PairError, ReadError, Reading, RoomMap, Seen, TlsMode};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -154,6 +155,73 @@ fn connect_pinned(cfg: &HueConfig) -> Option<Box<dyn Reads + Send>> {
     Some(Box::new(Hue::new(bridge, Key::new(key.clone()))))
 }
 
+/// What pairing gives: the key, the certificate to pin and the bridge's id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paired {
+    pub key: Key,
+    pub pin: [u8; 32],
+    pub bridge_id: String,
+}
+
+/// Pairs with the bridge at a private address, under a machine name.
+pub type Pair = Arc<dyn Fn(Ipv4Addr, &str) -> Result<Paired, PairError> + Send + Sync>;
+
+/// Pairs over HTTPS, remembering the certificate; then asks the bridge,
+/// pinned to it, for its id.
+fn pair_pinned(address: Ipv4Addr, machine_name: &str) -> Result<Paired, PairError> {
+    let url = format!("https://{address}");
+    let (key, pin) = hue::pair_at(&url, machine_name)?;
+    let info = Bridge::pinned(url, TlsMode::Pin(pin)).ok().and_then(|b| b.info().ok());
+
+    Ok(Paired { key, pin, bridge_id: info.map(|i| i.bridge_id).unwrap_or_default() })
+}
+
+/// The mDNS service Hue bridges announce.
+pub const SERVICE: &str = "_hue._tcp.local.";
+
+/// A bridge announced on the home network.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Found {
+    pub address: Ipv4Addr,
+    pub bridge_id: String,
+}
+
+/// A bridge from an announcement: at a private IPv4 address only, by the
+/// same rule as fleet machines.
+pub fn found(addresses: impl IntoIterator<Item = IpAddr>, bridge_id: Option<&str>) -> Option<Found> {
+    let address = addresses.into_iter().find_map(|ip| match ip {
+        IpAddr::V4(v4) if crate::fleet::usable(&ip) => Some(v4),
+        _ => None,
+    })?;
+
+    Some(Found { address, bridge_id: bridge_id.unwrap_or_default().to_string() })
+}
+
+/// Bridges announcing themselves on the local network over mDNS within
+/// `wait`. Never Philips' cloud discovery.
+pub fn discover(wait: Duration) -> Result<Vec<Found>, String> {
+    use mdns_sd::{ServiceDaemon, ServiceEvent};
+    let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
+    let events = daemon.browse(SERVICE).map_err(|e| e.to_string())?;
+    let until = std::time::Instant::now() + wait;
+    let mut bridges: Vec<Found> = Vec::new();
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                let bridge = found(info.get_addresses().iter().copied(), info.get_property_val_str("bridgeid"));
+                if let Some(b) = bridge.filter(|b| !bridges.contains(b)) {
+                    bridges.push(b);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = daemon.shutdown();
+
+    Ok(bridges)
+}
+
 struct Running {
     stop: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
@@ -167,6 +235,7 @@ pub struct HueLink {
     /// Ask at the next round, whenever the last time was.
     again: Arc<AtomicBool>,
     connect: Connect,
+    pair: Pair,
 }
 
 impl Default for HueLink {
@@ -178,7 +247,18 @@ impl Default for HueLink {
 impl HueLink {
     /// One that reaches bridges through `connect` (a stand-in in tests).
     pub fn with_connect(connect: Connect) -> Self {
-        Self { polled: Default::default(), running: Default::default(), again: Default::default(), connect }
+        let pair = Arc::new(pair_pinned);
+        Self { polled: Default::default(), running: Default::default(), again: Default::default(), connect, pair }
+    }
+
+    /// One that pairs through `pair` (a stand-in in tests).
+    pub fn with_pair(self, pair: Pair) -> Self {
+        Self { pair, ..self }
+    }
+
+    /// Pair with the bridge at `address` (blocking: the bridge is asked).
+    pub fn pair(&self, address: Ipv4Addr, machine_name: &str) -> Result<Paired, PairError> {
+        (self.pair)(address, machine_name)
     }
 
     /// What polling found so far.
@@ -417,7 +497,29 @@ pub(crate) mod tests {
         c.smart.hue.set_pin([7; 32]);
     }
 
-    fn until(what: impl Fn() -> bool) -> bool {
+    /// A link to a stand-in bridge, that pairs as `pair` says: nothing
+    /// leaves this machine.
+    pub(crate) fn stand_in_link(
+        bridge: &StandIn,
+        pair: impl Fn(Ipv4Addr) -> Result<Paired, PairError> + Send + Sync + 'static,
+    ) -> HueLink {
+        let bridge = bridge.clone();
+        HueLink::with_connect(Arc::new(move |_: &HueConfig| Some(Box::new(bridge.clone()) as Box<dyn Reads + Send>)))
+            .with_pair(Arc::new(move |address, _: &str| pair(address)))
+    }
+
+    #[test]
+    fn only_bridges_at_private_ipv4_addresses_are_found() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let at = |list: &[&str]| found(list.iter().map(|s| ip(s)), Some("001788fffe00aa01")).map(|f| f.address);
+
+        assert_eq!(at(&["fe80::1", "192.168.50.20"]), Some("192.168.50.20".parse().unwrap()));
+        assert_eq!(at(&["8.8.8.8"]), None, "a public address");
+        assert_eq!(at(&["127.0.0.1", "::1"]), None);
+        assert_eq!(at(&[]), None);
+    }
+
+    pub(crate) fn until(what: impl Fn() -> bool) -> bool {
         let patience = std::time::Instant::now() + Duration::from_secs(5);
         while !what() && std::time::Instant::now() < patience {
             std::thread::sleep(Duration::from_millis(10));

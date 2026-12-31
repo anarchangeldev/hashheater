@@ -252,7 +252,7 @@ fn looks_like_address(name: &str) -> bool {
 /// An address a fleet machine can have: private IPv4, the only kind this
 /// app listens on (see `lan`). Anything else in an announcement is somebody
 /// pointing this machine's requests somewhere they shouldn't go.
-fn usable(ip: &IpAddr) -> bool {
+pub(crate) fn usable(ip: &IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v4) if v4.is_private())
 }
 
