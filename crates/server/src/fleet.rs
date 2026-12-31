@@ -160,16 +160,8 @@ impl Fleet {
             let p = peers.get(name).ok_or_else(|| anyhow::anyhow!("no machine called {name} in the fleet"))?;
             (*p.addrs.first().ok_or_else(|| anyhow::anyhow!("{name} has no address yet"))?, p.port)
         };
-        let host = std::net::SocketAddr::new(ip, port);
-        let agent = lan_agent(Duration::from_secs(4));
-        let body = agent
-            .get(format!("http://{host}/api/room"))
-            .call()?
-            .body_mut()
-            .with_config()
-            .limit(1024 * 1024)
-            .read_to_string()?;
-        let room: hashheater_core::config::RoomDescription = serde_json::from_str(&body)?;
+        let room: hashheater_core::config::RoomDescription =
+            fetch(&lan_agent(Duration::from_secs(4)), ip, port, "/api/room")?;
         room.validate().map_err(|e| anyhow::anyhow!("{name}'s room isn't valid here: {e}"))?;
         Ok(room)
     }
@@ -399,7 +391,7 @@ fn ask_all(peers: &RwLock<HashMap<String, Peer>>, agent: &ureq::Agent) {
 /// Ask one machine: where it answered last, then everywhere else at once, so
 /// that many addresses take no longer than two.
 fn ask(agent: &ureq::Agent, addrs: &[IpAddr], port: u16) -> Option<(IpAddr, serde_json::Value)> {
-    let at = |ip: IpAddr| Some((ip, fetch(agent, ip, port).ok()?));
+    let at = |ip: IpAddr| Some((ip, fetch(agent, ip, port, "/api/snapshot").ok()?));
     let (first, others) = addrs.split_first()?;
 
     at(*first).or_else(|| {
@@ -411,10 +403,11 @@ fn ask(agent: &ureq::Agent, addrs: &[IpAddr], port: u16) -> Option<(IpAddr, serd
     })
 }
 
-fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_json::Value> {
+/// `path` of another machine. It may send anything: a megabyte at most.
+fn fetch<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, ip: IpAddr, port: u16, path: &str) -> anyhow::Result<T> {
     let host = std::net::SocketAddr::new(ip, port);
     let body = agent
-        .get(format!("http://{host}/api/snapshot"))
+        .get(format!("http://{host}{path}"))
         .call()?
         .body_mut()
         .with_config()
@@ -591,11 +584,12 @@ mod tests {
             secret.len()
         ));
         let here: IpAddr = "127.0.0.1".parse().unwrap();
-        assert_eq!(fetch(&poll_agent(), here, own).unwrap()["people"], 3, "the setup works");
+        let ask = |port| fetch::<serde_json::Value>(&poll_agent(), here, port, "/api/snapshot");
+        assert_eq!(ask(own).unwrap()["people"], 3, "the setup works");
         let member = answer_with(format!(
             "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{own}/api/config\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
         ));
-        let got = fetch(&poll_agent(), here, member);
+        let got = ask(member);
         assert!(got.is_err(), "followed the redirect: {got:?}");
     }
 }
