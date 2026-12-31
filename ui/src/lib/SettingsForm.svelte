@@ -49,7 +49,7 @@
       {/if}
     </span>
     <!-- Asked once more: the room may be shared with the whole fleet. -->
-    <TwiceButton label="Reset this page to defaults" sure="Click again to reset" disabled={isDefault} onsure={() => form.reset(edits)} />
+    <TwiceButton label="Reset this page to defaults" sure="Click again to reset" disabled={isDefault || !form.ready} onsure={() => form.reset(edits)} />
   </footer>
 </div>
 
@@ -66,6 +66,8 @@
 
   /* What is inside the cards. `:where` keeps these weak: a component's own style wins. */
   :global {
+    /* Only there to disable what is in it. */
+    .settings-form > fieldset { display: contents; }
     :where(.settings-form) section[id] { scroll-margin-top: 52px; }
     :where(.settings-form) :where(.row) { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
     :where(.settings-form) :where(.row + .row, p + .row) { margin-top: 12px; }

@@ -2,6 +2,7 @@
   // The room: its size, what is around it, and how its temperature is known.
   import { patchRoom, why } from './api'
   import CopyRoom from './CopyRoom.svelte'
+  import { form } from './form.svelte'
   import { usesSurfaces } from './room'
   import RoomSurfaces from './RoomSurfaces.svelte'
   import SettingsForm from './SettingsForm.svelte'
@@ -47,6 +48,7 @@
 </script>
 
 <SettingsForm cards={CARDS} edits={EDITS}>
+<fieldset disabled={!form.ready}>
   <section class="card" id="set-room">
     <h3>🏠 Room</h3>
     <div class="row">
@@ -121,6 +123,7 @@
       <p class="muted small">{snap.room.sensor_estimate.calibrations ? `Calibrated ${snap.room.sensor_estimate.calibrations}× — reads ${(snap.room.sensor_estimate.sensor_c - (snap.room.sensor_estimate.room_c ?? 0)).toFixed(1)} °C above the room.` : 'Not calibrated yet — use 📍 Correct on the Room card once you know the real temperature.'}</p>
     {/if}
   </section>
+</fieldset>
 </SettingsForm>
 
 <style>

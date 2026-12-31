@@ -89,6 +89,7 @@
 </script>
 
 <SettingsForm {cards} edits={EDITS}>
+  <fieldset disabled={!form.ready}>
   <section class="card" id="set-power">
     <h3>⚡ Electricity</h3>
     <div class="row">
@@ -109,6 +110,8 @@
       <p class="muted small">Detected for this machine. Power supply losses are heat too; "rest" is what no sensor measures (board, RAM, drives, fans), and doesn't count where the whole computer is measured, like on a Mac. Airflow sets the exhaust air estimate.</p>
     </section>
   {/if}
+
+  </fieldset>
 
   {#if askToken}
     <section class="card" id="set-token">

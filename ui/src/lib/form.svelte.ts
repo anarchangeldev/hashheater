@@ -19,6 +19,10 @@ class Form {
   loadError = $state('')
   /** Whether a core answers; see `follow`. */
   live = false
+  /** There is no core at all, only the demo. */
+  #demo = $state(false)
+  /** Edits made before the core's settings are here would be lost when they come. */
+  ready = $derived(this.core !== null || this.#demo)
 
   /** The settings the page started from; only what differs from them is saved. */
   #loaded: Settings | null = null
@@ -45,8 +49,9 @@ class Form {
   }
 
   /** A core answers now, or doesn't: read its settings, and pick up changes made elsewhere (another window, the TUI, the API). */
-  follow(live: boolean) {
+  follow(live: boolean, demo = false) {
     this.live = live
+    this.#demo = demo
     this.#stop?.()
     this.#stop = live ? poll(this.#refresh, 5000) : undefined
   }

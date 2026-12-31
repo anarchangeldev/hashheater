@@ -54,6 +54,14 @@ core = {
   weather: { enabled: false, label: '', latitude: 0, longitude: 0 },
 }
 
+await test('nothing can be edited before the settings are there, except in the demo', async () => {
+  assert.equal(form.ready, false)
+  form.follow(false, true)
+  assert.equal(form.ready, true)
+  form.follow(false)
+  assert.equal(form.ready, false)
+})
+
 await test('a first read that fails is told and tried again', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const answered = () => new Promise((done) => setImmediate(done))
@@ -71,6 +79,7 @@ await test('a first read that fails is told and tried again', async () => {
     await answered()
     assert.equal(form.core?.room.name, 'Office')
     assert.equal(form.loadError, '')
+    assert.equal(form.ready, true)
     form.follow(false)
   } finally {
     mock.timers.reset()

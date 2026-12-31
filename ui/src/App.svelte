@@ -59,7 +59,8 @@
   const reload = () => !isDesktop() && location.reload()
   const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l), onUpdated: reload })
   onDestroy(stop)
-  $effect(() => form.follow(live))
+  const demo = $derived(!live && snap !== null)
+  $effect(() => form.follow(live, demo))
 </script>
 
 <svelte:window onhashchange={onHash} />
