@@ -53,7 +53,7 @@
 
 <h4>Outdoor temperature from the weather</h4>
 {#if weatherCfg}
-  <p>
+  <p class="small">
     {weatherCfg.enabled ? 'On: "outdoors" follows the weather, hourly from Open-Meteo.' : 'Off: "outdoors" is the value above.'}
     <TwiceButton
       label={weatherCfg.enabled ? 'Turn the weather off' : 'Use the weather'}

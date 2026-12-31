@@ -83,7 +83,7 @@
     <div class="row">
       <label>Space heater power <span><input type="number" step="50" bind:value={settings.space_heater_w} /> W</span></label>
     </div>
-    <p class="muted small">Of a portable heater in this room. It counts while 🔥 Space heater is on on the Heater page.</p>
+    <p class="muted small">Of a portable heater in this room. It counts while the 🔥 Space heater button on the Heater page is on.</p>
 
     <div class="row">
       <label>Insulation
