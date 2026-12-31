@@ -75,7 +75,7 @@
     <details>
       <summary class="muted small">Put this machine in a new room</summary>
       <form class="new" onsubmit={(e) => { e.preventDefault(); act(async () => { await addRoom(newName); newName = '' }) }}>
-        <input placeholder="name of the room" maxlength="60" bind:value={newName} />
+        <input placeholder="name of the room" maxlength="40" bind:value={newName} />
         <button disabled={!newName.trim()}>Add and move</button>
       </form>
       <span class="muted small">It starts as a copy of the room this machine is in now, with nobody there. Describe it on the <a href="#room">Room page</a>.</span>

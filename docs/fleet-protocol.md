@@ -107,6 +107,9 @@ The heat of a machine that went silent still counts for 60 s.
   edit of a value always gets a later time than the one it replaces.
 - Received values pass the same checks as a config file, but a member can
   still set a wrong temperature or description for its fleet.
+- Small changes to a room's description add up until what was learned no
+  longer fits. A machine without a fleet forgets the sum when it restarts;
+  what stays is off by less than 0.5 °C, and the next correction removes it.
 - A file or message of a newer version is set aside or skipped, not guessed.
 
 ## Tests

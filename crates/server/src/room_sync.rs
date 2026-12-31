@@ -65,8 +65,6 @@ pub(crate) const TO_GO_OUT: std::time::Duration = std::time::Duration::from_mill
 /// Where the fleet reads the weather for.
 const WEATHER_KEY: &str = "weather";
 
-const MAX_ROOM_NAME: usize = 60;
-
 /// The time that only goes forward: by as much as the wall clock did since
 /// the last look (over sleep too), and not at all when the clock was set
 /// back. Clamping to the wall clock instead would stand still for as long
@@ -562,8 +560,8 @@ impl RoomSync {
     /// until somebody describes it, with nobody there. The old one stays.
     pub fn add_room(&self, name: &str) -> Result<(), String> {
         let name = name.trim();
-        if name.is_empty() || name.chars().count() > MAX_ROOM_NAME {
-            return Err(format!("a name has 1 to {MAX_ROOM_NAME} characters"));
+        if name.is_empty() {
+            return Err("a new room needs a name".into());
         }
         let mut i = self.inner.lock().map_err(|_| "internal error")?;
         if i.r.rooms().iter().any(|(_, known)| known.trim().to_lowercase() == name.to_lowercase()) {
@@ -571,6 +569,7 @@ impl RoomSync {
         }
         let Some((like, _)) = &i.synced else { return Err("not ready yet, try again in a few seconds".into()) };
         let room = RoomConfig { name: name.into(), learned: Default::default(), ..like.clone() };
+        room.validate()?;
         let id = new_room_id();
         let now = Self::now(&mut i);
         let mut out = Vec::new();
@@ -1005,6 +1004,35 @@ pub(crate) mod tests {
         drop((s, h));
 
         assert!(watch.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_new_room_takes_only_a_name_every_machine_can_keep() {
+        let (s, ..) = alone();
+        s.step(&mut RoomConfig::default(), &mut RoomActivity::default(), 20.0, 0.0, true);
+        let before = s.inner.lock().unwrap().r.saved().groups.clone();
+
+        for name in ["", "  ", "At\ttic", &"x".repeat(41)] {
+            assert!(s.add_room(name).is_err(), "{name:?}");
+        }
+        assert_eq!(s.inner.lock().unwrap().r.saved().groups, before, "nothing is written");
+        assert!(s.add_room(&"x".repeat(40)).is_ok());
+    }
+
+    #[test]
+    fn a_name_from_elsewhere_that_is_too_long_holds_nothing_up() {
+        let (s, ..) = alone();
+        let mut room = RoomConfig { name: "Office".into(), ..Default::default() };
+        let mut act = RoomActivity::default();
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        others_set(&s, &[(groups::NAME, "x".repeat(60).into()), (groups::TARGET, 24.0.into())]);
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!((room.name.as_str(), room.target_c), ("Office", 24.0));
+
+        room.name = "Den".into();
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!(s.rooms()[0].1, "Den", "a new name here replaces it for all");
     }
 
     #[test]
