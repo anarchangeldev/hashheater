@@ -4,7 +4,7 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, RoomActivity, RoomConfig};
+use hashheater_core::config::{Config, RoomActivity, RoomConfig, Thermal};
 use hashheater_core::room::learning::{Learning, DESCRIBED};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
@@ -454,7 +454,7 @@ impl Engine {
         snap.room.ask_correction = self.wants_correction(learned.weight, ts);
         snap.room.correction = self.shared_correction(now);
 
-        self.keep_records(carried, &snap, now, ts);
+        self.keep_records(carried, &snap, &thermal, now, ts);
         let _ = self.tx.send(Some(Arc::new(snap)));
     }
 
@@ -595,7 +595,7 @@ impl Engine {
 
     /// The machine slept (a Mac's monotonic clock stops then): the room
     /// cooled meanwhile with no heat from here.
-    fn room_after_sleep(&mut self, room_c: f64, thermal: &hashheater_core::config::Thermal, slept: f64) -> f64 {
+    fn room_after_sleep(&mut self, room_c: f64, thermal: &Thermal, slept: f64) -> f64 {
         if slept <= 30.0 {
             return room_c;
         }
@@ -617,7 +617,7 @@ impl Engine {
     fn learning_now(
         &mut self,
         config: &Config,
-        thermal: &hashheater_core::config::Thermal,
+        thermal: &Thermal,
         activity: RoomActivity,
         passed_s: f64,
     ) -> hashheater_core::config::LearnedOffset {
@@ -754,11 +754,11 @@ impl Engine {
     }
 
     /// History every five seconds, thinned out every hour.
-    fn keep_records(&mut self, carried: &mut Carried, snap: &Snapshot, now: Instant, ts: f64) {
+    fn keep_records(&mut self, carried: &mut Carried, snap: &Snapshot, thermal: &Thermal, now: Instant, ts: f64) {
         let due = |last: Option<Instant>, every| last.is_none_or(|t| now - t >= every);
         if due(carried.last_record, RECORD_EVERY) {
             carried.last_record = Some(now);
-            self.record(ts as i64, snap);
+            self.record(ts as i64, snap, thermal);
         }
         if due(carried.last_downsample, DOWNSAMPLE_EVERY) {
             carried.last_downsample = Some(now);
@@ -1365,10 +1365,30 @@ mod tests {
         let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
         let mut carried = e.begin(boot, 1000.0);
         e.step(&mut carried, boot, 1000.0);
-        for series in ["room_c", "room/base_c", "room/outdoor_c", "room/other_heat_w"] {
+        for series in ["room_c", "room/outdoor_c", "room/other_heat_w"] {
             let stored = e.store.as_ref().unwrap().latest(series, 2000).unwrap();
             assert!(stored.is_some(), "{series} recorded from the first step");
         }
+    }
+
+    #[test]
+    fn the_history_says_which_model_was_right_then() {
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 1, ..Default::default() };
+        let mut run = Stepped::new(Settings::default(), |e| e);
+        run.engine
+            .settings
+            .set(|c| (c.room.insulation, c.room.learned) = (hashheater_core::physics::Insulation::Poor, learned))
+            .unwrap();
+        run.engine.activity.update(|a| a.airing = true);
+
+        run.step();
+
+        let room = run.engine.settings.get().room;
+        let then = room.thermal(run.engine.activity.get());
+        let stored = |series: &str| run.engine.store.as_ref().unwrap().latest(series, i64::MAX).unwrap().unwrap().value;
+        assert_eq!(stored("room/loss_w_per_k"), then.model.loss_w_per_k);
+        assert_eq!(stored("room/capacity_j_per_k"), then.model.heat_capacity_j_per_k);
+        assert_eq!((stored("room/base_c"), stored("room/learned_c")), (then.base_c, 1.5));
     }
 
     #[test]
