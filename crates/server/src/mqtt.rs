@@ -10,6 +10,7 @@
 //! or one on the home network.
 
 pub mod payload;
+pub mod publish;
 
 use hashheater_core::config::write_private;
 use serde::{Deserialize, Serialize};
