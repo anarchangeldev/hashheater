@@ -1,0 +1,88 @@
+//! How much the next correction may teach, read from what happened in the
+//! room. The same for one machine after a restart and for a machine that
+//! gets corrections typed on another one: whoever has the same events
+//! learns the same.
+
+use crate::config::LearnedOffset;
+use crate::physics::RoomModel;
+
+pub const CORRECTED: &str = "room.observed";
+pub const AIRING_ON: &str = "room.airing.start";
+pub const AIRING_OFF: &str = "room.airing.stop";
+pub const HEATER_ON: &str = "room.heater.on";
+pub const HEATER_OFF: &str = "room.heater.off";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Learning {
+    /// See [`LearnedOffset`]: 0 right after a correction, towards 1 later.
+    pub weight: f64,
+    /// Airing or the space heater since the last correction.
+    pub disturbed: bool,
+    /// Unix seconds.
+    pub last_correction: Option<f64>,
+}
+
+impl Learning {
+    /// From all events of the room, (unix seconds, kind), in any order.
+    /// `running_since`: when the estimate began, for a room that was never
+    /// corrected.
+    pub fn of<'a>(
+        events: impl IntoIterator<Item = (f64, &'a str)>,
+        running_since: Option<f64>,
+        now: f64,
+        model: &RoomModel,
+    ) -> Self {
+        // A machine whose clock was ahead may have dated events in the future.
+        let mut v: Vec<_> = events.into_iter().map(|(ts, kind)| (ts.min(now), kind)).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let last = v.iter().rposition(|e| e.1 == CORRECTED);
+        let since = &v[last.map_or(0, |i| i + 1)..];
+        // An "off" without an "on" means it was on over the correction.
+        let disturbed = since.iter().any(|e| [AIRING_ON, AIRING_OFF, HEATER_ON, HEATER_OFF].contains(&e.1));
+        let mut l = LearnedOffset::default();
+        if let Some(from) = last.map(|i| v[i].0).or(running_since) {
+            l.advance(now - from, model);
+        }
+        Self { weight: l.weight, disturbed, last_correction: last.map(|i| v[i].0) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: f64 = 86_400.0;
+    const NOW: f64 = 1.0e9;
+
+    fn of(events: &[(f64, &str)], running_since: Option<f64>) -> Learning {
+        // Time constant about 5.6 h.
+        let model = RoomModel { heat_capacity_j_per_k: 2.0e6, loss_w_per_k: 100.0 };
+        Learning::of(events.iter().copied(), running_since, NOW, &model)
+    }
+
+    #[test]
+    fn time_since_the_newest_correction_counts() {
+        let l = of(&[(NOW - 20_000.0, CORRECTED), (NOW - 9.0 * DAY, CORRECTED), (NOW, "room.people")], Some(0.0));
+        assert!((l.weight - 0.632).abs() < 0.001, "one time constant: {}", l.weight);
+        assert_eq!((l.disturbed, l.last_correction), (false, Some(NOW - 20_000.0)));
+        assert_eq!(of(&[(NOW + 5000.0, CORRECTED)], None).weight, 0.0, "a clock that was ahead");
+    }
+
+    #[test]
+    fn a_room_never_corrected_counts_from_its_first_estimate() {
+        assert_eq!(of(&[], None).weight, 0.0);
+        assert_eq!(of(&[], Some(NOW)).weight, 0.0);
+        assert!(of(&[], Some(NOW - 3.0 * DAY)).weight > 0.99);
+    }
+
+    #[test]
+    fn airing_and_the_heater_disturb_until_the_next_correction() {
+        for (on, off) in [(AIRING_ON, AIRING_OFF), (HEATER_ON, HEATER_OFF)] {
+            let c = (NOW - 100.0, CORRECTED);
+            assert!(of(&[c, (NOW - 50.0, on)], None).disturbed, "{on} after it");
+            assert!(of(&[(NOW - 150.0, on), c, (NOW - 50.0, off)], None).disturbed, "{on} went on over it");
+            assert!(!of(&[(NOW - 150.0, on), (NOW - 120.0, off), c], None).disturbed, "{on} was over");
+            assert!(of(&[(NOW - 50.0, on)], None).disturbed, "never corrected");
+        }
+    }
+}

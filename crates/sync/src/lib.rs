@@ -381,6 +381,23 @@ impl Replica {
         Ok(self.set(&room_key(room, "deleted"), json!(ms), Now { utc_ms: ms, ..now }))
     }
 
+    /// "Same room?": this machine leaves its own description for the one the
+    /// fleet has. Its old shape stays restorable; the old room goes unless
+    /// another machine is still in it.
+    pub fn merge_room(&mut self, from: &str, into: &str, now: Now) -> Out {
+        if from == into || !self.rooms().iter().any(|(id, _)| id == into) {
+            return Vec::new();
+        }
+        if let Some(shape) = self.get(&room_key(from, "shape")).cloned() {
+            self.s.room.previous.insert(into.into(), shape);
+            self.changes.save = true;
+        }
+        let me = self.machine(&self.me);
+        let mut out = self.set_me(&me.name, Some(into), me.away, now);
+        out.extend(self.delete_room(from, now).unwrap_or_default());
+        out
+    }
+
     pub fn machines(&self) -> Vec<(String, Machine)> {
         self.s
             .groups
@@ -1228,6 +1245,27 @@ mod tests {
         for n in &net.nodes {
             assert_eq!(n.f.machines().len(), 3, "{}", n.id);
         }
+    }
+
+    #[test]
+    fn a_joining_machine_can_say_it_is_the_same_room() {
+        let mut net = Net::new(2);
+        net.set(0, "room/r1/shape", json!({"w": 4}));
+        net.act(1, |f, now| (f.set_me("Machine 1", Some("own"), false, now), ()));
+        net.set(1, "room/own/name", json!("office"));
+        net.set(1, "room/own/shape", json!({"w": 3}));
+        net.act(1, |f, now| (f.merge_room("own", "nowhere", now), ()));
+        net.link_all();
+        net.run(4);
+        assert_eq!(net.nodes[0].f.rooms().len(), 2);
+        net.act(1, |f, now| (f.merge_room("own", "r1", now), ()));
+        net.run(30);
+        net.assert_same();
+        assert_eq!(net.nodes[0].f.rooms(), [("r1".to_string(), "Office".to_string())]);
+        assert_eq!((net.nodes[1].temp, net.source(1)), (net.nodes[0].temp, "m0"));
+        net.act(1, |f, now| (f.restore_previous("r1", now), ()));
+        net.run(4);
+        assert_eq!(net.nodes[0].f.get("room/r1/shape"), Some(&json!({"w": 3})));
     }
 
     #[test]
