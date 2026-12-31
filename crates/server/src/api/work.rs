@@ -102,12 +102,7 @@ pub(crate) async fn patch_mining(
     _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    save_mining(&st, here, |current| {
-        let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
-        merge_json(&mut json, change.into());
-
-        serde_json::from_value(json).map_err(|e| e.to_string())
-    })
+    save_mining(&st, here, |current| patched(current, change.into()))
 }
 
 #[derive(Deserialize)]

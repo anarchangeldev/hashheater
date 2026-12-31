@@ -84,7 +84,7 @@ pub(crate) async fn put_config(
 }
 
 /// `change` laid over `onto`: objects field by field, anything else whole.
-pub(crate) fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value) {
+fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value) {
     match (onto, change) {
         (serde_json::Value::Object(onto), serde_json::Value::Object(change)) => {
             for (k, v) in change {
@@ -93,6 +93,17 @@ pub(crate) fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value
         }
         (onto, change) => *onto = change,
     }
+}
+
+/// `current` with only what `change` names changed.
+pub(crate) fn patched<T: serde::Serialize + serde::de::DeserializeOwned>(
+    current: &T,
+    change: serde_json::Value,
+) -> Result<T, String> {
+    let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    merge_json(&mut json, change);
+
+    serde_json::from_value(json).map_err(|e| e.to_string())
 }
 
 /// Change only the settings named in the body, e.g.
@@ -112,12 +123,7 @@ pub(crate) async fn patch_config(
         return (StatusCode::FORBIDDEN, why).into_response();
     }
 
-    save_page(&st, caller, |current| {
-        let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
-        merge_json(&mut json, change);
-
-        serde_json::from_value(json).map_err(|e| e.to_string())
-    })
+    save_page(&st, caller, |current| patched(current, change))
 }
 
 /// Change only the room fields named in the body, e.g.
