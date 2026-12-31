@@ -14,6 +14,8 @@ use std::process::{Child, Command};
 
 pub struct SupervisedChild {
     child: Child,
+    /// It has been waited for: its number may belong to another process now.
+    reaped: bool,
     #[cfg(windows)]
     job: windows_job::Job,
     #[cfg(unix)]
@@ -34,7 +36,7 @@ impl SupervisedChild {
                 let _ = child.wait();
                 return Err(e);
             }
-            Ok(Self { child, job })
+            Ok(Self { child, reaped: false, job })
         }
         #[cfg(unix)]
         {
@@ -48,7 +50,7 @@ impl SupervisedChild {
                 let _ = child.wait();
                 return Err(e);
             }
-            Ok(Self { child, watcher })
+            Ok(Self { child, reaped: false, watcher })
         }
     }
 
@@ -64,28 +66,56 @@ impl SupervisedChild {
     /// `Some(status)` once it has exited.
     pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         let status = self.child.try_wait()?;
-        // Its number may now go to another process: stop watching it.
-        #[cfg(unix)]
         if status.is_some() {
-            self.watcher.stop();
+            self.reaped();
         }
         Ok(status)
     }
 
-    /// Kill the child and everything it started, and reap it.
+    /// Kill the child and everything it started, and reap it. Once it has
+    /// been reaped, its number is never signalled again.
     pub fn kill(&mut self) {
         #[cfg(windows)]
-        self.job.terminate();
+        self.job.terminate(); // by handle: safe also after the child is gone
+        if std::mem::replace(&mut self.reaped, true) {
+            return;
+        }
+        // Group first, while the child keeps its number; then reap it.
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+        {
+            kill_group(self.child.id());
+            self.watcher.stop();
         }
         let _ = self.child.kill();
-        // Before the child is reaped and its number can be reused.
-        #[cfg(unix)]
-        self.watcher.stop();
         let _ = self.child.wait();
     }
+
+    /// Just reaped: what it started is killed now, once, and its number
+    /// is left alone from here on.
+    fn reaped(&mut self) {
+        let first = !std::mem::replace(&mut self.reaped, true);
+        #[cfg(unix)]
+        if first {
+            kill_group(self.child.id());
+            self.watcher.stop();
+        }
+        #[cfg(windows)]
+        let _ = first; // the job handle needs no care
+    }
+}
+
+#[cfg(unix)]
+fn kill_group(group: u32) {
+    #[cfg(test)]
+    GROUP_SIGNALS.with(|n| n.set(n.get() + 1));
+    unsafe {
+        libc::kill(-(group as libc::pid_t), libc::SIGKILL);
+    }
+}
+
+#[cfg(all(unix, test))]
+thread_local! {
+    static GROUP_SIGNALS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl Drop for SupervisedChild {
@@ -337,6 +367,37 @@ mod tests {
         }
         let watcher = c.watcher.pid();
         assert!(wait_gone(watcher), "the watcher stayed and could hit a reused number");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reaped_child_is_never_signalled_again() {
+        let signals = || GROUP_SIGNALS.with(|n| n.get());
+        let mut c = SupervisedChild::spawn(&mut Command::new("true")).unwrap();
+        let t = Instant::now();
+        while c.try_wait().unwrap().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let after_reap = signals();
+
+        c.kill();
+        drop(c);
+
+        assert_eq!(signals(), after_reap, "its number may be another process's by now");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_child_is_signalled_once_also_when_dropped() {
+        let signals = || GROUP_SIGNALS.with(|n| n.get());
+        let before = signals();
+        let mut c = SupervisedChild::spawn(&mut long_running()).unwrap();
+
+        c.kill();
+        drop(c);
+
+        assert_eq!(signals() - before, 1);
     }
 
     /// Closing the job handle (what Windows does when HashHeater crashes)
