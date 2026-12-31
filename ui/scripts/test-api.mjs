@@ -44,3 +44,23 @@ await test('the token goes only where it is needed', async () => {
   assert.equal(calls[0].headers.authorization, undefined)
   setToken('')
 })
+
+await test('a request nobody answers ends, and says so', async () => {
+  const [fetched, limited] = [globalThis.fetch, AbortSignal.timeout]
+  let end
+  AbortSignal.timeout = () => {
+    const c = new AbortController()
+    end = () => c.abort(new DOMException('timed out', 'TimeoutError'))
+    return c.signal
+  }
+  globalThis.fetch = (_, { signal } = {}) => new Promise((_, no) => signal?.addEventListener('abort', () => no(signal.reason)))
+  try {
+    const read = getConfig().then(() => null, (e) => e)
+    end?.()
+    const ended = await Promise.race([read, new Promise((done) => setTimeout(done, 50, 'still waiting'))])
+    assert.equal(ended.message, "HashHeater didn't answer in time.")
+  } finally {
+    globalThis.fetch = fetched
+    AbortSignal.timeout = limited
+  }
+})
