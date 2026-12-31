@@ -206,6 +206,7 @@ fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
     let mut c = c.clone();
     c.workload.mining = c.workload.mining.redacted();
     c.room.presence = Default::default();
+    c.room.learned = Default::default();
     // Approved networks name the home router's MAC, which can locate a home.
     c.fleet.networks.clear();
     let mut v = full_config_json(&c);
@@ -246,9 +247,11 @@ async fn put_config(
         if !is_local(&peer) {
             new.workload.folding = current.workload.folding.clone();
         }
-        // Other machines see nobody home, so they can't change who is.
+        // Other machines see nobody home, so they can't change who is,
+        // nor what the room learned (it carries unentered people's heat).
         if !is_local(&peer) {
             new.room.presence = current.room.presence;
+            new.room.learned = current.room.learned;
         }
         // Mining (wallet, miner binary) changes only through /api/workload/mining.
         new.workload.mining = current.workload.mining.clone();
@@ -1046,6 +1049,7 @@ mod tests {
             c.workload.mining.gaming.programs = vec!["secret-game.exe".into()];
             c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
             c.fleet.networks = vec!["10.9.8.0/24 via de:ad:be:ef:00:01".into()];
+            c.room.learned = hashheater_core::config::LearnedOffset { offset_c: 3.14159, weight: 0.5, corrections: 7 };
         }
         {
             let mut m = state.mining.lock().unwrap();
@@ -1090,9 +1094,15 @@ mod tests {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
             let (_, body) = call(app.clone(), r).await;
             let flat = body.replace(' ', "");
-            for bad in
-                ["0123456789abcdef", "\"people\":3", "\"cat\":true", "secret-game", "hidden-launcher", "de:ad:be:ef"]
-            {
+            for bad in [
+                "0123456789abcdef",
+                "\"people\":3",
+                "\"cat\":true",
+                "secret-game",
+                "hidden-launcher",
+                "de:ad:be:ef",
+                "3.14159",
+            ] {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
         }

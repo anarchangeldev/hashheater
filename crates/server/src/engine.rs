@@ -92,6 +92,11 @@ pub struct Engine {
     /// The work session running now (mining, folding, heat), saved now and then.
     session: Option<hashheater_core::storage::WorkSession>,
     session_saved: Option<Instant>,
+    /// How much the base temperature could explain the next correction's
+    /// error (see `LearnedOffset`); kept here, saved with each correction.
+    learn_weight: Option<f64>,
+    /// Airing or the space heater since the last correction: don't learn from it.
+    disturbed: bool,
 }
 
 /// A stopped session that starts again within this long (an update, a
@@ -247,6 +252,8 @@ impl Engine {
                 last_remote: None,
                 session: None,
                 session_saved: None,
+                learn_weight: None,
+                disturbed: false,
             },
             rx,
         )
@@ -336,6 +343,14 @@ impl Engine {
             let base = thermal.base_c;
             let current = room_c.unwrap_or(base);
             let ts = unix_now();
+            // What corrections teach: time gives the base temperature its say.
+            let mut learned = config.room.learned;
+            learned.weight = self.learn_weight.unwrap_or(learned.weight);
+            learned.advance(dt, &thermal.model);
+            self.learn_weight = Some(learned.weight);
+            if activity.airing || activity.space_heater {
+                self.disturbed = true;
+            }
             let remote = if self.last_remote.is_some_and(|t| now - t < REMOTE_CORRECTION_EVERY) {
                 None
             } else {
@@ -345,6 +360,7 @@ impl Engine {
                 Some(observed) => {
                     // Keep the error: calibration will learn from these later.
                     self.log_observation(ts as i64, current, observed, None);
+                    self.learn_from_correction(learned, observed - current);
                     self.calibrate_room_sensor(&devices, observed);
                     self.correction =
                         Some(Correction { id: new_correction_id(), origin: None, temp_c: observed, at: now });
@@ -355,6 +371,7 @@ impl Engine {
                     Some(c) => {
                         let observed = c.temp_c;
                         self.log_observation(ts as i64, current, observed, c.origin.as_deref());
+                        self.learn_from_correction(learned, observed - current);
                         self.calibrate_room_sensor(&devices, observed);
                         self.last_remote = Some(now);
                         self.correction = Some(c);
@@ -505,6 +522,20 @@ impl Engine {
         let config = self.config.read().ok()?.clone();
         let th = config.room.thermal(RoomActivity::default());
         Some(th.model.temperature_after(last.value, th.base_c, 0.0, gap))
+    }
+
+    /// A correction teaches the room how far off its description is.
+    fn learn_from_correction(&mut self, mut learned: hashheater_core::config::LearnedOffset, error_c: f64) {
+        learned.learn(error_c, self.disturbed);
+        self.disturbed = false;
+        self.learn_weight = Some(learned.weight);
+        let Ok(mut cfg) = self.config.write() else { return };
+        cfg.room.learned = learned;
+        if let Some(p) = &self.config_path {
+            if let Err(e) = cfg.save(p) {
+                tracing::warn!("saving what the room learned failed: {e}");
+            }
+        }
     }
 
     /// A correction also teaches the room sensor (if one is chosen) its offset.

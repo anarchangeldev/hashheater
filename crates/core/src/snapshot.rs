@@ -16,6 +16,9 @@ pub struct RoomState {
     /// Other machines of the fleet in the same room, whose heat is counted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<RoomPeer>,
+    /// What 📍 corrections taught (this machine only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learned: Option<crate::config::LearnedOffset>,
     /// The last 📍 correction, recent ones only, so other machines in the
     /// same room can take it over (filled in by the engine).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +109,9 @@ pub struct Snapshot {
     /// one would let anyone work out their heat, i.e. who is home.
     #[serde(skip)]
     pub network_forecast: Option<RoomForecast>,
+    /// `room.base_c` without the learned offset, for the network.
+    #[serde(skip)]
+    pub network_base_c: f64,
 }
 
 impl Snapshot {
@@ -123,6 +129,8 @@ impl Snapshot {
         if let Some(f) = s.network_forecast.take() {
             s.forecast = f;
         }
+        s.room.base_c = s.network_base_c;
+        s.room.learned = None;
         s
     }
 
@@ -155,11 +163,16 @@ impl Snapshot {
         });
         let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
         // The same without people and the cat, for other machines.
-        let network_forecast = (activity.people > 0 || activity.cat).then(|| {
-            let mut th = r.thermal(RoomActivity { people: 0, cat: false, ..activity });
+        // The same without people, the cat and the learned offset, for other machines.
+        let public = {
+            let mut th = r.thermal_described(RoomActivity { people: 0, cat: false, ..activity });
             th.add("fleet", peers.iter().map(|p| p.heat_w).sum());
-            heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c)
+            th
+        };
+        let network_forecast = (activity.people > 0 || activity.cat || r.learned.offset_c != 0.0).then(|| {
+            heat::forecast(&public.model, room_c, public.base_c, heat.heat_w.value + public.extra_heat_w, r.target_c)
         });
+        let network_base_c = public.base_c;
         Self {
             ts,
             demo,
@@ -172,6 +185,7 @@ impl Snapshot {
                 away: r.away,
                 peers: peers.to_vec(),
                 correction: None,
+                learned: (r.learned.corrections > 0).then_some(r.learned),
                 width_m: r.geometry.width_m,
                 length_m: r.geometry.length_m,
                 height_m: r.geometry.height_m,
@@ -186,6 +200,7 @@ impl Snapshot {
             },
             forecast,
             network_forecast,
+            network_base_c,
             workload: Default::default(),
         }
     }

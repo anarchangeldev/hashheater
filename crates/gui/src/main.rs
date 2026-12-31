@@ -214,7 +214,8 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "Open HashHeater", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit HashHeater (stops heating)", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
-            let mut tray = TrayIconBuilder::with_id("main").tooltip("HashHeater").menu(&menu).show_menu_on_left_click(false);
+            let mut tray =
+                TrayIconBuilder::with_id("main").tooltip("HashHeater").menu(&menu).show_menu_on_left_click(false);
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }
