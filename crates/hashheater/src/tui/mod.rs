@@ -528,7 +528,7 @@ impl App {
             ]),
             now_line,
         );
-        let base = self.settings.read(|c| c.room.base_c);
+        let base = s.room.base_c;
         let span = s.room.target_c - base;
         let ratio = if span <= 0.0 { 1.0 } else { ((s.room.current_c - base) / span).clamp(0.0, 1.0) };
         f.render_widget(Gauge::default().ratio(ratio).label("").gauge_style(Style::new().fg(EMBER).bg(LINE)), gauge);
@@ -582,16 +582,23 @@ impl App {
 
         // Fun
         let h = s.heat.heat_w.value.max(1.0);
-        let people = (h / 100.0).round().max(1.0);
-        let tea_min = 0.25 * 4186.0 * 80.0 / h / 60.0;
+        let people = match h / 100.0 {
+            n if n >= 1.5 => format!("{n:.0} people"),
+            n if n > 1.0 / 1.5 => "a person".into(),
+            n => format!("1/{:.0} of a person", 1.0 / n),
+        };
+        let tea = match 0.25 * 4186.0 * 80.0 / h / 60.0 {
+            min if min < 120.0 => format!("tea every {min:.0} min"),
+            min => format!("tea every {:.0} h", min / 60.0),
+        };
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 " ✨ That's like ".fg(MUTED),
                 format!("{:.2} space heaters", h / 2000.0).into(),
                 " · ".fg(MUTED),
-                format!("{people:.0} {}", if people == 1.0 { "person" } else { "people" }).into(),
+                people.into(),
                 " · ".fg(MUTED),
-                format!("tea every {tea_min:.0} min").into(),
+                tea.into(),
             ]))
             .wrap(Wrap { trim: true }),
             fun,
@@ -599,10 +606,15 @@ impl App {
     }
 }
 
-/// "🔥 heat load running 30 % · +42 W" and friends.
+/// "⚙ heat load running 30 % · +42 W" and friends.
 fn workload_line(s: &Snapshot) -> Line<'static> {
     let w = &s.workload;
-    let mut spans = vec![" ⚙ heat load ".fg(MUTED)];
+    let name = match w.mode {
+        Mode::Off | Mode::Heat => "heat load",
+        Mode::Science => "folding",
+        Mode::Mining => "mining",
+    };
+    let mut spans = vec![format!(" ⚙ {name} ").fg(MUTED)];
     match w.state {
         RunState::Off => {
             spans.push("off".fg(MUTED));
@@ -784,6 +796,43 @@ mod tests {
         if std::env::var("SHOW_TUI").is_ok() {
             println!("{out}");
         }
+    }
+
+    /// The Heater tab of a snapshot changed by `change`.
+    fn heater_with(change: impl FnOnce(&mut Snapshot)) -> String {
+        let mut a = app();
+        change(Arc::make_mut(a.snap.as_mut().unwrap()));
+        render(&mut a, 120, 34)
+    }
+
+    #[test]
+    fn a_few_watts_are_not_a_whole_person() {
+        let at = |w: f64| heater_with(|s| s.heat.heat_w.value = w);
+        assert!(at(4.0).contains("1/25 of a person · tea every 6 h"), "{}", at(4.0));
+        assert!(at(100.0).contains("a person · tea every 14 min"));
+        assert!(at(420.0).contains("4 people · tea every 3 min"));
+    }
+
+    #[test]
+    fn the_running_work_has_its_own_name() {
+        let named = |mode| {
+            heater_with(|s| {
+                s.workload.mode = mode;
+                s.workload.state = RunState::Running;
+            })
+        };
+        assert!(named(Mode::Heat).contains("heat load running"));
+        assert!(named(Mode::Science).contains("folding running"));
+        assert!(named(Mode::Mining).contains("mining running"));
+    }
+
+    #[test]
+    fn the_room_gauge_starts_where_the_model_does() {
+        // Half way from 10 to 20 °C; the settings' own base is not asked.
+        let out = heater_with(|s| (s.room.base_c, s.room.current_c, s.room.target_c) = (10.0, 15.0, 20.0));
+        let filled = |line: &str| line.matches('█').count();
+        let gauge = out.lines().skip_while(|l| !l.contains("Room ─")).nth(2).unwrap();
+        assert!((20..=30).contains(&filled(gauge)), "{gauge}");
     }
 
     #[test]
