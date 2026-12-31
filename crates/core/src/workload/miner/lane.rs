@@ -309,7 +309,7 @@ impl MinerWorkload {
         self.note_switch(previous, pick, &states, ts);
         self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
         self.cfg_not_ready = not_ready.into_iter().find(|(id, _)| active.as_ref() == Some(id)).and_then(|(_, r)| r);
-        self.publish(&mining, active, states, &quotes, now);
+        self.publish(&mining, active, states, &quotes);
     }
 
     /// Ask for prices when allowed, and what is known of them.
@@ -428,14 +428,7 @@ impl MinerWorkload {
     }
 
     /// The state the UI reads.
-    fn publish(
-        &mut self,
-        mining: &MiningConfig,
-        active: Option<String>,
-        states: Vec<ProfileState>,
-        quotes: &Quotes,
-        now: Instant,
-    ) {
+    fn publish(&mut self, mining: &MiningConfig, active: Option<String>, states: Vec<ProfileState>, quotes: &Quotes) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.switching = mining.switching;
         st.active = active;
@@ -444,7 +437,8 @@ impl MinerWorkload {
         st.currency = self.ctx.currency.clone();
         st.prices = PriceStatus {
             enabled: mining.prices.enabled,
-            age_s: quotes.fetched.map(|t| now.saturating_duration_since(t).as_secs_f64()),
+            // Stamped by the feed thread on real time: aged on real time too.
+            age_s: quotes.fetched.map(|t| t.elapsed().as_secs_f64()),
             btc_price: quotes.btc_price,
             error: quotes.error.clone(),
         };
@@ -466,6 +460,7 @@ impl MinerWorkload {
         &mut self,
         mut cmd: Command,
         lease: Instant,
+        now: Instant,
         port: u16,
         path: &'static str,
         kind: MinerKind,
@@ -489,7 +484,7 @@ impl MinerWorkload {
             s.launched
         };
         self.running_cfg = Some(self.cfg.clone());
-        self.started_at = Some(Instant::now());
+        self.started_at = Some(now);
         // No watchdog, no miner: nothing else would end it when the lease runs out.
         if let Err(e) = self.spawn_watchdog(port, path, kind, launched) {
             self.stop();
@@ -611,12 +606,12 @@ impl Workload for MinerWorkload {
         self.cfg.heats()
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()> {
         let binary = self.cfg.binary.clone().unwrap_or_default();
         // Look at the binary afresh, not as it was at the last poll.
         self.binary_ok.retain(|(p, _, _)| *p != binary);
         let cfg = self.cfg.clone();
-        if let Some(r) = self.not_ready(&cfg, Instant::now()) {
+        if let Some(r) = self.not_ready(&cfg, now) {
             anyhow::bail!("{r}");
         }
         let mut cmd = Command::new(&binary);
@@ -626,12 +621,12 @@ impl Workload for MinerWorkload {
         }
         let kind = self.cfg.api_kind();
         let (port, path) = (self.cfg.api_port(), preset(kind).map_or("", |p| p.api_path));
-        self.launch(cmd, lease, port, path, kind)
+        self.launch(cmd, lease, now, port, path, kind)
     }
 
     fn set_intensity(&mut self, _intensity: f64) {}
 
-    fn renew(&mut self, until: Instant) {
+    fn renew(&mut self, until: Instant, _now: Instant) {
         let mut s = lock(&self.shared);
         if s.child.is_some() {
             s.lease = Some(until);
@@ -656,6 +651,8 @@ impl Workload for MinerWorkload {
     }
 
     fn running(&self) -> bool {
+        // No `now` is given here: the lease is held to real time, as the
+        // watchdog that ends the miner holds it.
         let s = lock(&self.shared);
         s.child.is_some() && s.lease.is_some_and(|l| Instant::now() < l)
     }
@@ -672,9 +669,8 @@ impl Workload for MinerWorkload {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, now: Instant) {
         self.ctx = (self.source)();
-        let now = Instant::now();
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         self.learn(now);
         self.choose(now, ts);

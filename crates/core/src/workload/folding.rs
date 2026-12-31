@@ -994,7 +994,7 @@ impl Workload for FoldingAtHome {
         }
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, _now: Instant) -> anyhow::Result<()> {
         self.refresh();
         if !self.connected {
             anyhow::bail!("the Folding@home client is not running");
@@ -1009,7 +1009,7 @@ impl Workload for FoldingAtHome {
 
     fn set_intensity(&mut self, _intensity: f64) {}
 
-    fn renew(&mut self, until: Instant) {
+    fn renew(&mut self, until: Instant, _now: Instant) {
         self.shared.lock().lease = Some(until);
     }
 
@@ -1050,7 +1050,7 @@ impl Workload for FoldingAtHome {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, _now: Instant) {
         self.refresh();
     }
 
@@ -1396,10 +1396,10 @@ mod tests {
     #[test]
     fn unavailable_without_a_client() {
         let mut w = FoldingAtHome::with("127.0.0.1:9".parse().unwrap(), None);
-        w.poll();
+        w.poll(Instant::now());
         let Availability::Unavailable { hint, .. } = w.availability() else { panic!("no client here") };
         assert!(hint.unwrap().contains(DOWNLOAD_URL));
-        assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
+        assert!(w.start(1.0, Instant::now() + Duration::from_secs(5), Instant::now()).is_err());
         assert!(w.stats().is_empty());
         assert!(!w.adjustable());
     }
@@ -1467,7 +1467,7 @@ mod tests {
 
     fn wait_connected(w: &mut FoldingAtHome) {
         for _ in 0..250 {
-            w.poll();
+            w.poll(Instant::now());
             if w.availability().is_available() {
                 return;
             }
@@ -1483,7 +1483,7 @@ mod tests {
         wait_connected(&mut w);
         assert!(!w.started());
         assert_eq!(w.stats()[0].id, "ppd");
-        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(30), Instant::now()).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
         w.stop();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
@@ -1496,7 +1496,7 @@ mod tests {
         let (addr, rx) = fake_client_that(Told::SaysNothing, paused);
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
-        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(30), Instant::now()).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
 
         w.stop();
@@ -1512,7 +1512,7 @@ mod tests {
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
 
-        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(30), Instant::now()).unwrap();
         // It hangs up on fold; connecting again takes 2 s.
         let deadline = Instant::now() + Duration::from_secs(5);
         while w.running() && Instant::now() < deadline {
@@ -1532,7 +1532,7 @@ mod tests {
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
         assert_eq!(w.heats(), &[DeviceKind::Cpu, DeviceKind::Gpu], "what it will heat");
-        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(30), Instant::now()).unwrap();
         let config = rx.iter().find(|c| c["cmd"] == "config" && !c["config"]["groups"].is_null()).unwrap();
         assert_eq!(config["config"]["groups"][""]["cpus"], 15);
     }
@@ -1559,7 +1559,7 @@ mod tests {
         wait_connected(&mut w);
         // Long enough for fold to go out first on a busy machine, short
         // enough for the pause to come within next_state_cmd's 3 s.
-        w.start(1.0, Instant::now() + Duration::from_millis(1500)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_millis(1500), Instant::now()).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
         // No renewal (engine hung): the worker pauses on its own.
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
@@ -1572,7 +1572,7 @@ mod tests {
         let (addr, rx) = fake_client(false); // the user started it
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
-        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(30), Instant::now()).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"), "taken over");
 
         w.stop();
@@ -1618,7 +1618,7 @@ mod tests {
         wait_connected(&mut w);
         // Long enough for fold to go out first on a busy machine, short
         // enough for the pause to come within next_state_cmd's 3 s.
-        w.start(1.0, Instant::now() + Duration::from_millis(1500)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_millis(1500), Instant::now()).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
 
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "engine hung");

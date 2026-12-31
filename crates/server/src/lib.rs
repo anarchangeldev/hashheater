@@ -640,11 +640,11 @@ mod tests {
         fn heats(&self) -> &'static [DeviceKind] {
             &[DeviceKind::Cpu]
         }
-        fn start(&mut self, _: f64, _: std::time::Instant) -> anyhow::Result<()> {
+        fn start(&mut self, _: f64, _: std::time::Instant, _: std::time::Instant) -> anyhow::Result<()> {
             anyhow::bail!("no such file: /home/someone/miner")
         }
         fn set_intensity(&mut self, _: f64) {}
-        fn renew(&mut self, _: std::time::Instant) {}
+        fn renew(&mut self, _: std::time::Instant, _: std::time::Instant) {}
         fn stop(&mut self) {}
         fn running(&self) -> bool {
             false

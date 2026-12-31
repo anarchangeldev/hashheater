@@ -126,7 +126,7 @@ impl MiningWorkload {
     }
 
     fn start_lane(&mut self, i: usize, lease: Instant, now: Instant) -> anyhow::Result<()> {
-        let r = self.lane_mut(i).start(1.0, lease);
+        let r = self.lane_mut(i).start(1.0, lease, now);
         match &r {
             Ok(()) => {
                 self.retry_at[i] = None;
@@ -177,7 +177,10 @@ impl MiningWorkload {
         if !may_start || !self.on || self.gate.paused() {
             return;
         }
-        let Some(lease) = self.lease.filter(|l| now < *l) else { return };
+        // The lease is checked against real time too: it exists to run out when
+        // the manager hangs, and a tick that arrives late mustn't start a miner
+        // on readings older than the limit.
+        let Some(lease) = self.lease.filter(|l| now < *l && Instant::now() < *l) else { return };
         for i in 0..2 {
             let w = self.lanes()[i];
             if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
@@ -278,14 +281,14 @@ impl Workload for MiningWorkload {
         }
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()> {
         self.lease = Some(lease);
         // The watcher only runs while Mining is on: look once now, so no
         // miner starts during a game.
         if !self.gate.paused() {
             let gaming = self.gaming();
             if let Some(g) = scan_once(&gaming) {
-                if let Some(GateChange::Paused(g)) = self.gate.update(Some(g), gaming.resume_after(), Instant::now()) {
+                if let Some(GateChange::Paused(g)) = self.gate.update(Some(g), gaming.resume_after(), now) {
                     self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
                 }
             }
@@ -299,18 +302,18 @@ impl Workload for MiningWorkload {
         }
         // On: the lanes start in `supervise`, each when its try is due.
         self.on = true;
-        self.supervise(Instant::now(), true);
+        self.supervise(now, true);
         Ok(())
     }
 
     fn set_intensity(&mut self, _intensity: f64) {}
 
-    fn renew(&mut self, until: Instant) {
+    fn renew(&mut self, until: Instant, now: Instant) {
         self.lease = Some(until);
-        self.main.renew(until);
-        self.cpu.renew(until);
+        self.main.renew(until, now);
+        self.cpu.renew(until, now);
         // Called after the guard said yes: lanes that are due may start now.
-        self.supervise(Instant::now(), true);
+        self.supervise(now, true);
     }
 
     fn stop(&mut self) {
@@ -345,16 +348,15 @@ impl Workload for MiningWorkload {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, now: Instant) {
         *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = (self.source)();
-        self.main.poll();
-        self.cpu.poll();
+        self.main.poll(now);
+        self.cpu.poll(now);
         // Mining is on: start a lane that became ready, whose profile
         // changed, or whose miner quit (with growing waits); pause for games.
-        self.supervise(Instant::now(), false);
+        self.supervise(now, false);
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
-        let now = Instant::now();
         let resume_after = self.gaming().resume_after();
         let paused = (self.on && self.gate.paused()).then(|| GamePaused {
             game: self.games.game().or_else(|| self.gate.game().map(str::to_string)),

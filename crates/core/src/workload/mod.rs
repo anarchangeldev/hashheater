@@ -149,10 +149,13 @@ pub trait Workload: Send {
     /// Device kinds this workload heats: the guard insists on their temperatures.
     fn heats(&self) -> &'static [DeviceKind];
     /// Start at `intensity` (0..=1). Runs only until `lease` unless renewed.
-    fn start(&mut self, intensity: f64, lease: Instant) -> anyhow::Result<()>;
+    /// `now` is the manager's tick time: retries, backoff and waits go by it.
+    /// The lease itself is always checked against real time, because it
+    /// exists to run out when the manager hangs.
+    fn start(&mut self, intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()>;
     fn set_intensity(&mut self, intensity: f64);
-    /// Keep running until `until`.
-    fn renew(&mut self, until: Instant);
+    /// Keep running until `until` (`now` is the manager's tick time).
+    fn renew(&mut self, until: Instant, now: Instant);
     /// Stop now (no ramp down).
     fn stop(&mut self);
     /// Started and holding a valid lease.
@@ -173,8 +176,10 @@ pub trait Workload: Send {
     }
     /// Refresh availability and stats. Called every tick, also while off,
     /// so external clients (Folding@home, miners) show up once installed.
-    /// Must not block for long: a second at most.
-    fn poll(&mut self) {}
+    /// Must not block for long: a second at most. `now` is the manager's tick time.
+    fn poll(&mut self, now: Instant) {
+        let _ = now;
+    }
     /// The saved settings, handed over every tick before `poll`.
     fn configure(&mut self, cfg: &WorkloadConfig) {
         let _ = cfg;
@@ -229,11 +234,11 @@ impl Workload for NotBuilt {
     fn heats(&self) -> &'static [DeviceKind] {
         &[]
     }
-    fn start(&mut self, _: f64, _: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _: f64, _: Instant, _: Instant) -> anyhow::Result<()> {
         anyhow::bail!("{}", self.reason)
     }
     fn set_intensity(&mut self, _: f64) {}
-    fn renew(&mut self, _: Instant) {}
+    fn renew(&mut self, _: Instant, _: Instant) {}
     fn stop(&mut self) {}
     fn running(&self) -> bool {
         false
@@ -270,7 +275,7 @@ impl Workload for SimHeatLoad {
     fn heats(&self) -> &'static [DeviceKind] {
         &[DeviceKind::Cpu, DeviceKind::Gpu]
     }
-    fn start(&mut self, intensity: f64, _lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, intensity: f64, _lease: Instant, _now: Instant) -> anyhow::Result<()> {
         self.started = true;
         self.set_intensity(intensity);
         Ok(())
@@ -281,7 +286,7 @@ impl Workload for SimHeatLoad {
             self.load.set(self.intensity * 100.0);
         }
     }
-    fn renew(&mut self, _until: Instant) {}
+    fn renew(&mut self, _until: Instant, _now: Instant) {}
     fn stop(&mut self) {
         self.started = false;
         self.load.set(0.0);
@@ -675,7 +680,7 @@ impl WorkloadManager {
         ts: f64,
     ) {
         self.limits = cfg.guard;
-        self.poll_all(cfg);
+        self.poll_all(cfg, now);
         self.resume_or_give_up(now);
         self.update_blocked(devices);
         let dt = self.check_guard(devices, now);
@@ -687,10 +692,10 @@ impl WorkloadManager {
     }
 
     /// Hand every workload the settings and let it look around.
-    fn poll_all(&mut self, cfg: &WorkloadConfig) {
+    fn poll_all(&mut self, cfg: &WorkloadConfig, now: Instant) {
         for (_, w) in self.slots.iter_mut() {
             w.configure(cfg);
-            w.poll();
+            w.poll(now);
             self.events.extend(w.take_events());
         }
     }
@@ -778,7 +783,7 @@ impl WorkloadManager {
             let Some(w) = self.slot_mut(mode) else { return false };
             if w.started() {
                 w.set_intensity(intensity);
-                w.renew(lease);
+                w.renew(lease, now);
                 let running = w.running();
                 let label = w.label();
                 self.state = if running { RunState::Running } else { RunState::Waiting };
@@ -788,7 +793,7 @@ impl WorkloadManager {
                 }
             } else if may_start {
                 let label = w.label();
-                match w.start(intensity, lease) {
+                match w.start(intensity, lease, now) {
                     Ok(()) => {
                         let running = w.running();
                         self.state = if running { RunState::Running } else { RunState::Waiting };
@@ -931,7 +936,7 @@ mod tests {
         fn heats(&self) -> &'static [DeviceKind] {
             &[DeviceKind::Cpu]
         }
-        fn start(&mut self, i: f64, _: Instant) -> anyhow::Result<()> {
+        fn start(&mut self, i: f64, _: Instant, _: Instant) -> anyhow::Result<()> {
             self.0.starts.fetch_add(1, Ordering::SeqCst);
             anyhow::ensure!(!self.0.broken.load(Ordering::SeqCst), "not there");
             self.0.on.store(true, Ordering::SeqCst);
@@ -941,7 +946,7 @@ mod tests {
         fn set_intensity(&mut self, i: f64) {
             self.1 = i;
         }
-        fn renew(&mut self, _: Instant) {}
+        fn renew(&mut self, _: Instant, _: Instant) {}
         fn stop(&mut self) {
             if self.0.on.swap(false, Ordering::SeqCst) {
                 self.0.stops.fetch_add(1, Ordering::SeqCst);
@@ -1127,14 +1132,14 @@ mod tests {
         fn heats(&self) -> &'static [DeviceKind] {
             &[DeviceKind::Gpu]
         }
-        fn start(&mut self, i: f64, l: Instant) -> anyhow::Result<()> {
-            self.0.start(i, l)
+        fn start(&mut self, i: f64, l: Instant, now: Instant) -> anyhow::Result<()> {
+            self.0.start(i, l, now)
         }
         fn set_intensity(&mut self, i: f64) {
             self.0.set_intensity(i)
         }
-        fn renew(&mut self, l: Instant) {
-            self.0.renew(l)
+        fn renew(&mut self, l: Instant, now: Instant) {
+            self.0.renew(l, now)
         }
         fn stop(&mut self) {
             self.0.stop()
@@ -1386,20 +1391,49 @@ mod tests {
         let mut m = m.with_workload(Mode::Mining, Box::new(mining));
         m.set(Some(Mode::Mining), None, 0.0).unwrap();
 
+        let attempt = || handle.lock().unwrap().restart.as_ref().map(|r| r.attempt);
         for s in 0..=60 {
             tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
             let st = m.status();
             assert!(st.state != RunState::Running && !st.running, "{s} s: {:?}", st.state);
             assert_eq!(m.retry_at, None, "{s} s: only the lane plans its next try");
+            // What a tick tried is shown from the next tick's poll.
+            match s {
+                1..=30 => assert_eq!(attempt(), Some(1), "{s} s: the first try, and the lane waits 30 s"),
+                31.. => assert_eq!(attempt(), Some(2), "{s} s: the second try at 30 s, on the manager's clock"),
+                _ => {}
+            }
         }
 
         let restart = handle.lock().unwrap().restart.clone().expect("the failed try is shown");
         assert!(restart.reason.contains("could not start miner"), "why it failed is told here: {}", restart.reason);
-        // The lanes keep real time: within these simulated seconds only the
-        // first try happened, and the next is on the lane's own backoff.
-        assert_eq!(restart.attempt, 1, "the manager adds no tries of its own");
-        assert!((25.0..=30.0).contains(&restart.in_s), "{}", restart.in_s);
+        // The lanes go by the manager's clock: tries at 0 and 30 s, and the
+        // third waits 60 s, until 90 s.
+        assert_eq!(restart.attempt, 2, "the manager adds no tries of its own");
+        assert_eq!(restart.in_s, 30.0);
         m.set(Some(Mode::Off), None, 61.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lanes_retry_falls_due_on_the_managers_clock() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-retry-clock-{}", std::process::id()));
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining_that_cannot_start(&dir)));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        // A workload's events reach the manager at its next tick, so each
+        // count is of the tries made one tick (one second) earlier.
+        let tries = |m: &mut WorkloadManager, s: u64| {
+            tick(m, 50.0, t0 + Duration::from_secs(s), 100.0);
+            m.take_events().iter().filter(|e| e.message.contains("didn't start")).count()
+        };
+
+        assert_eq!(tries(&mut m, 0), 0);
+        assert_eq!(tries(&mut m, 1), 1, "the first try at once");
+        let waiting: usize = (2..=30).map(|s| tries(&mut m, s)).sum();
+        assert_eq!(waiting, 0, "nothing more through 29 s: the lane waits 30 s");
+        assert_eq!(tries(&mut m, 31), 1, "the second try at 30 s, on the manager's clock");
+        m.set(Some(Mode::Off), None, 31.0).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
