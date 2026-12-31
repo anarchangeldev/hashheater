@@ -91,7 +91,7 @@ Turn it on in the **Fleet** tab of each machine (or run
 `hashheater serve --lan`). It's off by default. The machines find each other
 on the local network (mDNS) and the tab shows them together.
 
-<img src="docs/media/fleet.png" alt="Fleet tab: two machines and the total heat of the home" width="820">
+<img src="docs/media/fleet.png" alt="Fleet tab: two machines sharing one room, the rooms of the fleet and the total heat of the home" width="820">
 
 **Sharing rooms** (new after 0.3.2). Start a fleet on one machine and let the
 others ask to join: both screens show the same 6 digits, you compare them and
