@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
   import Flame from './Flame.svelte'
   import FleetJoin from './FleetJoin.svelte'
   import FleetRooms from './FleetRooms.svelte'
-  import { ApiError, forgetMember, getLinks, getRooms, setFleet, why } from './api'
+  import { forgetMember, getFleet, getLinks, getRooms, setFleet, why, type CatalogueRoom, type Fleet, type FleetMember as Member, type LinksView } from './api'
+  import { poll } from './poll'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
 
@@ -50,40 +50,13 @@
       })
   })
 
-  let linkedIds = $state(new Set<string>())
-  let roomOf = $state(new Map<string, string>())
+  let links = $state<LinksView | null>(null)
+  let catalogue = $state<CatalogueRoom[]>([])
+  const linkedIds = $derived(new Set((links?.links ?? []).map((x) => x.id)))
+  const roomOf = $derived(new Map(catalogue.flatMap((room) => room.machines.map((m) => [m.id, room.name] as const))))
   const linked = (m: Member) => m.id != null && linkedIds.has(m.id)
 
-  interface Member {
-    id?: string
-    name: string
-    address: string
-    port: number
-    version: string | null
-    online: boolean
-    last_seen: number | null
-    error: string | null
-    snapshot: Snapshot | null
-  }
-  interface FleetView {
-    enabled: boolean
-    /** Visible on the network right now (older cores: same as enabled). */
-    active?: boolean
-    pending_networks?: string[]
-    approved_networks?: string[]
-    /** Home-network adapters found now (physical only; VPNs never appear). */
-    candidates?: { interface: string; ip: string; network: string; subnet?: string; router?: string | null; approved: boolean; temporary?: boolean }[]
-    listening?: string[]
-    name?: string
-    error?: string | null
-    /** Only requests from this machine may turn the fleet on/off. */
-    can_change?: boolean
-    members: Member[]
-    total_heat_w: number
-    online: number
-  }
-
-  let view = $state<FleetView | null>(null)
+  let view = $state<Fleet | null>(null)
   let failed = $state('')
   let busy = $state(false)
   let confirming = $state(false)
@@ -101,20 +74,14 @@
 
   async function load() {
     try {
-      const res = await fetch('/api/fleet')
-      if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText)
-      view = await res.json()
+      view = await getFleet()
       failed = ''
       // This machine only: which machines are linked and which shared room
       // each is in (also when a slow network keeps their snapshot from coming).
-      if (view?.can_change) {
-        try {
-          const [l, r] = await Promise.all([getLinks(), getRooms()])
-          linkedIds = new Set((l.links ?? []).map((x) => x.id))
-          roomOf = new Map(r.rooms.flatMap((room) => room.machines.map((m) => [m.id, room.name] as [string, string])))
-        } catch {
-          // not in a fleet, or an older core
-        }
+      if (view.can_change) {
+        const [l, r] = await Promise.all([getLinks(), getRooms()])
+        links = l
+        catalogue = r.rooms
       }
     } catch (e) {
       failed = why(e)
@@ -122,10 +89,8 @@
   }
 
   $effect(() => {
-    if (live) load()
+    if (live) return poll(() => !busy && load(), 2000)
   })
-  const timer = setInterval(() => live && !busy && load(), 2000)
-  onDestroy(() => clearInterval(timer))
 
   async function toggle(on: boolean, approve?: string[]) {
     message = ''
@@ -262,8 +227,8 @@
     {#if message}<p class="err small">{message}</p>{/if}
 
     {#if view.can_change}
-      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, you: i === 0 }))} />
-      <FleetRooms />
+      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, you: i === 0 }))} {links} reload={load} />
+      <FleetRooms rooms={catalogue} linked={linkedIds} reload={load} />
     {/if}
     {#each rooms as room (room.name)}
     {#if rooms.length > 1 || room.name}

@@ -2,9 +2,10 @@
 // the desktop app injects it; in a browser, paste it once in Settings
 // (`hashheater token` prints it).
 
+import type { CurrencyTotals, Session } from './history'
 import type { Boundary, Construction, Insulation, Settings, Surroundings } from './settings.svelte'
 import { read, write } from './stored'
-import type { GuardLimits, WorkloadMode, WorkloadStatus } from './types'
+import type { GuardLimits, Snapshot, WorkloadMode, WorkloadStatus } from './types'
 
 declare global {
   interface Window {
@@ -246,15 +247,44 @@ export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/a
 /** Change only the fields named, e.g. `{ workload: { on_start: 'resume' } }`;
  * the core keeps everything else as it is now. A list is one value. */
 export const patchConfig = async (change: unknown): Promise<CoreConfig> => (await call('PATCH', '/api/config', change)).json()
-export interface FleetStatus {
-  enabled: boolean
-  listening: string[]
+export interface FleetMember {
+  id?: string
   name: string
+  address: string
+  port: number
+  version: string | null
+  online: boolean
+  last_seen: number | null
   error: string | null
+  snapshot: Snapshot | null
 }
+export interface Fleet {
+  enabled: boolean
+  /** Visible on the network right now (older cores: same as enabled). */
+  active?: boolean
+  pending_networks?: string[]
+  approved_networks?: string[]
+  /** Home-network adapters found now (physical only; VPNs never appear). */
+  candidates?: { interface: string; ip: string; network: string; subnet?: string; router?: string | null; approved: boolean; temporary?: boolean }[]
+  listening?: string[]
+  name?: string
+  error?: string | null
+  /** Only requests from this machine may turn the fleet on/off. */
+  can_change?: boolean
+  /** This machine first. */
+  members: FleetMember[]
+  total_heat_w: number
+  online: number
+}
+export const getFleet = async (): Promise<Fleet> => (await call('GET', '/api/fleet')).json()
 /** `approve`: networks the user left ticked (omit = all found here). */
-export const setFleet = async (enabled: boolean, approve?: string[]): Promise<FleetStatus> =>
-  (await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })).json()
+export const setFleet = async (enabled: boolean, approve?: string[]): Promise<void> => {
+  await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })
+}
+/** Past and current work in a mode, newest first. */
+export const getSessions = async (mode: string, limit: number): Promise<Session[]> =>
+  (await call('GET', `/api/sessions?mode=${mode}&limit=${limit}`)).json()
+export const getSessionTotals = async (mode: string): Promise<CurrencyTotals[]> => (await call('GET', `/api/sessions/totals?mode=${mode}`)).json()
 export interface WeatherConfig {
   enabled: boolean
   label: string
@@ -293,9 +323,6 @@ export interface RoomDescription {
 /** Another fleet machine's room, fetched by this machine. */
 export const getFleetRoom = async (member: string): Promise<RoomDescription> =>
   (await call('GET', `/api/fleet/room/${encodeURIComponent(member)}`)).json()
-/** Fleet members as the Fleet page sees them (this machine first). */
-export const getFleetMembers = async (): Promise<{ name: string; online: boolean; snapshot?: { room?: { name?: string; away?: boolean; width_m: number; length_m: number; height_m: number; detailed?: boolean } } }[]> =>
-  ((await (await fetch('/api/fleet')).json()) as { members?: [] }).members ?? []
 // ---- Fleet password, links and joining (this machine only) ----
 export interface LinksView {
   available: boolean

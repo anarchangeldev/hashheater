@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
   import { getWeather, searchPlace, why, type WeatherConfig, type WeatherStatus } from './api'
   import { form } from './form.svelte'
+  import { poll } from './poll'
 
   let { live }: { live: boolean } = $props()
 
@@ -52,10 +52,7 @@
   }
   // Not at mount: a page opened directly is there before the core answers.
   $effect(() => {
-    if (!live) return
-    untrack(loadWeather)
-    const t = setInterval(loadWeather, 60_000)
-    return () => clearInterval(t)
+    if (live) return poll(loadWeather, 60_000)
   })
 </script>
 

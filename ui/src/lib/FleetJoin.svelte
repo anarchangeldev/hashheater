@@ -7,7 +7,6 @@
     confirmJoin,
     decideRequest,
     getJoining,
-    getLinks,
     getRequests,
     leaveFleet,
     showPassword,
@@ -18,11 +17,11 @@
     type JoinState,
     type LinksView,
   } from './api'
+  import { poll } from './poll'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { members }: { members: { name: string; you: boolean }[] } = $props()
+  let { members, links, reload }: { members: { name: string; you: boolean }[]; links: LinksView | null; reload: () => void } = $props()
 
-  let links = $state<LinksView | null>(null)
   let joining = $state<JoinState>({ state: 'idle' })
   let request = $state<JoinRequest | null>(null)
   let abandoned = $state(0)
@@ -33,9 +32,8 @@
 
   async function refresh() {
     try {
-      links = await getLinks()
       joining = await getJoining()
-      if (links.password) {
+      if (links?.password) {
         const r = await getRequests()
         request = r.request
         abandoned = r.abandoned
@@ -46,11 +44,7 @@
       // The core may be restarting; try again on the next round.
     }
   }
-  onMount(() => {
-    refresh()
-    const t = setInterval(refresh, 1500)
-    return () => clearInterval(t)
-  })
+  onMount(() => poll(refresh, 1500))
   async function act(f: () => Promise<unknown>) {
     msg = ''
     busy = true
@@ -61,6 +55,7 @@
     } finally {
       busy = false
       refresh()
+      reload()
     }
   }
   const others = $derived(members.filter((m) => !m.you))

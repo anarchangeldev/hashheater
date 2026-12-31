@@ -1,28 +1,18 @@
 <script lang="ts">
   // The fleet's rooms: who is in which, whose temperature counts, and
   // moving this machine into another room.
-  import { onMount } from 'svelte'
-  import { addRoom, deleteRoom, forgetMachine, getRooms, moveToRoom, setMain, why, type CatalogueRoom } from './api'
+  import { addRoom, deleteRoom, forgetMachine, moveToRoom, setMain, why, type CatalogueRoom } from './api'
   import TwiceButton from './TwiceButton.svelte'
 
-  let rooms = $state<CatalogueRoom[]>([])
-  let linked = $state<string[]>([])
+  let { rooms, linked, reload }: {
+    rooms: CatalogueRoom[]
+    /** Ids of the machines linked now. */
+    linked: Set<string>
+    reload: () => void
+  } = $props()
+
   let msg = $state('')
   let newName = $state('')
-  async function refresh() {
-    try {
-      const c = await getRooms()
-      rooms = c.rooms
-      linked = c.linked
-    } catch {
-      // try again on the next round
-    }
-  }
-  onMount(() => {
-    refresh()
-    const t = setInterval(refresh, 3000)
-    return () => clearInterval(t)
-  })
   async function act(f: () => Promise<void>) {
     msg = ''
     try {
@@ -30,7 +20,7 @@
     } catch (e) {
       msg = why(e)
     }
-    refresh()
+    reload()
   }
   const mine = $derived(rooms.find((r) => r.mine))
   /** Another room with the same name: probably the same room, described twice. */
@@ -58,12 +48,12 @@
           </div>
           <div class="machines">
             {#each r.machines as m (m.id)}
-              <span class={['m', { off: m.away || (!m.you && !linked.includes(m.id)) }]}>
+              <span class={['m', { off: m.away || (!m.you && !linked.has(m.id)) }]}>
                 {m.name}{m.you ? ' (this one)' : ''}
                 {#if m.main}<span class="tag">main</span>{:else if m.leads && r.machines.some((x) => x.main)}<span class="tag">fills in</span>{/if}
                 {#if m.away}<span class="muted small">away</span>{/if}
                 {#if !m.main && !m.away}<button class="linkish" onclick={() => act(() => setMain(r.id, m.id))}>make main</button>{/if}
-                {#if !m.you && !linked.includes(m.id)}<TwiceButton label="remove" sure="Never coming back? Click again" onsure={() => act(() => forgetMachine(m.id))} />{/if}
+                {#if !m.you && !linked.has(m.id)}<TwiceButton label="remove" sure="Never coming back? Click again" onsure={() => act(() => forgetMachine(m.id))} />{/if}
               </span>
             {/each}
             {#if !r.machines.length}<span class="muted small">No machine in it right now.</span>{/if}

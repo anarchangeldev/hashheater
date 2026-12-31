@@ -12,6 +12,7 @@
   import { form } from './form.svelte'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
+  import { poll } from './poll'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
@@ -41,10 +42,7 @@
     }
   }
   $effect(() => {
-    if (!live || !shown) return
-    refresh()
-    const t = setInterval(refresh, 5000)
-    return () => clearInterval(t)
+    if (live && shown) return poll(refresh, 5000)
   })
 
   const dur = (s: number | null) => {

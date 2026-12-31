@@ -1,6 +1,7 @@
 <script lang="ts">
   // Past work sessions of one mode: all-time totals, days and sessions.
-  import { untrack } from 'svelte'
+  import { ApiError, getSessions, getSessionTotals, why } from './api'
+  import { poll } from './poll'
   import { currencyOf, type CurrencyTotals, perDay, type Session, totals } from './history'
 
   let { mode, live = true }: { mode: 'mining' | 'science' | 'heat'; live?: boolean } = $props()
@@ -10,25 +11,17 @@
   let sums = $state<CurrencyTotals[]>([])
   let error = $state('')
   let showAll = $state(false)
-  async function get<T>(url: string): Promise<T> {
-    const r = await fetch(url)
-    if (!r.ok) throw new Error(r.status === 404 ? 'history is off' : `HTTP ${r.status}`)
-    return r.json()
-  }
   async function load() {
     try {
-      ;[all, sums] = await Promise.all([get<Session[]>(`/api/sessions?mode=${mode}&limit=1000`), get<CurrencyTotals[]>(`/api/sessions/totals?mode=${mode}`)])
+      ;[all, sums] = await Promise.all([getSessions(mode, 1000), getSessionTotals(mode)])
       error = ''
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e)
+      error = e instanceof ApiError && e.status === 404 ? 'history is off' : why(e)
     }
   }
   // Not at mount: a page opened directly is there before the core answers.
   $effect(() => {
-    if (!live) return
-    untrack(load)
-    const t = setInterval(load, 60_000)
-    return () => clearInterval(t)
+    if (live) return poll(load, 60_000)
   })
 
   const money = $derived(mode === 'mining')
