@@ -35,6 +35,11 @@ pub const FIELDS: [Field; 12] = [
     Field::Airflow,
 ];
 
+/// The fields to list: a room shared with the fleet is changed in the app.
+pub fn fields(shared: bool) -> Vec<Field> {
+    FIELDS.into_iter().filter(|f| !(shared && f.is_room())).collect()
+}
+
 const CURRENCIES: [&str; 8] = ["CZK", "EUR", "USD", "GBP", "PLN", "CHF", "SEK", "HUF"];
 
 fn cycle<T: Copy + PartialEq>(items: &[T], current: T, dir: i8) -> T {
@@ -50,6 +55,11 @@ fn step(v: &mut f64, by: f64, dir: i8) {
 }
 
 impl Field {
+    /// Part of the room's description, which a fleet shares.
+    pub fn is_room(self) -> bool {
+        matches!(self.group(), "Room" | "Temperatures")
+    }
+
     pub fn group(self) -> &'static str {
         match self {
             Field::Width | Field::Length | Field::Height | Field::Insulation | Field::Construction => "Room",
@@ -154,6 +164,13 @@ impl Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_room_is_not_listed() {
+        use Field::*;
+        assert_eq!(fields(true), [Price, Currency, Psu, Rest, Airflow]);
+        assert_eq!(fields(false), FIELDS);
+    }
 
     #[test]
     fn every_field_round_trips() {

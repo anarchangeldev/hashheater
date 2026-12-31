@@ -178,6 +178,12 @@ pub fn token() -> anyhow::Result<String> {
     security::load_or_create_token(&path)
 }
 
+/// Is this install in a fleet (its rooms are shared)? Reads only whether the
+/// password file is there.
+pub fn in_fleet() -> bool {
+    config::default_token_path().is_some_and(|p| p.with_file_name("fleet-password").exists())
+}
+
 /// Is a HashHeater already answering on this port? (Plain HTTP, no client crate.)
 pub fn already_running(port: u16) -> bool {
     use std::io::{Read, Write};

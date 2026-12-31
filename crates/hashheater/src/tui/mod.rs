@@ -10,6 +10,7 @@ use hashheater_core::config::Config;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
+use hashheater_server::app;
 use hashheater_server::engine::{ActivityHandle, Engine, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -35,10 +36,47 @@ const HISTORY_LEN: usize = 300;
 const FRAME: Duration = Duration::from_millis(80);
 const TABS: [&str; 4] = ["Heater", "Devices", "Sensors", "Settings"];
 const SETTINGS_TAB: usize = 3;
+/// Where the app or `serve` answers unless told otherwise.
+const DEFAULT_PORT: u16 = 7878;
+
+/// What a key would change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// The room or who's in it: a fleet shares these.
+    Room,
+    /// This computer only.
+    Machine,
+}
+
+/// What `code` changes; `field` is the setting being edited.
+fn change_by(code: KeyCode, on_settings: bool, field: Option<settings::Field>) -> Option<Change> {
+    match code {
+        KeyCode::Char('t' | 'a' | 'h' | 'p' | 'c' | '+' | '-') => Some(Change::Room),
+        KeyCode::Char('w' | '[' | ']') => Some(Change::Machine),
+        KeyCode::Left | KeyCode::Right => field.map(|f| if f.is_room() { Change::Room } else { Change::Machine }),
+        KeyCode::Up if field.is_none() => Some(Change::Room),
+        KeyCode::Down if !on_settings => Some(Change::Room),
+        _ => None,
+    }
+}
+
+/// Why a change can't be made here. The running app keeps its own copy of
+/// the settings and would overwrite ours; a fleet only hears about changes
+/// made in the app, and its room would win again after a restart.
+fn refused(change: Change, app_running: bool, shared: bool) -> Option<&'static str> {
+    match change {
+        _ if app_running => Some("HashHeater is running, change it there (http://localhost:7878)"),
+        Change::Room if shared => Some("This room is shared with your fleet, change it in the app"),
+        _ => None,
+    }
+}
 
 pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: Option<PathBuf>) -> anyhow::Result<()> {
     // Record history too (and resume the room estimate); same DB as the server.
-    let db = hashheater_core::storage::default_db_path()
+    // Not next to a running app: it records the same machine already.
+    let db = (!app::already_running(DEFAULT_PORT))
+        .then(hashheater_core::storage::default_db_path)
+        .flatten()
         .map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
         .and_then(|p| hashheater_core::storage::Store::open(&p).ok());
     let (engine, latest) = Engine::new(hub, sim, config.clone(), db);
@@ -69,6 +107,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         workload,
         input: None,
         selected: None,
+        shared: app::in_fleet(),
     };
     let mut terminal = ratatui::init();
     let result = app.run(&mut terminal);
@@ -93,6 +132,8 @@ struct App {
     input: Option<String>,
     /// Selected row on the Settings tab.
     selected: Option<usize>,
+    /// The room is shared with a fleet.
+    shared: bool,
 }
 
 impl App {
@@ -128,6 +169,13 @@ impl App {
                     // ↓ moves into the list, ↑ from the first row moves back out.
                     let editing = on_settings && self.selected.is_some();
                     let n = TABS.len();
+                    let field = self.selected.filter(|_| on_settings).map(|i| settings::fields(self.shared)[i]);
+                    let why = change_by(k.code, on_settings, field)
+                        .and_then(|c| refused(c, app::already_running(DEFAULT_PORT), self.shared));
+                    if let Some(why) = why {
+                        self.status = Some((why.into(), Instant::now()));
+                        continue;
+                    }
                     match k.code {
                         KeyCode::Char('q') | KeyCode::Esc if editing => self.selected = None,
                         KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
@@ -161,7 +209,8 @@ impl App {
                         }
                         KeyCode::Up if editing => self.selected = self.selected.and_then(|i| i.checked_sub(1)),
                         KeyCode::Down if on_settings => {
-                            self.selected = Some(self.selected.map_or(0, |i| (i + 1).min(settings::FIELDS.len() - 1)))
+                            self.selected =
+                                Some(self.selected.map_or(0, |i| (i + 1).min(settings::fields(self.shared).len() - 1)))
                         }
                         KeyCode::Left if editing => self.change_setting(-1),
                         KeyCode::Right if editing => self.change_setting(1),
@@ -212,7 +261,7 @@ impl App {
 
     fn change_setting(&mut self, dir: i8) {
         let Some(i) = self.selected else { return };
-        let field = settings::FIELDS[i];
+        let field = settings::fields(self.shared)[i];
         let Ok(mut cfg) = self.config.write() else { return };
         let mut next = cfg.clone();
         field.adjust(&mut next, dir);
@@ -396,7 +445,7 @@ impl App {
         let [list, help] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
         let mut rows = Vec::new();
         let mut group = "";
-        for (i, field) in settings::FIELDS.iter().enumerate() {
+        for (i, field) in settings::fields(self.shared).into_iter().enumerate() {
             if field.group() != group {
                 group = field.group();
                 if !rows.is_empty() {
@@ -419,7 +468,7 @@ impl App {
         f.render_widget(Table::new(rows, [Constraint::Length(24), Constraint::Min(10)]).block(block("Settings")), list);
 
         let Some(sel) = self.selected else {
-            let text = vec![
+            let mut text = vec![
                 Line::from("Settings").bold(),
                 Line::from(""),
                 Line::from("Press ↓ to start editing. ↑/↓ pick a setting, ←/→ change it, Esc goes back to the tabs.")
@@ -427,10 +476,16 @@ impl App {
                 Line::from(""),
                 Line::from("Every change is checked and saved straight away.").fg(MUTED),
             ];
+            if self.shared {
+                text.push(Line::from(""));
+                text.push(Line::from(
+                    "The room is shared with your fleet: change it in the app, so every machine hears about it.",
+                ));
+            }
             f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block("About")), help);
             return;
         };
-        let field = settings::FIELDS[sel];
+        let field = settings::fields(self.shared)[sel];
         let mut text = vec![Line::from(field.label()).bold(), Line::from(""), Line::from(field.help()).fg(MUTED)];
         if let Some(p) = &self.config_path {
             text.push(Line::from(""));
@@ -722,6 +777,7 @@ mod tests {
             .shared(),
             input: None,
             selected: None,
+            shared: false,
         }
     }
 
@@ -761,5 +817,34 @@ mod tests {
         if std::env::var("SHOW_TUI").is_ok() {
             println!("{out}");
         }
+    }
+
+    #[test]
+    fn room_changes_are_refused_in_a_fleet_and_everything_next_to_the_app() {
+        for (change, app, shared, refuses) in [
+            (Change::Room, false, false, false),
+            (Change::Room, false, true, true),
+            (Change::Machine, false, true, false),
+            (Change::Room, true, false, true),
+            (Change::Machine, true, false, true),
+        ] {
+            assert_eq!(refused(change, app, shared).is_some(), refuses, "{change:?} {app} {shared}");
+        }
+    }
+
+    #[test]
+    fn keys_and_what_they_change() {
+        use settings::Field;
+        for c in ['t', 'a', 'h', 'p', 'c', '+', '-'] {
+            assert_eq!(change_by(KeyCode::Char(c), false, None), Some(Change::Room), "{c}");
+        }
+        assert_eq!(change_by(KeyCode::Char('w'), false, None), Some(Change::Machine));
+        assert_eq!(change_by(KeyCode::Up, false, None), Some(Change::Room), "target");
+        assert_eq!(change_by(KeyCode::Down, true, None), None, "into the list");
+        assert_eq!(change_by(KeyCode::Up, true, Some(Field::Price)), None, "moves in the list");
+        assert_eq!(change_by(KeyCode::Right, true, Some(Field::Price)), Some(Change::Machine));
+        assert_eq!(change_by(KeyCode::Right, true, Some(Field::Target)), Some(Change::Room));
+        assert_eq!(change_by(KeyCode::Right, true, None), None, "next tab");
+        assert_eq!(change_by(KeyCode::Char('q'), true, None), None);
     }
 }
