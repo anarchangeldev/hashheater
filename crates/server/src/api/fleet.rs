@@ -177,6 +177,42 @@ pub(crate) async fn rooms_main(
     }
 }
 
+/// Delete a room nobody is in.
+pub(crate) async fn rooms_delete(
+    State(st): State<AppState>,
+    here: OnlyHere,
+    headers: HeaderMap,
+    axum::extract::Path(room): axum::extract::Path<String>,
+) -> Response {
+    tidy(&st, here, &headers, |s| s.delete_room(&room))
+}
+
+/// Take a machine that won't come back off the lists.
+pub(crate) async fn machine_forget(
+    State(st): State<AppState>,
+    here: OnlyHere,
+    headers: HeaderMap,
+    axum::extract::Path(machine): axum::extract::Path<String>,
+) -> Response {
+    tidy(&st, here, &headers, |s| s.forget_machine(&machine))
+}
+
+fn tidy(
+    st: &AppState,
+    _: OnlyHere,
+    headers: &HeaderMap,
+    remove: impl FnOnce(&room_sync::RoomSync) -> Result<(), String>,
+) -> Response {
+    if let Err(e) = st.guard.check_token(headers) {
+        return e.into_response();
+    }
+    match st.sync.as_ref().filter(|s| s.active()).map(|s| remove(s)) {
+        Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Some(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
+        None => (StatusCode::NOT_FOUND, "not in a fleet").into_response(),
+    }
+}
+
 /// A request to join waiting here, with its digits (this machine only).
 pub(crate) async fn join_requests(State(st): State<AppState>, _: OnlyHere) -> Response {
     Json(st.join_desk.view()).into_response()
@@ -333,15 +369,16 @@ pub(crate) async fn forget_fleet_password(State(st): State<AppState>, _: OnlyHer
         return e.into_response();
     }
     let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
-    match hub.forget_password() {
-        Ok(()) => {
-            // The old fleet's rooms, people and history don't go along.
-            if let Some(s) = &st.sync {
-                s.forget();
-            }
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    let left = tokio::task::spawn_blocking(move || {
+        hub.forget_password(|| st.sync.iter().for_each(|s| s.leave()))?;
+        // The old fleet's rooms, people and history don't go along.
+        st.sync.iter().for_each(|s| s.forget());
+        anyhow::Ok(())
+    });
+    match left.await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

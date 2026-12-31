@@ -61,8 +61,7 @@ impl Running {
     pub fn stop(self) {
         self.engine.stop();
         if self.sync.is_some_and(|s| s.goodbye()) {
-            // A moment for it to go out before the links end.
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(crate::room_sync::TO_GO_OUT);
         }
         self.fleet.close();
     }

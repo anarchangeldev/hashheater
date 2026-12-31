@@ -59,6 +59,9 @@ pub struct Step {
     pub tick: Option<Tick>,
 }
 
+/// A moment for the last messages to go out before the links end.
+pub(crate) const TO_GO_OUT: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Where the fleet reads the weather for.
 const WEATHER_KEY: &str = "weather";
 
@@ -81,6 +84,8 @@ struct Inner {
     /// The weather place as last published or taken, and the fleet's value
     /// looked at last (one that can't be used is not tried again).
     weather: Option<(Location, Option<serde_json::Value>)>,
+    /// Said goodbye for good: nothing goes out any more.
+    left: bool,
 }
 
 pub struct RoomSync {
@@ -146,7 +151,15 @@ impl RoomSync {
         // After a restart the fleet's groups are the truth for this room.
         let pending = my_room_keys(&r, me);
         let this = Arc::new(Self {
-            inner: Mutex::new(Inner { r, last_mono: now, last_utc: now, synced: None, pending, weather: None }),
+            inner: Mutex::new(Inner {
+                r,
+                last_mono: now,
+                last_utc: now,
+                synced: None,
+                pending,
+                weather: None,
+                left: false,
+            }),
             hub: hub.clone(),
             path,
             log_id_path,
@@ -241,6 +254,9 @@ impl RoomSync {
     pub fn step(&self, room: &mut RoomConfig, act: &mut RoomActivity, temp_c: f64, heat_w: f64, beat: bool) -> Step {
         let mut step = Step::default();
         let Ok(mut i) = self.inner.lock() else { return step };
+        if i.left {
+            return step; // it would put this machine back on the list
+        }
         let now = Self::now(&mut i);
         let me = self.hub.id().to_string();
         let mut out = Vec::new();
@@ -320,6 +336,20 @@ impl RoomSync {
             .collect()
     }
 
+    /// This machine leaves the fleet: the others take it off their lists.
+    /// Then [`RoomSync::forget`].
+    pub fn leave(&self) {
+        let Ok(mut i) = self.inner.lock() else { return };
+        let now = Self::now(&mut i);
+        let out = i.r.leave(now);
+        i.left = true;
+        drop(i);
+        if !out.is_empty() {
+            self.send(out);
+            std::thread::sleep(TO_GO_OUT);
+        }
+    }
+
     /// Leaving the fleet: its rooms, people and history stay behind (the
     /// file is set aside), so another fleet doesn't get them.
     pub fn forget(&self) {
@@ -333,6 +363,7 @@ impl RoomSync {
         i.synced = None;
         i.pending.clear();
         i.weather = None;
+        i.left = false;
     }
 
     /// The weather place, one for the whole fleet: publish an edit made
@@ -416,6 +447,43 @@ impl RoomSync {
         drop(i);
         self.send(out);
         true
+    }
+
+    /// Take a machine that won't come back off the fleet's lists. Not one
+    /// that is linked: it would put itself back at once.
+    pub fn forget_machine(&self, machine: &str) -> Result<(), String> {
+        if machine == self.hub.id() || self.hub.is_linked(machine) {
+            return Err("this machine is running; leave the fleet on it".into());
+        }
+
+        self.edit(|r, now| {
+            let known = r.machines().iter().any(|(id, _)| id == machine);
+            known.then(|| r.forget_machine(machine, now)).ok_or_else(|| "no such machine".into())
+        })
+    }
+
+    /// Delete a room no machine is in.
+    pub fn delete_room(&self, room: &str) -> Result<(), String> {
+        self.edit(|r, now| {
+            let known = r.rooms().iter().any(|(id, _)| id == room);
+            if known {
+                r.delete_room(room, now)
+            } else {
+                Err("no such room".into())
+            }
+        })
+    }
+
+    /// Change the replica, write it down and tell the others.
+    fn edit(&self, change: impl FnOnce(&mut Replica, Now) -> Result<Out, String>) -> Result<(), String> {
+        let mut i = self.inner.lock().map_err(|_| "internal error")?;
+        let now = Self::now(&mut i);
+        let out = change(&mut i.r, now)?;
+        self.save(&i);
+        drop(i);
+        self.send(out);
+
+        Ok(())
     }
 
     /// All rooms of the fleet: (id, name).
@@ -650,6 +718,49 @@ pub(crate) mod tests {
 
         assert!(until(|| !ha.is_linked("b") && !hb.is_linked("a")).await);
         assert!(ha.has_password());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leaving_takes_this_machine_off_the_others_lists() {
+        let p = Password::generate();
+        let ((ha, da), (hb, db)) = (hub("a", &p), hub("b", &p));
+        let (sa, sb) = (RoomSync::new(ha.clone(), da, "a", "A".into()), RoomSync::new(hb.clone(), db, "b", "B".into()));
+        let addr = serve(hb.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(ha.clone(), addr));
+        assert!(until(|| ha.is_linked("b") && hb.is_linked("a")).await);
+        let (mut room, mut act) = (RoomConfig { name: "Pokoj".into(), ..Default::default() }, RoomActivity::default());
+        sa.step(&mut room, &mut act, 20.0, 0.0, true);
+        sb.step(&mut room, &mut act, 20.0, 0.0, true);
+        let on_a = || sa.catalogue().rooms.iter().map(|r| r.machines.len()).sum::<usize>();
+        assert!(until(|| on_a() == 2).await);
+        assert!(sa.forget_machine("b").is_err() && sa.forget_machine("a").is_err(), "both run");
+
+        hb.forget_password(|| {
+            sb.leave();
+            sb.step(&mut room, &mut act, 20.0, 0.0, true);
+        })
+        .unwrap();
+        sb.forget();
+
+        assert!(until(|| on_a() == 1).await, "{:?}", sa.catalogue());
+        let empty = sa.catalogue().rooms.into_iter().find(|r| r.machines.is_empty()).unwrap().id;
+        assert!(sa.delete_room(&sa.my_room().unwrap()).is_err(), "this machine is in it");
+        sa.delete_room(&empty).unwrap();
+        assert_eq!(sa.rooms().len(), 1);
+        assert!(sa.delete_room(&empty).is_err() && sa.forget_machine("b").is_err(), "gone already");
+    }
+
+    #[test]
+    fn a_machine_that_is_off_can_be_taken_off_the_list() {
+        let (s, ..) = alone();
+        s.step(&mut RoomConfig::default(), &mut RoomActivity::default(), 20.0, 0.0, true);
+        s.edit(|r, now| Ok(r.set("machine/old", serde_json::json!({ "name": "Old", "room": room_of(r, "a") }), now)))
+            .unwrap();
+        assert_eq!(s.catalogue().rooms[0].machines.len(), 2);
+
+        s.forget_machine("old").unwrap();
+
+        assert_eq!(s.catalogue().rooms[0].machines.len(), 1);
     }
 
     /// One machine on its own, with a fleet password.

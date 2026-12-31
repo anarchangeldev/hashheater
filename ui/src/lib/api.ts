@@ -359,6 +359,13 @@ export const setMain = async (room: string, machine: string): Promise<void> => {
   await call('POST', '/api/rooms/main', { room, machine })
 }
 
+export const deleteRoom = async (room: string): Promise<void> => {
+  await call('DELETE', `/api/rooms/${encodeURIComponent(room)}`)
+}
+export const forgetMachine = async (machine: string): Promise<void> => {
+  await call('DELETE', `/api/rooms/machines/${encodeURIComponent(machine)}`)
+}
+
 export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }

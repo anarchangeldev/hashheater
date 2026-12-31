@@ -2,7 +2,8 @@
   // The fleet's rooms: who is in which, whose temperature counts, and
   // moving this machine into another room.
   import { onMount } from 'svelte'
-  import { ApiError, getRooms, moveToRoom, setMain, type CatalogueRoom } from './api'
+  import { ApiError, deleteRoom, forgetMachine, getRooms, moveToRoom, setMain, type CatalogueRoom } from './api'
+  import TwiceButton from './TwiceButton.svelte'
 
   let rooms = $state<CatalogueRoom[]>([])
   let linked = $state<string[]>([])
@@ -52,6 +53,7 @@
           <div class="head">
             <b>{r.name || 'Room without a name'}</b>
             {#if r.mine}<span class="badge">this machine</span>{:else}<button class="ghost" onclick={() => act(() => moveToRoom(r.id))}>Move this machine here</button>{/if}
+            {#if !r.machines.length}<TwiceButton label="Delete" sure="Delete this room for everyone? Click again" onsure={() => act(() => deleteRoom(r.id))} />{/if}
           </div>
           <div class="machines">
             {#each r.machines as m (m.id)}
@@ -60,6 +62,7 @@
                 {#if m.main}<span class="tag">main</span>{:else if m.leads}<span class="tag">fills in</span>{/if}
                 {#if m.away}<span class="muted small">away</span>{/if}
                 {#if !m.main && !m.away}<button class="linkish" onclick={() => act(() => setMain(r.id, m.id))}>make main</button>{/if}
+                {#if !m.you && !linked.includes(m.id)}<TwiceButton label="remove" sure="Never coming back? Click again" onsure={() => act(() => forgetMachine(m.id))} />{/if}
               </span>
             {/each}
             {#if !r.machines.length}<span class="muted small">No machine in it right now.</span>{/if}

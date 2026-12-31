@@ -154,13 +154,15 @@ impl Hub {
         Ok(())
     }
 
-    /// Leave: no password, no links.
-    pub fn forget_password(&self) -> anyhow::Result<()> {
+    /// Leave: no password, no links. `farewell` runs in between, while the
+    /// links can still carry it.
+    pub fn forget_password(&self, farewell: impl FnOnce()) -> anyhow::Result<()> {
         match std::fs::remove_file(&self.password_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        farewell();
         self.reset(None);
 
         Ok(())

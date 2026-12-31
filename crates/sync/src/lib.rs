@@ -406,6 +406,13 @@ impl Replica {
         self.set(&machine_key(&self.me.clone()), json!(m), now)
     }
 
+    /// This machine is in the fleet no more: off the list everywhere.
+    pub fn leave(&mut self, now: Now) -> Out {
+        let mut out = self.set(&machine_key(&self.me.clone()), Value::Null, now);
+        out.extend(self.goodbye(false));
+        out
+    }
+
     /// Take a machine off the list. If it still runs, it puts itself back.
     pub fn forget_machine(&mut self, id: &str, now: Now) -> Out {
         if id == self.me {
@@ -1191,6 +1198,24 @@ mod tests {
         net.link(1, 2);
         net.run(4);
         assert_eq!(net.nodes[2].f.get("future/thing"), Some(&json!({"a": [1, 2]})));
+    }
+
+    #[test]
+    fn a_machine_that_leaves_is_off_every_list_until_it_joins_again() {
+        let mut net = joined(3);
+        net.act(2, |f, now| (f.leave(now), ()));
+        net.run(4);
+        net.stop(2);
+        assert_eq!((net.nodes[0].f.machines().len(), net.nodes[1].f.machines().len()), (2, 2));
+
+        net.start(2, Saved::default(), "log-again", 20.0);
+        net.link_all();
+        net.run(4);
+        net.act(2, |f, now| (f.set_me("m2", Some("r1"), false, now), ()));
+        net.run(4);
+        for n in &net.nodes {
+            assert_eq!(n.f.machines().len(), 3, "{}", n.id);
+        }
     }
 
     #[test]

@@ -22,7 +22,9 @@ Three layers, each usable without the one above it:
   machine out, start a new fleet on the others.
 - Leaving a fleet forgets the password and sets the shared data aside in
   `fleet-sync.left.json`, so it doesn't end up in the next fleet. The other
-  machines keep what they already have.
+  machines keep what they already have and take the one that left off their
+  lists. A machine that is off for good, or a room nobody is in, can be
+  removed on any of them; if the machine runs again, it puts itself back.
 
 ## Joining
 

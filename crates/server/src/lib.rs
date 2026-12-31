@@ -159,6 +159,8 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/rooms", get(rooms_list))
         .route("/api/rooms/move", post(rooms_move))
         .route("/api/rooms/main", post(rooms_main))
+        .route("/api/rooms/{room}", axum::routing::delete(rooms_delete))
+        .route("/api/rooms/machines/{machine}", axum::routing::delete(machine_forget))
         .route("/api/fleet/password", get(get_fleet_password).post(set_fleet_password).delete(forget_fleet_password))
         .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/workload/mining", get(get_mining).put(put_mining).patch(patch_mining))
