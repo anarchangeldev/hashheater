@@ -421,10 +421,23 @@ impl MinerProfile {
     /// arguments that isn't a flag: a wallet may be typed there too, and the
     /// miner's last output line travels on (events, other machines).
     fn secrets(&self) -> Vec<String> {
-        let typed = self.extra_args.iter().filter(|a| a.len() >= 8 && !a.starts_with('-') && !a.contains('{'));
+        let typed = self.extra_args.iter().filter(|a| !a.contains('{')).flat_map(|a| typed_values(a));
 
-        [&self.wallet, &self.password].into_iter().filter(|s| s.len() >= 3).chain(typed).cloned().collect()
+        [&self.wallet, &self.password].into_iter().filter(|s| s.len() >= 3).cloned().chain(typed).collect()
     }
+}
+
+/// The long values in one extra argument, without the flag they belong to:
+/// `ADDRESS`, `--wallet=ADDRESS`, `-uADDRESS`, `ADDRESS.worker`, `ADDRESS:x`.
+fn typed_values(arg: &str) -> impl Iterator<Item = String> + '_ {
+    let value = match (arg.split_once('='), arg.strip_prefix("--"), arg.strip_prefix('-')) {
+        (Some((_, value)), ..) => value,
+        (None, Some(_long_flag), _) => "",
+        (None, None, Some(short_flag)) => short_flag.get(1..).unwrap_or(""),
+        (None, None, None) => arg,
+    };
+
+    value.split(['.', ':', ',', '@', '/']).filter(|part| part.len() >= 8).map(str::to_owned)
 }
 
 /// How the profile to run is chosen.
@@ -1874,13 +1887,20 @@ mod tests {
     fn a_wallet_typed_into_the_extra_arguments_is_masked_too() {
         let p = MinerProfile {
             wallet: "WALLETADDR123".into(),
-            extra_args: vec!["--user".into(), "OTHERWALLET456".into(), "--threads".into(), "4".into()],
+            extra_args: ["--user", "OTHERWALLET456", "--wallet=EQUALSWALLET789", "-uSHORTWALLET012", "--threads", "4"]
+                .map(String::from)
+                .to_vec(),
             ..Default::default()
         };
+        let glued = MinerProfile { extra_args: vec!["--user=GLUEDWALLET345.rig1:hunter22".into()], ..p.clone() };
 
         let line = mask("login failed for OTHERWALLET456 (WALLETADDR123), --threads 4", &p.secrets());
+        let flags = mask("EQUALSWALLET789 SHORTWALLET012 --wallet -u --threads", &p.secrets());
+        let worker = mask("GLUEDWALLET345.rig1 with hunter22", &glued.secrets());
 
         assert_eq!(line, format!("login failed for {REDACTED} ({REDACTED}), --threads 4"));
+        assert_eq!(flags, format!("{REDACTED} {REDACTED} --wallet -u --threads"));
+        assert_eq!(worker, format!("{REDACTED}.rig1 with {REDACTED}"));
     }
 
     #[test]
