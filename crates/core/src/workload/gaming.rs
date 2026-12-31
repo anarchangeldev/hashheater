@@ -63,9 +63,9 @@ const LIBRARIES: [&str; 8] = [
     "/riot games/",
 ];
 
-/// Launchers, helpers and anti-cheat services that live in those folders
-/// but are not games.
-const NOT_GAMES: [&str; 18] = [
+/// Programs that live in those folders but are not games: launchers, helpers,
+/// anti-cheat services, and Steam tools that run all day.
+const NOT_GAMES: [&str; 31] = [
     "epicgameslauncher",
     "epicwebhelper",
     "epiconlineservices",
@@ -84,6 +84,21 @@ const NOT_GAMES: [&str; 18] = [
     "uplay",
     "upc",
     "easteamproxy",
+    "unitycrashhandler32",
+    "unitycrashhandler64",
+    "crashpad_handler",
+    // Wallpaper Engine
+    "wallpaper32",
+    "wallpaper64",
+    "wallpaperservice32",
+    "webwallpaper32",
+    "webwallpaper64",
+    // Recording, sound and desktop tools
+    "obs64",
+    "obs",
+    "soundpad",
+    "losslessscaling",
+    "displayfusion",
 ];
 
 fn stem(name: &str) -> String {
@@ -319,6 +334,27 @@ mod tests {
 
     fn exe(p: &str) -> Option<PathBuf> {
         Some(PathBuf::from(p))
+    }
+
+    #[test]
+    fn steam_tools_that_run_all_day_are_not_games() {
+        let common = r"D:\SteamLibrary\steamapps\common";
+        let game = |dir: &str, name: &str, cfg: &GamePause| {
+            is_game(name, exe(&format!(r"{common}\{dir}\{name}")).as_deref(), cfg)
+        };
+        let c = GamePause::default();
+        for (dir, name) in [
+            ("wallpaper_engine", "wallpaper64.exe"),
+            (r"wallpaper_engine\bin", "webwallpaper32.exe"),
+            (r"OBS Studio\bin\64bit", "obs64.exe"),
+            ("Some Game", "UnityCrashHandler64.exe"),
+        ] {
+            assert_eq!(game(dir, name, &c), None, "{name}");
+        }
+        assert!(game("Some Game", "SomeGame.exe", &c).is_some());
+        // Whoever wants the card for it can still say so.
+        let mine = GamePause { programs: vec!["obs64".into()], ..c };
+        assert!(game(r"OBS Studio\bin\64bit", "obs64.exe", &mine).is_some());
     }
 
     #[test]
