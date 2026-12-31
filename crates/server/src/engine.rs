@@ -171,6 +171,18 @@ pub struct Engine {
     last_correction_ts: Option<f64>,
 }
 
+/// What the loop carries from one step to the next.
+struct Carried {
+    /// The room estimate; `None` until the first step.
+    room_c: Option<f64>,
+    last_unix: f64,
+    started: Instant,
+    last_activity: RoomActivity,
+    last_tick: Instant,
+    last_record: Instant,
+    last_downsample: Instant,
+}
+
 /// Reads the fleet's current members.
 pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
 
@@ -296,17 +308,7 @@ impl Engine {
     }
 
     fn run(mut self) {
-        let mut room_c = self.resume_room_estimate();
-        self.resume_learning(unix_now());
-        let mut last_unix = unix_now();
-        // Corrections made before this start are not taken over.
-        let started = Instant::now();
-        let mut last_activity = self.activity.get();
-        let mut last_tick = Instant::now();
-        let mut last_record = Instant::now() - RECORD_EVERY;
-        let mut last_downsample = Instant::now() - DOWNSAMPLE_EVERY;
-        // First CPU reading needs a baseline.
-        self.hub.poll();
+        let mut carried = self.begin(Instant::now(), unix_now());
 
         loop {
             std::thread::sleep(TICK);
@@ -318,218 +320,238 @@ impl Engine {
                 self.log_workload_events();
                 return;
             }
-            let now = Instant::now();
-            // A tick is about a second; anything longer was sleep (counted
-            // below from the wall clock, without this machine's heat).
-            let dt = (now - last_tick).as_secs_f64().min(10.0);
-            last_tick = now;
+            self.step(&mut carried, Instant::now(), unix_now());
+        }
+    }
 
-            let devices = self.hub.poll();
-            let providers = self.hub.statuses();
-            let mut config = self.settings.get();
-            // Outdoors: the weather when it's on and fresh, else the setting.
-            let outdoor = if config.weather.enabled {
-                self.weather.lock().ok().and_then(|w| w.outdoor_c(unix_now()))
-            } else {
-                None
-            };
-            // (Put into the room after the sync step: the weather is this
-            // machine's reading, not part of the shared description.)
+    /// Where the loop starts from: the stored room estimate and learning.
+    fn begin(&mut self, now: Instant, ts: f64) -> Carried {
+        let room_c = self.resume_room_estimate();
+        self.resume_learning(ts);
+        // First CPU reading needs a baseline.
+        self.hub.poll();
 
-            // No room thermometer yet: advance the model's own estimate.
-            let mut activity = self.activity.get();
-            // The shared room: send edits made here, take in the others'.
-            let sync = self.sync.clone().filter(|s| s.active());
-            let mut adopt_c = None;
-            if let Some(sync) = &sync {
-                let beat = self.sync_beat.is_none_or(|t| now - t >= Duration::from_secs(2));
-                let (mut room, mut act) = (config.room.clone(), activity);
-                let step = sync.step(&mut room, &mut act, room_c.unwrap_or(config.room.base_c), self.last_heat_w, beat);
-                if step.applied {
-                    // Only the groups that came in, onto the live room and
-                    // switches: an edit made here meanwhile stays.
-                    let before = activity;
-                    remember(&self.settings, "the shared room", |live| {
-                        activity = self.activity.update_live(|a| {
-                            for (g, v) in &step.incoming {
-                                let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
-                            }
-                        });
-                        config.room = live.room.clone();
-                    });
-                    // Switches flipped elsewhere are logged there, not here.
-                    if activity != before {
-                        last_activity = activity;
-                    }
-                }
-                if let Some(new) = sync.weather(&config.weather) {
-                    remember(&self.settings, "the fleet's weather place", |c| {
-                        // Unless it was edited here this very moment.
-                        if c.weather == config.weather {
-                            c.weather = new;
+        Carried {
+            room_c,
+            last_unix: ts,
+            // Corrections made before this start are not taken over.
+            started: now,
+            last_activity: self.activity.get(),
+            last_tick: now,
+            last_record: now - RECORD_EVERY,
+            last_downsample: now - DOWNSAMPLE_EVERY,
+        }
+    }
+
+    /// One tick: read the sensors, move the room on by the time since the
+    /// last one, and publish a snapshot. `now` and `ts` (unix seconds) are
+    /// passed in, so a test can run hours in no time.
+    fn step(&mut self, l: &mut Carried, now: Instant, ts: f64) {
+        // A tick is about a second; anything longer was sleep (counted
+        // below from the wall clock, without this machine's heat).
+        let dt = (now - l.last_tick).as_secs_f64().min(10.0);
+        l.last_tick = now;
+
+        let devices = self.hub.poll();
+        let providers = self.hub.statuses();
+        let mut config = self.settings.get();
+        // Outdoors: the weather when it's on and fresh, else the setting.
+        let outdoor =
+            if config.weather.enabled { self.weather.lock().ok().and_then(|w| w.outdoor_c(ts)) } else { None };
+        // (Put into the room after the sync step: the weather is this
+        // machine's reading, not part of the shared description.)
+
+        // No room thermometer yet: advance the model's own estimate.
+        let mut activity = self.activity.get();
+        // The shared room: send edits made here, take in the others'.
+        let sync = self.sync.clone().filter(|s| s.active());
+        let mut adopt_c = None;
+        if let Some(sync) = &sync {
+            let beat = self.sync_beat.is_none_or(|t| now - t >= Duration::from_secs(2));
+            let (mut room, mut act) = (config.room.clone(), activity);
+            let step = sync.step(&mut room, &mut act, l.room_c.unwrap_or(config.room.base_c), self.last_heat_w, beat);
+            if step.applied {
+                // Only the groups that came in, onto the live room and
+                // switches: an edit made here meanwhile stays.
+                let before = activity;
+                remember(&self.settings, "the shared room", |live| {
+                    activity = self.activity.update_live(|a| {
+                        for (g, v) in &step.incoming {
+                            let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
                         }
                     });
-                }
-                if step.new_room {
-                    sync.bring_history(self.room_history());
-                }
-                if step.applied || step.room_entries || self.sync_learning_pending {
-                    // How much the next correction may teach, from the room's
-                    // shared history (corrections typed on any machine).
-                    self.sync_learning_pending = false;
-                    let events = sync.room_events();
-                    let since = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten()).map(|t| t as f64);
-                    let model = config.room.thermal(activity).model;
-                    let l = hashheater_core::room::learning::Learning::of(
-                        events.iter().map(|(t, k)| (*t, k.as_str())),
-                        since,
-                        unix_now(),
-                        &model,
-                    );
-                    self.learn_weight = Some(l.weight);
-                    self.disturbed = l.disturbed;
-                    self.last_correction_ts = l.last_correction;
-                }
-                if let Some(t) = step.tick {
-                    self.sync_beat = Some(now);
-                    self.sync_others_w = t.others_w;
-                    adopt_c = t.adopt_c;
+                    config.room = live.room.clone();
+                });
+                // Switches flipped elsewhere are logged there, not here.
+                if activity != before {
+                    l.last_activity = activity;
                 }
             }
-            if let Some(c) = outdoor {
-                config.room.surroundings.outdoor_c = c;
-            }
-            let mut thermal = config.room.thermal(activity);
-            let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
-            let peers = if sync.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
-            if sync.is_some() {
-                thermal.add("fleet", self.sync_others_w);
-            } else {
-                thermal.add("fleet", peers.iter().map(|p| p.heat_w).sum());
-            }
-            let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
-            let heat_w = pc_heat.value + thermal.extra_heat_w;
-            self.last_heat_w = pc_heat.value;
-            let base = thermal.base_c;
-            let mut current = room_c.unwrap_or(base);
-            let ts = unix_now();
-            // The machine slept (a Mac's monotonic clock stops then): the room
-            // cooled meanwhile with no heat from here.
-            let slept = (ts - last_unix) - dt;
-            last_unix = ts;
-            if slept > 30.0 {
-                current = thermal.model.temperature_after(current, base, thermal.extra_heat_w, slept);
-                if slept > 6.0 * 3600.0 {
-                    self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + slept / 3600.0);
-                }
-            }
-            // What corrections teach: time gives the base temperature its say.
-            let mut learned = config.room.learned;
-            learned.weight = self.learn_weight.unwrap_or(learned.weight);
-            learned.advance(dt + slept.max(0.0), &thermal.model);
-            self.learn_weight = Some(learned.weight);
-            if activity.airing || activity.space_heater {
-                self.disturbed = true;
-            }
-            let remote = if sync.is_some() || self.last_remote.is_some_and(|t| now - t < REMOTE_CORRECTION_EVERY) {
-                None
-            } else {
-                remote_correction(&members, &config.room, self.demo, now, started, self.correction.as_ref())
-            };
-            let next = match self.observation.take() {
-                Some(observed) => {
-                    // Keep the error: calibration will learn from these later.
-                    self.log_observation(ts as i64, current, observed, None);
-                    self.learn_from_correction(learned, observed - current);
-                    if let Some(sync) = &sync {
-                        sync.corrected(current, observed);
+            if let Some(new) = sync.weather(&config.weather) {
+                remember(&self.settings, "the fleet's weather place", |c| {
+                    // Unless it was edited here this very moment.
+                    if c.weather == config.weather {
+                        c.weather = new;
                     }
+                });
+            }
+            if step.new_room {
+                sync.bring_history(self.room_history());
+            }
+            if step.applied || step.room_entries || self.sync_learning_pending {
+                // How much the next correction may teach, from the room's
+                // shared history (corrections typed on any machine).
+                self.sync_learning_pending = false;
+                let events = sync.room_events();
+                let since = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten()).map(|t| t as f64);
+                let model = config.room.thermal(activity).model;
+                let l = hashheater_core::room::learning::Learning::of(
+                    events.iter().map(|(t, k)| (*t, k.as_str())),
+                    since,
+                    ts,
+                    &model,
+                );
+                self.learn_weight = Some(l.weight);
+                self.disturbed = l.disturbed;
+                self.last_correction_ts = l.last_correction;
+            }
+            if let Some(t) = step.tick {
+                self.sync_beat = Some(now);
+                self.sync_others_w = t.others_w;
+                adopt_c = t.adopt_c;
+            }
+        }
+        if let Some(c) = outdoor {
+            config.room.surroundings.outdoor_c = c;
+        }
+        let mut thermal = config.room.thermal(activity);
+        let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
+        let peers = if sync.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
+        if sync.is_some() {
+            thermal.add("fleet", self.sync_others_w);
+        } else {
+            thermal.add("fleet", peers.iter().map(|p| p.heat_w).sum());
+        }
+        let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
+        let heat_w = pc_heat.value + thermal.extra_heat_w;
+        self.last_heat_w = pc_heat.value;
+        let base = thermal.base_c;
+        let mut current = l.room_c.unwrap_or(base);
+        // The machine slept (a Mac's monotonic clock stops then): the room
+        // cooled meanwhile with no heat from here.
+        let slept = (ts - l.last_unix) - dt;
+        l.last_unix = ts;
+        if slept > 30.0 {
+            current = thermal.model.temperature_after(current, base, thermal.extra_heat_w, slept);
+            if slept > 6.0 * 3600.0 {
+                self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + slept / 3600.0);
+            }
+        }
+        // What corrections teach: time gives the base temperature its say.
+        let mut learned = config.room.learned;
+        learned.weight = self.learn_weight.unwrap_or(learned.weight);
+        learned.advance(dt + slept.max(0.0), &thermal.model);
+        self.learn_weight = Some(learned.weight);
+        if activity.airing || activity.space_heater {
+            self.disturbed = true;
+        }
+        let remote = if sync.is_some() || self.last_remote.is_some_and(|t| now - t < REMOTE_CORRECTION_EVERY) {
+            None
+        } else {
+            remote_correction(&members, &config.room, self.demo, now, l.started, self.correction.as_ref())
+        };
+        let next = match self.observation.take() {
+            Some(observed) => {
+                // Keep the error: calibration will learn from these later.
+                self.log_observation(ts as i64, current, observed, None);
+                self.learn_from_correction(learned, observed - current, ts);
+                if let Some(sync) = &sync {
+                    sync.corrected(current, observed);
+                }
+                self.calibrate_room_sensor(&devices, observed);
+                self.correction = Some(Correction { id: new_correction_id(), origin: None, temp_c: observed, at: now });
+                observed
+            }
+            None => match remote {
+                // Another machine in this room was corrected: the room is the same.
+                Some(c) => {
+                    let observed = c.temp_c;
+                    self.log_observation(ts as i64, current, observed, c.origin.as_deref());
+                    self.learn_from_correction(learned, observed - current, ts);
                     self.calibrate_room_sensor(&devices, observed);
-                    self.correction =
-                        Some(Correction { id: new_correction_id(), origin: None, temp_c: observed, at: now });
+                    self.last_remote = Some(now);
+                    self.correction = Some(c);
                     observed
                 }
-                None => match remote {
-                    // Another machine in this room was corrected: the room is the same.
-                    Some(c) => {
-                        let observed = c.temp_c;
-                        self.log_observation(ts as i64, current, observed, c.origin.as_deref());
-                        self.learn_from_correction(learned, observed - current);
-                        self.calibrate_room_sensor(&devices, observed);
-                        self.last_remote = Some(now);
-                        self.correction = Some(c);
-                        observed
+                None => match adopt_c {
+                    // Another machine of this room leads: follow its
+                    // temperature (nothing to learn from it here).
+                    Some(c) if c.is_finite() => {
+                        self.uncertain_after_h = None;
+                        c
                     }
-                    None => match adopt_c {
-                        // Another machine of this room leads: follow its
-                        // temperature (nothing to learn from it here).
-                        Some(c) if c.is_finite() => {
-                            self.uncertain_after_h = None;
-                            c
-                        }
-                        _ => thermal.model.temperature_after(current, base, heat_w, dt),
-                    },
+                    _ => thermal.model.temperature_after(current, base, heat_w, dt),
                 },
-            };
-            room_c = Some(next);
+            },
+        };
+        l.room_c = Some(next);
 
-            if activity != last_activity {
-                self.log_activity(ts as i64, last_activity, activity, next);
-                if let Some(sync) = &sync {
-                    for kind in activity_kinds(last_activity, activity) {
-                        sync.log(kind);
-                    }
-                }
-                last_activity = activity;
-            }
-            let workload = match self.workload.lock() {
-                Ok(mut w) => {
-                    w.tick(&devices, Some(pc_heat), &config.workload, now, ts);
-                    Some(w.status())
-                }
-                Err(_) => None,
-            };
-            self.log_workload_events();
-            if let Some(w) = &workload {
-                self.track_session(w, dt, ts as i64, now);
-            }
-            let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity, &peers);
-            if let Some(w) = workload {
-                snap.workload = w;
-            }
-            if outdoor.is_some() {
-                snap.room.outdoor_source = "weather";
-            }
-            snap.room.uncertain_after_h = self.uncertain_after_h;
-            // Ask quietly when a correction would teach something: the base
-            // has had its say and none for 3 days, or after a long gap.
-            let quiet_for = self.last_correction_ts.map(|t| ts - t).unwrap_or(f64::INFINITY);
-            snap.room.ask_correction =
-                self.uncertain_after_h.is_some() || (learned.weight > 0.8 && quiet_for > 3.0 * 86_400.0);
-            snap.room.correction = self.correction.as_ref().filter(|c| now - c.at < CORRECTION_MAX_AGE).map(|c| {
-                hashheater_core::snapshot::SharedCorrection {
-                    id: c.id.clone(),
-                    origin: c.origin.clone(),
-                    temp_c: c.temp_c,
-                    age_s: (now - c.at).as_secs_f64(),
-                }
-            });
-
-            if now - last_record >= RECORD_EVERY {
-                last_record = now;
-                self.record(ts as i64, &snap);
-            }
-            if now - last_downsample >= DOWNSAMPLE_EVERY {
-                last_downsample = now;
-                if let Some(store) = self.store.as_mut() {
-                    if let Err(e) = store.downsample(ts as i64) {
-                        tracing::warn!("downsample failed: {e}");
-                    }
+        if activity != l.last_activity {
+            self.log_activity(ts as i64, l.last_activity, activity, next);
+            if let Some(sync) = &sync {
+                for kind in activity_kinds(l.last_activity, activity) {
+                    sync.log(kind);
                 }
             }
-
-            let _ = self.tx.send(Some(Arc::new(snap)));
+            l.last_activity = activity;
         }
+        let workload = match self.workload.lock() {
+            Ok(mut w) => {
+                w.tick(&devices, Some(pc_heat), &config.workload, now, ts);
+                Some(w.status())
+            }
+            Err(_) => None,
+        };
+        self.log_workload_events();
+        if let Some(w) = &workload {
+            self.track_session(w, dt, ts as i64, now);
+        }
+        let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity, &peers);
+        if let Some(w) = workload {
+            snap.workload = w;
+        }
+        if outdoor.is_some() {
+            snap.room.outdoor_source = "weather";
+        }
+        snap.room.uncertain_after_h = self.uncertain_after_h;
+        // Ask quietly when a correction would teach something: the base
+        // has had its say and none for 3 days, or after a long gap.
+        let quiet_for = self.last_correction_ts.map(|t| ts - t).unwrap_or(f64::INFINITY);
+        snap.room.ask_correction =
+            self.uncertain_after_h.is_some() || (learned.weight > 0.8 && quiet_for > 3.0 * 86_400.0);
+        snap.room.correction = self.correction.as_ref().filter(|c| now - c.at < CORRECTION_MAX_AGE).map(|c| {
+            hashheater_core::snapshot::SharedCorrection {
+                id: c.id.clone(),
+                origin: c.origin.clone(),
+                temp_c: c.temp_c,
+                age_s: (now - c.at).as_secs_f64(),
+            }
+        });
+
+        if now - l.last_record >= RECORD_EVERY {
+            l.last_record = now;
+            self.record(ts as i64, &snap);
+        }
+        if now - l.last_downsample >= DOWNSAMPLE_EVERY {
+            l.last_downsample = now;
+            if let Some(store) = self.store.as_mut() {
+                if let Err(e) = store.downsample(ts as i64) {
+                    tracing::warn!("downsample failed: {e}");
+                }
+            }
+        }
+
+        let _ = self.tx.send(Some(Arc::new(snap)));
     }
 
     /// Pick up learning where it was: the time since the last correction
@@ -596,9 +618,9 @@ impl Engine {
     }
 
     /// A correction teaches the room how far off its description is.
-    fn learn_from_correction(&mut self, mut learned: hashheater_core::config::LearnedOffset, error_c: f64) {
+    fn learn_from_correction(&mut self, mut learned: hashheater_core::config::LearnedOffset, error_c: f64, ts: f64) {
         self.uncertain_after_h = None;
-        self.last_correction_ts = Some(unix_now());
+        self.last_correction_ts = Some(ts);
         learned.learn(error_c, self.disturbed);
         self.disturbed = false;
         self.learn_weight = Some(learned.weight);
