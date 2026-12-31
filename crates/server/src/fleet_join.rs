@@ -10,11 +10,12 @@
 //! a request stays open. Attempts that stop halfway are counted and shown.
 //! "Block" keeps a machine from asking again until the app restarts.
 
-use crate::fleet_link::{ClientWs, Frames, Hub, ServerWs, MAX_WS};
+use crate::fleet_link::{connect, Frames, Hub};
 use crate::join::{Agreed, Joiner, Key, Member};
 use crate::link::{self, Password};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -22,6 +23,9 @@ use tokio::sync::watch;
 const PROLOGUE: &[u8] = b"hashheater-fleet-join-1";
 /// How long a request stays open for the person to look at it.
 pub const OPEN_FOR: Duration = Duration::from_secs(120);
+/// After this long a request nobody has approved gives way to another one:
+/// time to walk over to this machine, and not longer.
+const GIVES_WAY_AFTER: Duration = Duration::from_secs(60);
 /// At most one new attempt per this long, from anyone.
 pub const START_EVERY: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_secs(10);
@@ -78,16 +82,30 @@ struct Open {
     tx: watch::Sender<Option<Decision>>,
     /// Which attempt this is: only it may change or end it.
     serial: u64,
+    from: IpAddr,
 }
 
 #[derive(Default)]
 struct DeskState {
     open: Option<Open>,
     last_start: Option<Instant>,
-    blocked: HashSet<String>,
+    /// By address: the id is what the asker says it is.
+    blocked: HashSet<IpAddr>,
     /// Attempts that stopped before the digits (possible guessing).
     abandoned: u32,
     next: u64,
+    /// How far tests are ahead of the clock.
+    #[cfg(test)]
+    ahead: Duration,
+}
+
+impl DeskState {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        return Instant::now() + self.ahead;
+        #[cfg(not(test))]
+        Instant::now()
+    }
 }
 
 /// The member's side: at most one request open.
@@ -105,11 +123,12 @@ pub struct DeskView {
 impl Desk {
     pub fn view(&self) -> DeskView {
         let s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        let now = s.now();
         let request = s
             .open
             .as_ref()
-            .filter(|o| o.started.elapsed() <= OPEN_FOR)
-            .map(|o| Request { expires_in_s: OPEN_FOR.saturating_sub(o.started.elapsed()).as_secs(), ..o.req.clone() });
+            .filter(|o| now - o.started <= OPEN_FOR)
+            .map(|o| Request { expires_in_s: OPEN_FOR.saturating_sub(now - o.started).as_secs(), ..o.req.clone() });
         DeskView { request, abandoned: s.abandoned }
     }
 
@@ -118,44 +137,43 @@ impl Desk {
     /// approval can't land on another request than the one compared.
     pub fn decide(&self, d: Decision, digits: &str) -> bool {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        let now = s.now();
         let Some(o) = s.open.as_mut() else { return false };
-        if o.started.elapsed() > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
+        if now - o.started > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
             return false;
         }
-        let id = o.req.id.clone();
+        let from = o.from;
         o.req.approved = d == Decision::Approve;
         let _ = o.tx.send(Some(d));
         if d == Decision::Block {
-            s.blocked.insert(id);
+            s.blocked.insert(from);
         }
         true
     }
 
-    /// A new attempt from `ask`: refused while one is open, within
+    /// A new attempt from `ask`: refused while another has its time, within
     /// [`START_EVERY`] of the last start, or from a blocked machine.
-    fn begin(&self, ask: &Ask) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
+    fn begin(&self, ask: &Ask, from: IpAddr) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        let now = s.now();
         if let Some(o) = &s.open {
-            anyhow::ensure!(o.started.elapsed() > OPEN_FOR, "another request is open");
+            let its_time = if o.req.approved { OPEN_FOR } else { GIVES_WAY_AFTER };
+            anyhow::ensure!(now - o.started > its_time, "another request is open");
         }
-        anyhow::ensure!(
-            s.last_start.is_none_or(|t| t.elapsed() >= START_EVERY),
-            "too soon, try again in a few seconds"
-        );
-        let id: String = ask.id.chars().take(64).collect();
-        anyhow::ensure!(!s.blocked.contains(&id), "blocked");
-        s.last_start = Some(Instant::now());
+        anyhow::ensure!(s.last_start.is_none_or(|t| now - t >= START_EVERY), "too soon, try again in a few seconds");
+        anyhow::ensure!(!s.blocked.contains(&from), "blocked");
+        s.last_start = Some(now);
         let (tx, rx) = watch::channel(None);
         let req = Request {
             name: ask.name.chars().take(60).collect(),
-            id,
+            id: ask.id.chars().take(64).collect(),
             digits: None,
             approved: false,
             expires_in_s: OPEN_FOR.as_secs(),
         };
         s.next += 1;
         let serial = s.next;
-        s.open = Some(Open { req, started: Instant::now(), tx, serial });
+        s.open = Some(Open { req, started: now, tx, serial, from });
         Ok((serial, rx))
     }
 
@@ -185,16 +203,13 @@ impl Desk {
 }
 
 /// The member's side of `/api/fleet/join`.
-pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSocket) {
-    serve_on(hub, desk, ServerWs(ws)).await
-}
-
-async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
-    let Some(password) = hub.password() else { return };
+pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, from: IpAddr, ws: axum::extract::ws::WebSocket) {
+    let mut ws = Frames::answering(ws);
     let Ok(raw) = ws.recv_within(STEP).await else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
+    let Some((_, fleet)) = hub.key_now() else { return };
     // A refused attempt leaves the open one alone.
-    let (serial, mut decided) = match desk.begin(&ask) {
+    let (serial, mut decided) = match desk.begin(&ask, from) {
         Ok(x) => x,
         Err(e) => {
             tracing::info!("fleet join request refused: {e}");
@@ -233,6 +248,10 @@ async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
                 got = ws.recv_within(OPEN_FOR), if hello.is_none() => hello = Some(got?),
             }
         };
+        // This machine may have left its fleet since the request came, and
+        // the approval was not for another one.
+        let password = hub.password().filter(|_| hub.key_now().is_some_and(|(_, now)| now == fleet));
+        let password = password.ok_or_else(|| anyhow::anyhow!("not in that fleet any more"))?;
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
         ws.send(answer).await?;
         ws.send(s.seal(password.display().as_bytes())?).await?;
@@ -327,26 +346,18 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
         *c = Some(tx);
     }
     let result = async {
-        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-            .max_message_size(Some(MAX_WS))
-            .max_frame_size(Some(MAX_WS));
-        let url = format!("ws://{addr}/api/fleet/join");
-        let (ws, _) =
-            match tokio::time::timeout(STEP, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
-                .await
-            {
-                Ok(Ok(opened)) => opened,
-                // What a member without a fleet password (or an older version) answers.
-                Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 404 => {
-                    anyhow::bail!("{member} isn't in a fleet yet; start one there first (Fleet page), then ask again")
-                }
-                Ok(Err(e)) => {
-                    tracing::info!("asking {member} to join: {e}");
-                    anyhow::bail!("{member} can't be reached")
-                }
-                Err(_) => anyhow::bail!("{member} didn't answer; is it awake?"),
-            };
-        let mut ws = ClientWs(ws);
+        let mut ws = match connect(&addr, "/api/fleet/join").await {
+            Ok(Ok(opened)) => opened,
+            // What a member without a fleet password (or an older version) answers.
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 404 => {
+                anyhow::bail!("{member} isn't in a fleet yet; start one there first (Fleet page), then ask again")
+            }
+            Ok(Err(e)) => {
+                tracing::info!("asking {member} to join: {e}");
+                anyhow::bail!("{member} can't be reached")
+            }
+            Err(_) => anyhow::bail!("{member} didn't answer; is it awake?"),
+        };
         let (joiner, commit) = Joiner::start();
         let me = Ask { id: hub.id().to_string(), name: crate::fleet::host_name(), commit: hex(&commit) };
         ws.send(serde_json::to_vec(&me)?).await?;
@@ -399,6 +410,9 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet_link::tests::{new_hub, serve_ws, temp_hub, until};
+
+    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
     #[test]
     fn a_key_that_is_not_hex_is_refused_not_a_crash() {
@@ -412,45 +426,14 @@ mod tests {
         assert!(unhex("abcd").is_err());
     }
 
-    fn temp_hub(id: &str, p: Option<&Password>) -> Arc<Hub> {
-        let dir = std::env::temp_dir().join(format!("hh-join-{id}-{}", rand::random::<u32>()));
-        let hub = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
-        if let Some(p) = p {
-            hub.use_password(p).unwrap();
-        }
-        hub
-    }
-
     async fn serve_member(hub: Arc<Hub>, desk: Arc<Desk>) -> String {
-        use axum::extract::{State, WebSocketUpgrade};
-        let app = axum::Router::new()
-            .route(
-                "/api/fleet/join",
-                axum::routing::get(|State((h, d)): State<(Arc<Hub>, Arc<Desk>)>, up: WebSocketUpgrade| async move {
-                    up.on_upgrade(move |s| serve(h, d, s))
-                }),
-            )
-            .with_state((hub, desk));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        addr
-    }
-
-    async fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..200 {
-            if f() {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        false
+        serve_ws("/api/fleet/join", move |s| serve(hub.clone(), desk.clone(), HERE, s)).await
     }
 
     #[tokio::test]
     async fn approved_on_both_screens_the_password_arrives() {
         let p = Password::generate();
-        let (member, newbie) = (temp_hub("m", Some(&p)), temp_hub("n", None));
+        let (member, newbie) = (temp_hub("m", &p), new_hub("n").0);
         let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
         let addr = serve_member(member, desk.clone()).await;
         tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
@@ -468,7 +451,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_or_unconfirmed_gets_nothing() {
         let p = Password::generate();
-        let (member, newbie) = (temp_hub("m", Some(&p)), temp_hub("n", None));
+        let (member, newbie) = (temp_hub("m", &p), new_hub("n").0);
         let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
         let addr = serve_member(member, desk.clone()).await;
         tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
@@ -482,15 +465,14 @@ mod tests {
     #[tokio::test]
     async fn guessing_is_slowed_down_and_counted() {
         let p = Password::generate();
-        let member = temp_hub("m", Some(&p));
+        let member = temp_hub("m", &p);
         let desk = Arc::new(Desk::default());
         let addr = serve_member(member, desk.clone()).await;
         // Start and drop attempts as fast as possible: only the first gets
         // a key back; the rest are refused for 10 s.
         let mut answered = 0;
         for _ in 0..20 {
-            let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
-            let mut ws = ClientWs(ws);
+            let mut ws = connect(&addr, "/api/fleet/join").await.unwrap().unwrap();
             let (_, commit) = Joiner::start();
             ws.send(serde_json::to_vec(&Ask { id: "x".into(), name: "x".into(), commit: hex(&commit) }).unwrap())
                 .await
@@ -507,7 +489,7 @@ mod tests {
 
     /// A member with one request open, its digits on both screens.
     async fn comparing() -> (Arc<Desk>, Arc<JoinDesk>, Arc<Hub>, String) {
-        let (member, newbie) = (temp_hub("m", Some(&Password::generate())), temp_hub("n", None));
+        let (member, newbie) = (temp_hub("m", &Password::generate()), new_hub("n").0);
         let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
         let addr = serve_member(member, desk.clone()).await;
         tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr.clone()));
@@ -533,8 +515,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_attempt_leaves_the_open_one_alone() {
         let (desk, jdesk, newbie, addr) = comparing().await;
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
-        let mut ws = ClientWs(ws);
+        let mut ws = connect(&addr, "/api/fleet/join").await.unwrap().unwrap();
         let (_, commit) = Joiner::start();
         let other = Ask { id: "other".into(), name: "other".into(), commit: hex(&commit) };
         ws.send(serde_json::to_vec(&other).unwrap()).await.unwrap();
@@ -565,13 +546,14 @@ mod tests {
     fn a_blocked_machine_stays_blocked_whatever_its_id() {
         let desk = Desk::default();
         let ask = Ask { id: "x".repeat(100), name: "x".into(), commit: String::new() };
-        let (serial, _rx) = desk.begin(&ask).unwrap();
+        let (serial, _rx) = desk.begin(&ask, HERE).unwrap();
         desk.set_digits(serial, "123456");
         assert!(desk.decide(Decision::Block, "123456"));
         desk.end(serial, true);
         desk.s.lock().unwrap().last_start = None;
 
-        assert_eq!(desk.begin(&ask).unwrap_err().to_string(), "blocked");
+        let renamed = Ask { id: "y".into(), ..ask };
+        assert_eq!(desk.begin(&renamed, HERE).unwrap_err().to_string(), "blocked");
     }
 
     #[tokio::test]
@@ -593,7 +575,7 @@ mod tests {
     fn an_approval_that_went_out_cannot_be_taken_back() {
         let desk = Desk::default();
         let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
-        let (serial, _rx) = desk.begin(&ask).unwrap();
+        let (serial, _rx) = desk.begin(&ask, HERE).unwrap();
         desk.set_digits(serial, "123456");
         assert!(!desk.close_approved(serial), "nobody approved");
         assert!(desk.decide(Decision::Approve, "123456") && desk.decide(Decision::Reject, "123456"));
@@ -603,9 +585,68 @@ mod tests {
     }
 
     #[test]
+    fn a_request_nobody_approves_gives_way_after_a_minute() {
+        let desk = Desk::default();
+        let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
+        let mut serial = desk.begin(&ask, HERE).unwrap().0;
+        desk.set_digits(serial, "123456");
+        let wait = |seconds| desk.s.lock().unwrap().ahead += Duration::from_secs(seconds);
+
+        wait(50);
+        assert!(desk.begin(&ask, HERE).is_err(), "time to walk over and approve it");
+        wait(20);
+        assert!(desk.view().request.is_some(), "it stays while nobody else asks");
+        serial = desk.begin(&ask, HERE).unwrap().0;
+        desk.set_digits(serial, "654321");
+        assert!(!desk.decide(Decision::Approve, "123456"), "of the one before");
+
+        assert!(desk.decide(Decision::Approve, "654321"));
+        wait(70);
+        assert!(desk.begin(&ask, HERE).is_err(), "approved: it waits for the other side");
+        wait(60);
+        assert!(desk.begin(&ask, HERE).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_member_that_left_meanwhile_hands_out_nothing() {
+        let (member, newbie) = (temp_hub("m", &Password::generate()), new_hub("n").0);
+        let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
+        let addr = serve_member(member.clone(), desk.clone()).await;
+        tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
+        assert!(until(|| matches!(jdesk.state(), JoinState::Compare { .. })).await);
+        assert!(until(|| desk.view().request.and_then(|r| r.digits).is_some()).await);
+        let digits = desk.view().request.unwrap().digits.unwrap();
+
+        member.forget_password(|| {}).unwrap();
+        assert!(jdesk.confirm(true) && desk.decide(Decision::Approve, &digits));
+
+        assert!(until(|| !jdesk.busy()).await);
+        assert!(matches!(jdesk.state(), JoinState::Failed { .. }) && !newbie.has_password());
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_for_the_fleet_it_was_given_in() {
+        let (member, newbie) = (temp_hub("m", &Password::generate()), new_hub("n").0);
+        let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
+        let addr = serve_member(member.clone(), desk.clone()).await;
+        tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
+        assert!(until(|| matches!(jdesk.state(), JoinState::Compare { .. })).await);
+        assert!(until(|| desk.view().request.and_then(|r| r.digits).is_some()).await);
+        let digits = desk.view().request.unwrap().digits.unwrap();
+
+        assert!(desk.decide(Decision::Approve, &digits));
+        member.forget_password(|| {}).unwrap();
+        member.use_password(&Password::generate()).unwrap();
+        assert!(jdesk.confirm(true));
+
+        assert!(until(|| !jdesk.busy()).await);
+        assert!(matches!(jdesk.state(), JoinState::Failed { .. }) && !newbie.has_password());
+    }
+
+    #[test]
     fn nothing_to_approve_before_the_digits() {
         let desk = Desk::default();
-        let _rx = desk.begin(&Ask { id: "x".into(), name: "x".into(), commit: String::new() }).unwrap();
+        let _rx = desk.begin(&Ask { id: "x".into(), name: "x".into(), commit: String::new() }, HERE).unwrap();
         assert!(!desk.decide(Decision::Approve, ""));
     }
 }

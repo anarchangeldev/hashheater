@@ -8,6 +8,21 @@ use crate::storage::Event;
 /// this soon after another says nothing about the model.
 const TOO_SOON_S: i64 = 3 * 3600;
 
+/// Whether somebody can have read `temp_c` off a thermometer in a room.
+pub fn check_typed(temp_c: f64) -> Result<(), String> {
+    if !(-30.0..=50.0).contains(&temp_c) {
+        return Err("the temperature must be between -30 and 50 °C".into());
+    }
+
+    Ok(())
+}
+
+/// What is logged with a correction. `from`: the machine it was typed on,
+/// if not this one.
+pub fn correction_data(estimated_c: f64, typed_c: f64, from: Option<&str>) -> serde_json::Value {
+    serde_json::json!({ "estimated_c": estimated_c, "observed_c": typed_c, "from": from })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Correction {
     pub ts: i64,
@@ -37,6 +52,13 @@ pub struct Report {
 }
 
 impl Report {
+    /// One or two corrections are a coincidence, not an error of the model.
+    pub const ENOUGH: usize = 3;
+
+    pub fn says_something(&self) -> bool {
+        self.corrections.len() >= Self::ENOUGH
+    }
+
     /// From logged events in any order; `None` without a usable correction
     /// since `from`, or since the room was last described anew: errors made
     /// with another description say nothing about this one. Corrections
@@ -106,6 +128,14 @@ mod tests {
         .unwrap();
         assert_eq!((r.typical_c, r.worst_c, r.lean_c), (1.5, 3.0, 1.375));
         assert_eq!(r.corrections.len(), 4);
+    }
+
+    #[test]
+    fn two_corrections_say_nothing_about_the_model() {
+        let typed = [(10 * HOUR, 20.0, 21.0, None), (20 * HOUR, 20.0, 21.0, None), (30 * HOUR, 20.0, 21.0, None)];
+
+        assert!(!Report::of(&events(&typed[..2]), 0).unwrap().says_something());
+        assert!(Report::of(&events(&typed), 0).unwrap().says_something());
     }
 
     #[test]

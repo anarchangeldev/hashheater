@@ -9,7 +9,7 @@
 
 use hashheater_core::config::{LearnedOffset, RoomActivity, RoomConfig};
 use hashheater_core::physics::{Boundary, BoundaryKind, RoomGeometry, Surroundings, AIR_W_PER_M3H_K};
-use hashheater_core::room::replay::{replay, Moment};
+use hashheater_core::room::replay::{replay, Moment, Shown};
 use std::f64::consts::TAU;
 
 const STEP_S: f64 = 300.0;
@@ -50,7 +50,25 @@ struct Room {
     typed: Vec<Option<f64>>,
 }
 
+/// What neither the description nor a correction can tell apart from a
+/// room that simply loses more or less heat.
+#[derive(Clone, Copy)]
+struct Trouble {
+    /// Real power of the machines to the measured one.
+    power: f64,
+    /// Sun through the windows at noon, two days of three.
+    sun_w: f64,
+    /// How much warmer the neighbours really are.
+    neighbours_c: f64,
+}
+
+const NONE: Trouble = Trouble { power: 1.0, sun_w: 0.0, neighbours_c: 0.0 };
+
 fn room(seed: u64) -> Room {
+    troubled(seed, NONE)
+}
+
+fn troubled(seed: u64, trouble: Trouble) -> Room {
     let r = &mut Rng(seed);
     let geometry = RoomGeometry { width_m: r.between(2.5, 5.0), length_m: r.between(3.0, 6.5), height_m: 2.6 };
     let volume = geometry.volume_m3();
@@ -125,22 +143,26 @@ fn room(seed: u64) -> Room {
         let keep = (-STEP_S / (40.0 * 3600.0)).exp();
         drift = drift * keep + r.normal(3.0 * (1.0 - keep * keep).sqrt());
         let outdoor = outdoor_mean + drift + 3.0 * ((hour - 9.0) / 24.0 * TAU).sin();
-        let neighbour = neighbours + 0.5 * ((hour - 14.0) / 24.0 * TAU).sin();
+        let neighbour = neighbours + trouble.neighbours_c + 0.5 * ((hour - 14.0) / 24.0 * TAU).sin();
         let running = always_on || (on_from..on_to).contains(&hour);
         let watts = if running { level } else { 0.0 };
         // Out from 8 to 16, though the app thinks everybody is always in.
         let people_w = if (8.0..16.0).contains(&hour) { 0.0 } else { lives as f64 * PERSON_W };
 
+        let sun = if i / DAY % 3 == 0 { 0.0 } else { ((hour - 7.0) / 10.0 * TAU / 2.0).sin() };
+        let sun_w = if (7.0..17.0).contains(&hour) { trouble.sun_w * sun } else { 0.0 };
+        let real_w = watts * trouble.power;
+
         let (loss, base) = truth(outdoor, neighbour);
         let (mut a, mut w) = temps.unwrap_or_else(|| {
-            let t = base + watts / loss;
+            let t = base + real_w / loss;
             (t, t)
         });
         let vent = if airing_left > 0 { AIR_W_PER_M3H_K * volume * 9.0 } else { 0.0 };
         airing_left = airing_left.saturating_sub(1);
         for _ in 0..5 {
             let h = STEP_S / 5.0;
-            let into_air = watts + people_w + between_w * (w - a) - loss * (a - base) - vent * (a - outdoor);
+            let into_air = real_w + sun_w + people_w + between_w * (w - a) - loss * (a - base) - vent * (a - outdoor);
             (a, w) = (a + h * into_air / air_j, w + h * between_w * (a - w) / walls_j);
         }
         temps = Some((a, w));
@@ -168,19 +190,19 @@ struct App {
 
 /// What the app shows, step by step, as the engine computes it.
 fn estimate(room: &Room, app: App) -> (Vec<f64>, LearnedOffset) {
-    let (shown, learned) = estimate_and_learned(room, app);
+    let shown = replayed(room, app);
 
-    (shown, *learned.last().unwrap())
+    (shown.iter().map(|s| s.room_c).collect(), shown.last().unwrap().learned)
 }
 
-/// The same, with what the app had learned at each step.
-fn estimate_and_learned(room: &Room, app: App) -> (Vec<f64>, Vec<LearnedOffset>) {
+/// Everything the app shows and knows at each step.
+fn replayed(room: &Room, app: App) -> Vec<Shown> {
     let start_c = room.described.thermal(RoomActivity::default()).base_c;
     let past: Vec<Moment> = (0..N)
         .map(|i| Moment { typed_c: room.typed[i], ..moment(room, i, app.weather.then(|| room.outdoor[i / 12 * 12])) })
         .collect();
 
-    replay(&room.described, start_c, &past, app.learning).into_iter().map(|s| (s.room_c, s.learned)).unzip()
+    replay(&room.described, start_c, &past, app.learning)
 }
 
 fn moment(room: &Room, i: usize, outdoor_c: Option<f64>) -> Moment {
@@ -218,6 +240,32 @@ fn weather_and_learning_make_the_estimate_better() {
 }
 
 #[test]
+fn learning_helps_also_where_the_heat_or_the_neighbours_are_wrong() {
+    // With what learning reaches today plus some room.
+    let troubles = [
+        ("machines take 30 % more", Trouble { power: 1.3, ..NONE }, (1.0, 1.8)),
+        ("machines take 30 % less", Trouble { power: 0.7, ..NONE }, (1.0, 1.8)),
+        ("neighbours 4 °C colder", Trouble { neighbours_c: -4.0, ..NONE }, (1.0, 1.8)),
+        // The model knows nothing of the sun: the weakest spot.
+        ("sun up to 400 W", Trouble { sun_w: 400.0, ..NONE }, (1.5, 2.7)),
+        ("all at once", Trouble { power: 1.3, sun_w: 400.0, neighbours_c: -4.0 }, (1.5, 2.7)),
+    ];
+    for (name, trouble, limit) in troubles {
+        let rooms: Vec<Room> = (0..100).map(|seed| troubled(seed, trouble)).collect();
+        let run = |learning| {
+            spread(rooms.iter().map(|r| error(r, &estimate(r, App { weather: true, learning }).0)).collect())
+        };
+        let (described, learned) = (run(false), run(true));
+        println!(
+            "{name:24} typical {:.2} -> {:.2} °C, worst tenth from {:.2} -> {:.2} °C",
+            described.0, learned.0, described.1, learned.1
+        );
+        assert!(learned.0 < described.0 && learned.1 < described.1, "{name}: {described:?} {learned:?}");
+        assert!(learned.0 < limit.0 && learned.1 < limit.1, "{name}: worse than it was: {learned:?}");
+    }
+}
+
+#[test]
 fn the_doubt_is_neither_too_narrow_nor_too_wide() {
     let rooms: Vec<Room> = (1000..1200).map(room).collect();
     for weather in [false, true] {
@@ -225,17 +273,18 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
         // Never corrected, just corrected, a while ago, long ago.
         let mut within = [(0, 0); 4];
         for r in &rooms {
-            let (shown, learned) = estimate_and_learned(r, app);
+            let shown = replayed(r, app);
             let first = r.typed.iter().position(Option::is_some).unwrap_or(N);
             for i in (0..N).filter(|&i| r.running[i]) {
                 let corrected = i > first;
-                let when = match learned[i].weight {
+                let when = match shown[i].learning.weight {
                     _ if !corrected => 0,
                     w if w < 0.3 => 1,
                     w if w < 0.8 => 2,
                     _ => 3,
                 };
-                within[when].0 += usize::from((shown[i] - r.air[i]).abs() <= learned[i].doubt_c(corrected, weather));
+                let doubt_c = shown[i].learning.doubt_c(shown[i].learned, corrected, weather);
+                within[when].0 += usize::from((shown[i].room_c - r.air[i]).abs() <= doubt_c);
                 within[when].1 += 1;
             }
         }
@@ -251,15 +300,15 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
 /// most the two differ over the next day had the first one stayed awake.
 fn drift_after_hand_over(room: &Room, offset: impl Fn(LearnedOffset) -> LearnedOffset) -> f64 {
     let from = 10 * DAY;
-    let (main, learned) = estimate_and_learned(room, App { weather: true, learning: true });
-    let config = RoomConfig { learned: offset(learned[from]), ..room.described.clone() };
+    let main = replayed(room, App { weather: true, learning: true });
+    let config = RoomConfig { learned: offset(main[from].learned), ..room.described.clone() };
     // Until somebody corrects it: from then on they are the same again.
     let until = (from + 1..from + DAY).find(|&i| room.typed[i - 1].is_some()).unwrap_or(from + DAY);
     let past: Vec<Moment> =
         (from + 1..until).map(|i| moment(room, i, Some(room.outdoor[(i - 6) / 12 * 12 + 6]))).collect();
 
-    let shown = replay(&config, main[from], &past, false);
-    shown.iter().zip(&main[from + 1..]).map(|(s, m)| (s.room_c - m).abs()).fold(0.0, f64::max)
+    let shown = replay(&config, main[from].room_c, &past, false);
+    shown.iter().zip(&main[from + 1..]).map(|(s, m)| (s.room_c - m.room_c).abs()).fold(0.0, f64::max)
 }
 
 #[test]

@@ -10,6 +10,8 @@
 use crate::fleet_link::Hub;
 use hashheater_core::config::{RoomActivity, RoomConfig};
 use hashheater_core::room::groups::{self, Location};
+use hashheater_core::room::learning::CORRECTED;
+use hashheater_core::room::report::correction_data;
 use hashheater_core::weather::WeatherConfig;
 use hashheater_sync::{room_key, Msg, Now, Out, Replica, Saved, Tick};
 use std::path::PathBuf;
@@ -39,7 +41,7 @@ pub struct CatalogueMachine {
     pub away: bool,
     /// Chosen as the room's main machine.
     pub main: bool,
-    /// Its temperature counts first right now (main, or first stand-in).
+    /// Its temperature counts right now.
     pub leads: bool,
     pub you: bool,
 }
@@ -177,7 +179,7 @@ impl RoomSync {
             }
         }));
         let me = Arc::downgrade(&this);
-        hub.set_on_link(Arc::new(move |id, _up| {
+        hub.set_on_link(Arc::new(move |id| {
             if let Some(me) = me.upgrade() {
                 me.link(id);
             }
@@ -214,11 +216,19 @@ impl RoomSync {
         }
     }
 
+    /// The end of every change made here: written down first, so that nothing
+    /// the others were told is forgotten and its number given out again.
+    fn finish(&self, i: std::sync::MutexGuard<'_, Inner>, out: Out) {
+        self.save(&i);
+        drop(i);
+        self.send(out);
+    }
+
     /// This instance ends: the others stop counting its heat at once. True
     /// when there was somebody to tell.
     pub fn goodbye(&self) -> bool {
         let Ok(i) = self.inner.lock() else { return false };
-        let out = i.r.goodbye(false);
+        let out = i.r.goodbye();
         drop(i);
         let told = !out.is_empty();
         self.send(out);
@@ -238,9 +248,8 @@ impl RoomSync {
         self.send(out);
     }
 
-    /// A link to `id` came up or went down. The two can arrive out of
-    /// order when a new link replaces an old one, so what counts is whether
-    /// there is a link now.
+    /// A link to `id` came up, went or was replaced. Told of two of these, it
+    /// can be in the wrong order, so what counts is whether there is a link now.
     fn link(&self, id: &str) {
         let out = match self.inner.lock() {
             Ok(mut i) => {
@@ -322,7 +331,7 @@ impl RoomSync {
         let pending = std::mem::take(&mut i.pending);
         // Edits made here come back in the changes too: those are not news.
         let theirs = changes.groups.iter().filter(|k| i.r.saved().groups.get(*k).is_some_and(|g| g.at.by != me));
-        let keys: std::collections::BTreeSet<String> = pending.into_iter().chain(theirs.cloned()).collect();
+        let keys: std::collections::BTreeSet<String> = pending.iter().chain(theirs).cloned().collect();
         step.room_entries = changes.entries.iter().any(|e| e.room.as_deref() == Some(room_id.as_str()));
         let mut incoming: Vec<&str> = keys.iter().filter_map(|key| key.strip_prefix(&prefix)).collect();
         // Last, and again after a new description: what was learned holds for one only.
@@ -349,7 +358,18 @@ impl RoomSync {
                     step.incoming.push((g.to_string(), v));
                 }
                 Ok(false) => {}
-                Err(e) => tracing::warn!("fleet: room group {g} not taken: {e}"),
+                Err(e) => {
+                    tracing::warn!("fleet: room group {g} not taken: {e}");
+                    // An edit made elsewhere is undone for all, or this machine would stay
+                    // different without a word. Not in a room just moved into (what is here
+                    // is of another one), nor with a value the others couldn't take either.
+                    let own = groups::of(room, *act).into_iter().find(|(own, _)| *own == g).map(|(_, v)| v);
+                    let good = own.filter(|v| groups::apply(g, v, &mut room.clone(), &mut act.clone()).is_ok());
+                    let key = room_key(&room_id, g);
+                    if let Some(v) = good.filter(|_| !pending.contains(&key)) {
+                        out.extend(i.r.set(&key, v, now));
+                    }
+                }
             }
         }
         i.synced = Some((room.clone(), *act));
@@ -359,10 +379,11 @@ impl RoomSync {
             step.tick = Some(t);
         }
         if changes.save || i.r.take_changes().save {
-            self.save(&i);
+            self.finish(i, out);
+        } else {
+            drop(i);
+            self.send(out);
         }
-        drop(i);
-        self.send(out);
         step
     }
 
@@ -413,9 +434,8 @@ impl RoomSync {
 
     /// The weather place, one for the whole fleet: publish an edit made
     /// here, or return the settings with the fleet's place taken in. On the
-    /// first look the fleet's place wins over the one here. With it, whether
-    /// it was edited by a machine in this room.
-    pub fn weather(&self, here: &WeatherConfig) -> Option<(WeatherConfig, bool)> {
+    /// first look the fleet's place wins over the one here.
+    pub fn weather(&self, here: &WeatherConfig) -> Option<WeatherConfig> {
         let mut i = self.inner.lock().ok()?;
         let place = Location::of(here);
         let edited = match &i.weather {
@@ -427,8 +447,7 @@ impl RoomSync {
             let now = Self::now(&mut i);
             let out = i.r.set(WEATHER_KEY, value.clone(), now);
             i.weather = Some((place, Some(value)));
-            drop(i);
-            self.send(out);
+            self.finish(i, out);
             return None;
         }
         let fleet = i.r.get(WEATHER_KEY).cloned();
@@ -442,17 +461,15 @@ impl RoomSync {
             }
         }
         i.weather = Some((Location::of(&new), fleet));
-        let by = i.r.saved().groups.get(WEATHER_KEY).map(|g| g.at.by.clone());
-        let room = by.and_then(|by| room_of(&i.r, &by));
-        let same_room = room.is_some() && room == room_of(&i.r, self.hub.id());
 
-        (new != *here).then_some((new, same_room))
+        (new != *here).then_some(new)
     }
 
     /// The fleet's rooms with who is in them and who leads, for the Rooms
     /// list.
     pub fn catalogue(&self) -> Catalogue {
-        let Ok(i) = self.inner.lock() else { return Catalogue::default() };
+        let Ok(mut i) = self.inner.lock() else { return Catalogue::default() };
+        let now = Self::now(&mut i);
         let me = self.hub.id().to_string();
         let machines = i.r.machines();
         let mine = machines.iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room.clone());
@@ -460,7 +477,7 @@ impl RoomSync {
             i.r.rooms()
                 .into_iter()
                 .map(|(id, name)| {
-                    let leader = i.r.leader(&id);
+                    let source = i.r.source(&id, now);
                     let roles = i.r.roles(&id);
                     let in_room = machines
                         .iter()
@@ -470,7 +487,7 @@ impl RoomSync {
                             name: m.name.clone(),
                             away: m.away,
                             main: roles.main.as_deref() == Some(mid.as_str()),
-                            leads: leader.as_ref() == Some(mid),
+                            leads: source.as_ref() == Some(mid),
                             you: *mid == me,
                         })
                         .collect();
@@ -493,9 +510,7 @@ impl RoomSync {
         roles.stand_ins.retain(|s| s != machine);
         let Ok(v) = serde_json::to_value(&roles) else { return false };
         let out = i.r.set(&room_key(room, "roles"), v, now);
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
         true
     }
 
@@ -529,9 +544,7 @@ impl RoomSync {
         let mut i = self.inner.lock().map_err(|_| "internal error")?;
         let now = Self::now(&mut i);
         let out = change(&mut i.r, now)?;
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
 
         Ok(())
     }
@@ -587,9 +600,7 @@ impl RoomSync {
         let prefix = format!("room/{room}/");
         let keys: Vec<String> = i.r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
         i.pending.extend(keys);
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 
     /// A 📍 correction was typed here (the own model was set to it).
@@ -598,11 +609,9 @@ impl RoomSync {
         let now = Self::now(&mut i);
         i.r.corrected(now);
         let room = room_of(&i.r, self.hub.id());
-        let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
-        let out = i.r.log("room.observed", room.as_deref(), data, now);
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        let data = correction_data(estimated_c, observed_c, None);
+        let out = i.r.log(CORRECTED, room.as_deref(), data, now);
+        self.finish(i, out);
     }
 
     /// What happened in this room before the fleet, (unix seconds, kind,
@@ -617,9 +626,7 @@ impl RoomSync {
             let at = Now { utc_ms: ts.saturating_mul(1000).clamp(0, now.utc_ms), ..now };
             out.extend(i.r.log(&kind, Some(&room), data, at));
         }
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 
     /// Something happened in the room here (airing, the heater…), for the
@@ -629,20 +636,19 @@ impl RoomSync {
         let now = Self::now(&mut i);
         let room = room_of(&i.r, self.hub.id());
         let out = i.r.log(kind, room.as_deref(), serde_json::Value::Null, now);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::fleet_link::tests::new_hub;
+    pub(crate) use crate::fleet_link::tests::{serve, until};
     use crate::link::Password;
-    use std::time::Duration;
 
     pub(crate) fn hub(id: &str, p: &Password) -> (Arc<Hub>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("hh-room-sync-{id}-{}", rand::random::<u32>()));
-        let h = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
+        let (h, dir) = new_hub(id);
         h.use_password(p).unwrap();
         (h, dir)
     }
@@ -699,32 +705,6 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    pub(crate) async fn serve(hub: Arc<Hub>) -> String {
-        use axum::extract::{State, WebSocketUpgrade};
-        let app = axum::Router::new()
-            .route(
-                "/api/fleet/link",
-                axum::routing::get(|State(h): State<Arc<Hub>>, up: WebSocketUpgrade| async move {
-                    up.on_upgrade(move |s| crate::fleet_link::accept(h, s))
-                }),
-            )
-            .with_state(hub);
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        addr
-    }
-
-    pub(crate) async fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..200 {
-            if f() {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        false
-    }
-
     #[tokio::test]
     async fn two_machines_share_one_room() {
         let p = Password::generate();
@@ -779,7 +759,7 @@ pub(crate) mod tests {
         assert!(until(|| sb.rooms().len() == 2).await);
 
         // The old link's "down" arrives after the new link's "up".
-        ha.link_event("b", false);
+        ha.link_event("b");
         ra.name = "Study".into();
         sa.step(&mut ra, &mut aa, 20.0, 100.0, true);
 
@@ -885,18 +865,54 @@ pub(crate) mod tests {
         }
     }
 
-    /// The weather was switched on on a machine in `room`.
-    pub(crate) fn others_turn_the_weather_on(s: &RoomSync, room: &str) {
-        let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
+    /// Another machine makes its changes and greets this one.
+    fn another_machine(s: &RoomSync, change: impl FnOnce(&mut Replica, Now)) {
         let mut i = s.inner.lock().unwrap();
         let now = RoomSync::now(&mut i);
         let mut other = Replica::new("other", "other-log", Saved::default(), now);
-        other.set_me("Other", Some(room), false, now);
-        other.set(WEATHER_KEY, on, now);
+        change(&mut other, Now { utc_ms: now.utc_ms + 1000, ..now });
         i.r.connected("other");
-        for (_, msg) in other.connected("weather") {
+        let greeting = other.connected("this");
+        for (_, msg) in greeting.into_iter().chain(other.tick(24.0, 0.0, now).out) {
             i.r.receive("other", msg, now);
         }
+    }
+
+    /// The fleet's weather place is one no machine takes: each keeps its own.
+    pub(crate) fn nobody_takes_the_weather(s: &RoomSync) {
+        let mut i = s.inner.lock().unwrap();
+        let now = RoomSync::now(&mut i);
+        i.r.set(WEATHER_KEY, serde_json::Value::Null, now);
+    }
+
+    #[test]
+    fn the_rooms_list_names_the_machine_that_is_followed() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let id = s.my_room().unwrap();
+        another_machine(&s, |other, now| {
+            other.set_me("Other", Some(&id), false, now);
+            other.corrected(now);
+        });
+
+        let leads = || {
+            let machines = s.catalogue().rooms.remove(0).machines.into_iter();
+            machines.filter(|m| m.leads).map(|m| m.name).collect::<Vec<_>>()
+        };
+
+        assert_eq!(leads(), ["Other"], "corrected last, though it joined last");
+        assert_eq!(s.step(&mut room, &mut act, 20.0, 0.0, true).tick.unwrap().adopt_c, Some(24.0));
+        assert_eq!(leads(), ["A"], "taken over by the first in the order");
+    }
+
+    /// The weather was switched on on a machine in `room`.
+    pub(crate) fn others_turn_the_weather_on(s: &RoomSync, room: &str) {
+        let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
+        another_machine(s, |other, now| {
+            other.set_me("Other", Some(room), false, now);
+            other.set(WEATHER_KEY, on, now);
+        });
     }
 
     #[test]
@@ -941,7 +957,8 @@ pub(crate) mod tests {
     #[test]
     fn what_fits_the_description_is_not_lost_to_what_was_learned_before_it() {
         let (s, ..) = alone();
-        let learned = |offset_c| hashheater_core::config::LearnedOffset { offset_c, weight: 0.0, corrections: 2 };
+        let learned =
+            |offset_c| hashheater_core::config::LearnedOffset { offset_c, corrections: 2, ..Default::default() };
         let (mut room, mut act) = (RoomConfig { learned: learned(1.5), ..Default::default() }, RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
 
@@ -962,13 +979,13 @@ pub(crate) mod tests {
         let (s, ..) = alone();
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, weight: 0.0, corrections: 2 };
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 2, ..Default::default() };
         let warmer = RoomConfig { base_c: room.base_c + 4.0, learned, ..room.clone() };
         let of_warmer: Vec<_> = groups::of(&warmer, act);
 
         others_set(&s, &of_warmer);
         s.step(&mut room, &mut act, 20.0, 0.0, true);
-        assert_eq!((room.base_c, room.learned), (warmer.base_c, learned));
+        assert_eq!((room.base_c, room.learned.offset_c, room.learned.corrections), (warmer.base_c, 1.5, 2));
 
         // Described anew once more; what was learned doesn't fit it any more.
         let shape = groups::of(&RoomConfig { base_c: 12.0, ..room.clone() }, act);
@@ -981,13 +998,13 @@ pub(crate) mod tests {
     #[test]
     fn small_changes_add_up_over_a_restart() {
         let (s, h, dir) = alone();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, weight: 0.0, corrections: 2 };
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 2, ..Default::default() };
         let (mut room, mut act) = (RoomConfig { learned, ..Default::default() }, RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
 
         room.base_c += 0.4;
         s.step(&mut room, &mut act, 20.0, 0.0, true);
-        assert_eq!(room.learned, learned, "still nearly the same room");
+        assert_eq!(room.learned.offset_c, 1.5, "still nearly the same room");
         let s = RoomSync::new(h, dir, "a", "A".into());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
         room.base_c += 0.4;
@@ -1036,6 +1053,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_value_not_taken_here_is_not_left_with_the_others() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let key = room_key(&s.my_room().unwrap(), groups::TARGET);
+
+        another_machine(&s, |other, now| {
+            other.set(&key, 900.0.into(), now);
+        });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(s.inner.lock().unwrap().r.get(&key), Some(&room.target_c.into()));
+    }
+
+    #[test]
+    fn a_machine_with_a_bad_value_of_its_own_undoes_nothing() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity { people: 200, ..Default::default() });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let key = room_key(&s.my_room().unwrap(), groups::TARGET);
+
+        another_machine(&s, |other, now| {
+            other.set(&key, 24.0.into(), now);
+        });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(s.inner.lock().unwrap().r.get(&key), Some(&24.0.into()));
+    }
+
+    #[test]
+    fn a_room_moved_into_keeps_what_this_machine_cannot_take() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let long = "x".repeat(60);
+        another_machine(&s, |other, now| {
+            other.set(&room_key("other", groups::NAME), long.clone().into(), now);
+        });
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert!(s.join_room("other"));
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(s.rooms(), [("other".to_string(), long)], "not named after the room it came from");
+    }
+
+    #[test]
     fn a_new_room_brings_its_history_with_the_real_times() {
         let (s, h, dir) = alone();
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
@@ -1046,6 +1110,18 @@ pub(crate) mod tests {
         let expected = vec![(hour_ago as f64, "room.observed".to_string())];
         assert_eq!(s.room_events(), expected);
         assert_eq!(RoomSync::new(h, dir, "a", "A".into()).room_events(), expected, "after a restart");
+    }
+
+    #[test]
+    fn what_happened_is_written_down_before_the_others_hear_of_it() {
+        let (s, h, dir) = alone();
+        s.step(&mut RoomConfig::default(), &mut RoomActivity::default(), 20.0, 0.0, true);
+
+        s.log("room.airing.start");
+
+        // Ended right after. Its number given out twice, the others would drop the next entry.
+        let again = RoomSync::new(h, dir, "a", "A".into());
+        assert_eq!(again.room_events().len(), 1);
     }
 
     #[test]

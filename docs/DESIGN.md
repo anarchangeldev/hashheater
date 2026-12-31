@@ -86,7 +86,9 @@ t_target  = τ · ln((T_eq − T₀) / (T_eq − T_target))
 **estimated online** (recursive least squares / Kalman filter) from logged
 power and room temperature, moving to a two-node model (air + walls) when
 there is enough data. The UI shows how far off the estimate may be ("± 0.5"),
-checked against made-up rooms in `crates/core/tests/room_sim.rs`.
+checked against made-up rooms in `crates/core/tests/room_sim.rs`. It knows
+nothing of the sun: in a room with strong sun the estimate is less certain
+than the "±" says.
 
 ## Thermostat
 

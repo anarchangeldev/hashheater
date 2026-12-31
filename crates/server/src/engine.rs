@@ -4,8 +4,9 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, RoomActivity, RoomConfig, Thermal};
-use hashheater_core::room::learning::{Learning, DESCRIBED};
+use hashheater_core::config::{Config, Described, LearnedOffset, RoomActivity, RoomConfig, Thermal};
+use hashheater_core::room::learning::{Learning, DESCRIBED, HISTORY};
+use hashheater_core::room::report::check_typed;
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
 use hashheater_core::snapshot::{RoomPeer, Snapshot};
@@ -97,10 +98,13 @@ pub fn set_workload(
 }
 
 impl RoomObservation {
-    pub fn set(&self, temp_c: f64) {
+    pub fn set(&self, temp_c: f64) -> Result<(), String> {
+        check_typed(temp_c)?;
         if let Ok(mut o) = self.0.lock() {
             *o = Some(temp_c);
         }
+
+        Ok(())
     }
     fn take(&self) -> Option<f64> {
         self.0.lock().ok()?.take()
@@ -169,11 +173,10 @@ pub struct Engine {
     /// Hours HashHeater was off or asleep since the last correction (the
     /// estimate is a guess until the next one).
     uncertain_after_h: Option<f64>,
-    /// The room as described, and whether the weather is on, when learning
-    /// last started over; `None` until the first step.
-    described: Option<(RoomConfig, bool)>,
     /// When learning started over while this engine ran, unix seconds.
     restarted_ts: Option<f64>,
+    /// The description of the step before.
+    described: Option<Described>,
     /// The fleet room this machine is in, to notice a move.
     fleet_room: Option<String>,
 }
@@ -200,18 +203,6 @@ struct Carried {
 
 /// Reads the fleet's current members.
 pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
-
-/// The shared-history kinds for switches flipped here.
-fn activity_kinds(before: RoomActivity, now: RoomActivity) -> Vec<&'static str> {
-    let mut v = Vec::new();
-    if before.airing != now.airing {
-        v.push(if now.airing { "room.airing.start" } else { "room.airing.stop" });
-    }
-    if before.space_heater != now.space_heater {
-        v.push(if now.space_heater { "room.heater.on" } else { "room.heater.off" });
-    }
-    v
-}
 
 fn new_correction_id() -> String {
     format!("{:016x}", rand::random::<u64>())
@@ -270,8 +261,8 @@ impl Engine {
                 session_saved: None,
                 learning: Learning::default(),
                 uncertain_after_h: None,
-                described: None,
                 restarted_ts: None,
+                described: None,
                 fleet_room: None,
                 weather,
                 sync: None,
@@ -354,7 +345,7 @@ impl Engine {
 
     /// Where the loop starts from: the stored room estimate and learning.
     fn begin(&mut self, now: Instant, ts: f64) -> Carried {
-        let room_c = self.resume_room_estimate();
+        let room_c = self.resume_room_estimate(ts);
         self.resume_learning(ts);
         // First CPU reading needs a baseline.
         self.hub.poll();
@@ -386,8 +377,8 @@ impl Engine {
         let providers = self.hub.statuses();
         let mut config = self.settings.get();
         let mut activity = self.activity.get();
+        self.notice_description(&mut config, ts);
         let fleet = self.share_room(carried, &mut config, &mut activity, now, ts);
-        self.notice_description(&mut config, fleet.as_ref(), ts);
         // The weather is this machine's reading, not part of the shared
         // description: into the room only now.
         let outdoor = self.outdoor_c(&config, ts);
@@ -402,7 +393,7 @@ impl Engine {
         // Before the others' heat is counted: whether they went on all night
         // isn't known here. In a fleet, one that did tells the temperature
         // itself; without one the night counts as unheated.
-        let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &thermal, slept);
+        let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &config.room, slept);
         thermal.add("fleet", others_w);
         let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
         self.last_heat_w = pc_heat.value;
@@ -469,19 +460,16 @@ impl Engine {
             // Only the groups that came in, onto the live room and
             // switches: an edit made here meanwhile stays.
             let before = *activity;
-            let mut described = false;
+            let learned_before = config.room.learned;
             remember(&self.settings, "the shared room", |live| {
                 *activity = self.activity.update_live(|a| {
                     for (g, v) in &step.incoming {
                         let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
                     }
                 });
-                described = live.room.description_changed(&config.room);
                 config.room = live.room.clone();
             });
-            if described {
-                // Known now, so it isn't taken for a change made here.
-                self.described = Some((config.room.clone(), config.weather.enabled));
+            if config.room.learned.started_over_since(&learned_before) {
                 self.log_described(ts as i64);
                 self.restart_learning(ts);
             }
@@ -496,7 +484,7 @@ impl Engine {
             self.restart_learning(ts);
         }
         self.fleet_room = room_id;
-        if let Some((new, same_room)) = sync.weather(&config.weather) {
+        if let Some(new) = sync.weather(&config.weather) {
             remember(&self.settings, "the fleet's weather place", |c| {
                 // Unless it was edited here this very moment.
                 if c.weather == config.weather {
@@ -504,10 +492,6 @@ impl Engine {
                 }
                 config.weather = c.weather.clone();
             });
-            // What this room learned was started over where it was switched.
-            if let Some((_, weather_on)) = self.described.as_mut().filter(|_| same_room) {
-                *weather_on = config.weather.enabled;
-            }
         }
         if step.new_room {
             sync.bring_history(self.room_history());
@@ -525,30 +509,32 @@ impl Engine {
         Some(InFleet { sync, adopt_c })
     }
 
-    /// The room is described differently here, or the weather was switched on
-    /// or off: what was learned before doesn't apply, and the estimate first
-    /// has to go where the new description says. Small changes add up.
-    fn notice_description(&mut self, config: &mut Config, fleet: Option<&InFleet>, ts: f64) {
-        let weather_on = config.weather.enabled;
-        let Some((room, weather_before)) = &mut self.described else {
-            self.described = Some((config.room.clone(), weather_on));
-            return;
-        };
-        let learned_before = std::mem::replace(&mut room.learned, config.room.learned);
-        if !room.description_changed(&config.room) && *weather_before == weather_on {
+    /// What was learned holds for the description it was learned with. Once
+    /// today's is another one, whoever changed it and however many small
+    /// steps it took, learning starts over: the estimate first has to go
+    /// where the new description says. What was learned elsewhere with another
+    /// weather switch is taken as it is: two machines whose switches stay
+    /// apart would else start each other over forever.
+    fn notice_description(&mut self, config: &mut Config, ts: f64) {
+        let now = config.described();
+        let known = config.room.learned.against.filter(|a| a.weather.is_some());
+        let changed_here = self.described.replace(now) != Some(now);
+        if known.is_some_and(|a| !changed_here || !a.differs(&now)) {
             return;
         }
 
-        // The settings page starts it over itself; other ways to edit don't.
-        if config.room.learned.corrections > 0 && learned_before == config.room.learned {
-            config.room.learned = Default::default();
-            remember(&self.settings, "what the room learned", |c| c.room.learned = Default::default());
-            self.log_described(ts as i64);
+        // Not noted yet, or not by this version: it holds for today's.
+        let learned = if known.is_none() { config.room.learned } else { LearnedOffset::default() };
+        config.room.learned = LearnedOffset { against: Some(now), ..learned };
+        remember(&self.settings, "what the room learned", |c| c.room.learned = config.room.learned);
+        if known.is_none() {
+            return;
         }
-        self.described = Some((config.room.clone(), weather_on));
+
+        self.log_described(ts as i64);
         self.restart_learning(ts);
-        if let Some(fleet) = fleet {
-            fleet.sync.log(DESCRIBED);
+        if let Some(sync) = self.sync.as_ref().filter(|s| s.active()) {
+            sync.log(DESCRIBED);
         }
     }
 
@@ -584,12 +570,9 @@ impl Engine {
 
     /// The machine slept (a Mac's monotonic clock stops then): the room
     /// cooled meanwhile with no heat from here.
-    fn room_after_sleep(&mut self, room_c: f64, thermal: &Thermal, slept: f64) -> f64 {
+    fn room_after_sleep(&mut self, room_c: f64, room: &RoomConfig, slept: f64) -> f64 {
         if slept <= 30.0 {
             return room_c;
-        }
-        if slept > 6.0 * 3600.0 {
-            self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + slept / 3600.0);
         }
         // The last correction got older too, also for the machines that ask.
         self.correction = self.correction.take().and_then(|c| {
@@ -598,7 +581,18 @@ impl Engine {
             Some(Correction { at, ..c })
         });
 
-        thermal.after(room_c, 0.0, slept)
+        self.without_us(room_c, &room.thermal(RoomActivity::default()), slept)
+    }
+
+    /// Hours pass with this machine off or asleep. Nobody told it what went
+    /// on meanwhile, so the room counts as `empty` and shut. After many the
+    /// result is a guess.
+    fn without_us(&mut self, room_c: f64, empty: &Thermal, seconds: f64) -> f64 {
+        if seconds > 6.0 * 3600.0 {
+            self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + seconds / 3600.0);
+        }
+
+        empty.after(room_c, 0.0, seconds)
     }
 
     /// A correction given on another machine in this room, read from its
@@ -627,7 +621,7 @@ impl Engine {
         &mut self,
         correction: Correction,
         estimated: f64,
-        learned: hashheater_core::config::LearnedOffset,
+        learned: LearnedOffset,
         devices: &[hashheater_core::sensors::DeviceSample],
         fleet: Option<&InFleet>,
         now: Instant,
@@ -663,11 +657,10 @@ impl Engine {
         if activity == carried.last_activity {
             return;
         }
-        self.log_activity(ts as i64, carried.last_activity, activity, room_c);
+        let kinds = self.log_activity(ts as i64, carried.last_activity, activity, room_c);
         if let Some(fleet) = fleet {
-            for kind in activity_kinds(carried.last_activity, activity) {
-                fleet.sync.log(kind);
-            }
+            // Who is in the room stays here.
+            kinds.iter().filter(|kind| HISTORY.contains(kind)).for_each(|kind| fleet.sync.log(kind));
         }
         carried.last_activity = activity;
     }
@@ -696,8 +689,8 @@ impl Engine {
     }
 
     /// How far off the temperature may be now, after this step's correction.
-    fn doubt_c(&self, learned: hashheater_core::config::LearnedOffset, weather: bool) -> f64 {
-        self.learning.with(learned).doubt_c(self.learning.last_correction.is_some(), weather)
+    fn doubt_c(&self, learned: LearnedOffset, weather: bool) -> f64 {
+        self.learning.doubt_c(learned, self.learning.last_correction.is_some(), weather)
     }
 
     /// Ask quietly when a correction would teach something: the base has
@@ -744,7 +737,7 @@ impl Engine {
     /// start: a first correction right after installing mostly says how warm
     /// the room already was, not how the description is off.
     fn resume_learning(&mut self, now: f64) {
-        let events = self.store.as_ref().and_then(|s| s.recent_events(5000).ok()).unwrap_or_default();
+        let events = self.store.as_ref().and_then(|s| s.room_history(0).ok()).unwrap_or_default();
         let since = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten()).map(|t| t as f64);
         let model = self.settings.read(|c| c.room.thermal(RoomActivity::default()).model);
         let events = events.iter().map(|e| (e.ts as f64, e.kind.as_str()));
@@ -754,49 +747,52 @@ impl Engine {
     /// Corrections, airing and the heater from before this machine had a
     /// fleet, oldest first.
     fn room_history(&self) -> Vec<(i64, String, serde_json::Value)> {
-        use hashheater_core::room::learning::{CORRECTED, HISTORY};
+        use hashheater_core::room::learning::CORRECTED;
         let Some(store) = &self.store else { return Vec::new() };
         let from = unix_now() as i64 - hashheater_sync::LOG_KEEP_MS / 1000;
-        let mut v: Vec<_> = HISTORY
-            .iter()
-            .flat_map(|kind| store.events_of(kind, from).unwrap_or_default())
+        store
+            .room_history(from)
+            .unwrap_or_default()
+            .into_iter()
             // The switches' data holds people and the cat: that stays here.
             .map(|e| (e.ts, e.data.filter(|_| e.kind == CORRECTED).unwrap_or_default(), e.kind))
             .map(|(ts, data, kind)| (ts, kind, data))
-            .collect();
-        v.sort_by_key(|e| e.0);
-        v
+            .collect()
     }
 
     /// Continue from the last stored room estimate instead of starting over.
-    /// While the app was closed the PC was (as far as we know) not heating,
-    /// so the room cooled towards its base temperature in the meantime.
-    fn resume_room_estimate(&mut self) -> Option<f64> {
+    fn resume_room_estimate(&mut self, now: f64) -> Option<f64> {
         let store = self.store.as_ref()?;
-        let now = unix_now();
         let last = store.latest("room_c", now as i64).ok()??;
         let gap = (now - last.ts as f64).max(0.0);
-        if gap > 6.0 * 3600.0 {
-            self.uncertain_after_h = Some(gap / 3600.0);
-        }
-        if gap > 7.0 * 86_400.0 {
-            return None; // too old to mean anything
-        }
-        let (mut th, weather_on) = self.settings.read(|c| (c.room.thermal(RoomActivity::default()), c.weather.enabled));
+        let (mut empty, weather_on) =
+            self.settings.read(|c| (c.room.thermal(RoomActivity::default()), c.weather.enabled));
         // The weather isn't there yet right after a start: what the room was
-        // cooling to when last seen is nearer than the outdoor setting.
-        let seen = store.latest("room/base_c", now as i64).ok().flatten().filter(|_| weather_on);
-        th.base_c = seen.map_or(th.base_c, |p| p.value);
+        // cooling to when last seen is nearer than the outdoor setting. Not
+        // after a week, and not with the window open then: the room lost its
+        // heat faster than it would shut.
+        let stored = |series| store.latest(series, now as i64).ok().flatten().map(|p| p.value);
+        let loss = empty.model.loss_w_per_k;
+        let shut = stored("room/loss_w_per_k").is_none_or(|then| then < loss * 1.01);
+        if weather_on && shut && gap <= 7.0 * 86_400.0 {
+            empty.base_c = stored("room/base_c").unwrap_or(empty.base_c);
+        }
 
-        Some(th.after(last.value, 0.0, gap))
+        Some(self.without_us(last.value, &empty, gap))
     }
 
     /// A correction teaches the room how far off its description is.
-    fn learn_from_correction(&mut self, learned: hashheater_core::config::LearnedOffset, error_c: f64, ts: f64) {
+    fn learn_from_correction(&mut self, learned: LearnedOffset, error_c: f64, ts: f64) {
         self.uncertain_after_h = None;
         let learned = self.learning.corrected(learned, error_c);
         self.learning.last_correction = Some(ts);
-        remember(&self.settings, "what the room learned", |c| c.room.learned = learned);
+        remember(&self.settings, "what the room learned", |c| {
+            let taught = learned.corrections > c.room.learned.corrections;
+            c.room.learned = learned;
+            if taught {
+                c.room.learned.against = Some(c.described());
+            }
+        });
     }
 
     /// A correction also teaches the room sensor (if one is chosen) its offset.
@@ -903,7 +899,6 @@ mod tests {
     }
 
     use crate::fleet::Member;
-    use hashheater_core::config::RoomConfig;
 
     fn member(name: &str, online: bool, snap: serde_json::Value) -> Member {
         Member {
@@ -991,7 +986,7 @@ mod tests {
 
         settings.set(|c| c.room.base_c -= 4.0).unwrap();
         run.step();
-        run.engine.observation().set(15.0);
+        run.engine.observation().set(15.0).unwrap();
         run.step();
 
         let offset_c = settings.read(|c| c.room.learned.offset_c);
@@ -1001,7 +996,7 @@ mod tests {
     #[test]
     fn small_changes_add_up_to_a_new_description() {
         let settings = Settings::default();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3 };
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
         settings.set(|c| c.room.learned = learned).unwrap();
         let mut run = Stepped::new(settings.clone(), |e| e);
         run.step();
@@ -1015,11 +1010,43 @@ mod tests {
         assert!(run.events().contains(&"room.described".to_string()));
     }
 
+    #[test]
+    fn small_changes_add_up_over_a_restart() {
+        let settings = Settings::default();
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
+        settings.set(|c| c.room.learned = learned).unwrap();
+        Stepped::new(settings.clone(), |e| e).step();
+
+        for _ in 0..2 {
+            settings.set(|c| c.room.base_c += 0.4).unwrap();
+            Stepped::new(settings.clone(), |e| e).step();
+        }
+
+        assert_eq!(settings.read(|c| c.room.learned.offset_c), 0.0, "learned against another room by now");
+    }
+
+    #[test]
+    fn a_correction_counts_for_the_description_it_was_typed_in() {
+        let settings = Settings::default();
+        let mut run = Stepped::new(settings.clone(), |e| e);
+        run.step();
+
+        settings.set(|c| c.room.base_c += 0.4).unwrap();
+        run.step();
+        run.engine.learning.weight = 1.0; // running for days
+        run.engine.observation().set(25.0).unwrap();
+        run.step();
+        settings.set(|c| c.room.base_c += 0.4).unwrap();
+        run.step();
+
+        assert_eq!(settings.read(|c| c.room.learned.corrections), 1, "one small change since");
+    }
+
     /// A room that learned 2 °C, in a fleet, after `change` and a few steps.
     fn learned_after(change: impl Fn(&Settings, &RoomSync, &mut dyn FnMut())) -> (f64, Vec<String>) {
         use crate::room_sync::tests::hub;
         let settings = in_office();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3 };
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
         settings.set(|c| c.room.learned = learned).unwrap();
         let (hub, dir) = hub("weather", &crate::link::Password::generate());
         let sync = RoomSync::new(hub, dir.clone(), "weather", "machine".into());
@@ -1036,23 +1063,16 @@ mod tests {
     }
 
     #[test]
-    fn the_weather_turned_on_elsewhere_starts_learning_over_once_per_room() {
+    fn the_weather_turned_on_elsewhere_starts_learning_over() {
         use crate::room_sync::tests::others_turn_the_weather_on;
-        let turned_on_in = |room: Option<&str>| {
-            learned_after(|settings, sync, step| {
-                let mine = sync.my_room().unwrap();
-                others_turn_the_weather_on(sync, room.unwrap_or(&mine));
-                step();
-                assert!(settings.read(|c| c.weather.enabled));
-            })
-        };
+        let (offset_c, events) = learned_after(|settings, sync, step| {
+            others_turn_the_weather_on(sync, &sync.my_room().unwrap());
+            step();
+            assert!(settings.read(|c| c.weather.enabled));
+        });
 
-        let (offset_c, events) = turned_on_in(None);
-        assert_eq!(offset_c, 2.0, "in this room it was started over there");
-        assert!(!events.contains(&"room.described".to_string()));
-
-        let (offset_c, _) = turned_on_in(Some("kitchen"));
         assert_eq!(offset_c, 0.0, "learned against the fixed outdoor temperature");
+        assert_eq!(events, ["room.described"]);
     }
 
     #[test]
@@ -1079,7 +1099,7 @@ mod tests {
         run.engine.learning.weight = 1.0;
         run.engine.uncertain_after_h = Some(9.0);
 
-        run.engine.observation().set(26.0);
+        run.engine.observation().set(26.0).unwrap();
         let snap = run.step();
 
         assert_eq!((snap.room.current_c, snap.room.uncertain_after_h), (26.0, None));
@@ -1110,7 +1130,7 @@ mod tests {
     #[test]
     fn a_correction_gets_older_while_the_machine_sleeps() {
         let mut run = Stepped::new(in_office(), |e| e);
-        run.engine.observation().set(22.0);
+        run.engine.observation().set(22.0).unwrap();
         assert!(run.step().room.correction.is_some());
 
         run.ts += 8.0 * 3600.0; // the monotonic clock stood still
@@ -1129,9 +1149,32 @@ mod tests {
         store.record(unix_now() as i64 + 86_400, &[("room_c", 35.0)]).unwrap();
         let mut e = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
 
-        let room_c = e.resume_room_estimate().unwrap();
+        let room_c = e.resume_room_estimate(unix_now()).unwrap();
 
         assert!((room_c - 12.0).abs() < 0.5, "the weather's base, not the setting's: {room_c}");
+    }
+
+    #[test]
+    fn a_restart_does_not_go_by_a_base_that_says_nothing_about_today() {
+        let after = |days: i64, loss_w_per_k: f64| {
+            let settings = Settings::default();
+            settings.set(|c| c.weather.enabled = true).unwrap();
+            let mut store = Store::open_in_memory().unwrap();
+            let now = 100 * 86_400;
+            let went_by = [("room_c", 20.0), ("room/base_c", 7.0), ("room/loss_w_per_k", loss_w_per_k)];
+            store.record(now - days * 86_400, &went_by).unwrap();
+            let mut e = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
+
+            e.resume_room_estimate(now as f64).unwrap()
+        };
+        let room = Config::default().room;
+        let shut = room.thermal(RoomActivity::default());
+        let airing = room.thermal(RoomActivity { airing: true, ..Default::default() });
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+
+        assert!(near(after(6, shut.model.loss_w_per_k), 7.0), "last week's weather is the best there is");
+        assert!(near(after(8, shut.model.loss_w_per_k), shut.base_c), "too old");
+        assert!(near(after(6, airing.model.loss_w_per_k), shut.base_c), "the window was open");
     }
 
     #[test]
@@ -1170,7 +1213,7 @@ mod tests {
         let mut run = Stepped::new(Settings::default(), |e| e);
         run.step();
 
-        run.engine.observation().set(21.3);
+        run.engine.observation().set(21.3).unwrap();
         let corrected = run.step();
         let after = run.step();
 
@@ -1188,7 +1231,7 @@ mod tests {
         let before = run.step().room.doubt_c.unwrap();
 
         // So early that nothing is learned from it: the temperature is known all the same.
-        run.engine.observation().set(21.3);
+        run.engine.observation().set(21.3).unwrap();
         let corrected = run.step().room.doubt_c.unwrap();
         let hour_later = (0..3600).map(|_| run.step()).last().unwrap().room.doubt_c.unwrap();
 
@@ -1214,6 +1257,47 @@ mod tests {
         assert_eq!((taken.room.current_c, shared.id.as_str(), shared.origin.as_deref()), (22.4, "c1", Some("other")));
         assert!((after.room.current_c - 22.4).abs() < 0.01, "not taken again: {}", after.room.current_c);
         assert_eq!(run.events(), ["room.observed"]);
+    }
+
+    #[tokio::test]
+    async fn weather_switches_that_stay_apart_do_not_start_learning_over_and_over() {
+        use crate::room_sync::tests::{hub, nobody_takes_the_weather, serve, until};
+        let password = crate::link::Password::generate();
+        let ((ha, da), (hb, db)) = (hub("on", &password), hub("off", &password));
+        let machine = |hub, dir, name: &str, weather| {
+            let sync = RoomSync::new(hub, dir, name, name.into());
+            nobody_takes_the_weather(&sync);
+            let settings = in_office();
+            settings.set(|c| c.weather.enabled = weather).unwrap();
+            let run = Stepped::new(settings.clone(), |e| e.with_sync(sync.clone()));
+            (sync, settings, run)
+        };
+        let (on, on_settings, mut on_run) = machine(ha.clone(), da, "on", true);
+        let (off, off_settings, mut off_run) = machine(hb.clone(), db, "off", false);
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
+        on_settings.set(|c| c.room.learned = learned).unwrap();
+        on_run.step();
+        off_run.step();
+        let addr = serve(hb.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(ha.clone(), addr));
+        assert!(until(|| off.rooms().len() == 2).await);
+        assert!(off.join_room(&on.my_room().unwrap()));
+
+        for _ in 0..40 {
+            on_run.step();
+            off_run.step();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(on_settings.read(|c| c.weather.enabled) && !off_settings.read(|c| c.weather.enabled), "still apart");
+        let shared = on.room_events().into_iter().filter(|(_, kind)| kind == DESCRIBED).count();
+        assert!(shared <= 2, "once for each at most, not {shared} times");
+        for (name, run) in [("on", &on_run), ("off", &off_run)] {
+            let logged = run.events().iter().filter(|kind| *kind == DESCRIBED).count();
+            assert!(logged <= 1, "{name} started over {logged} times");
+        }
+        let offsets = [&on_settings, &off_settings].map(|s| s.read(|c| c.room.learned.offset_c));
+        assert_eq!(offsets, [2.0, 2.0], "and nothing learned is lost");
     }
 
     #[tokio::test]
@@ -1332,7 +1416,7 @@ mod tests {
 
     #[test]
     fn the_history_says_which_model_was_right_then() {
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 1, ..Default::default() };
+        let learned = LearnedOffset { offset_c: 1.5, corrections: 1, ..Default::default() };
         let mut run = Stepped::new(Settings::default(), |e| e);
         run.engine
             .settings
@@ -1398,6 +1482,44 @@ mod tests {
         let mut e = engine(Some(store));
         e.resume_learning(now);
         assert!(e.learning.weight > 0.99);
+    }
+
+    #[test]
+    fn a_night_off_and_a_night_asleep_are_the_same_night() {
+        let settings = Settings::default();
+        settings.set(|c| c.room.presence.people = 2).unwrap();
+        let mut asleep = Stepped::new(settings.clone(), |e| e);
+        asleep.step();
+        let evening = asleep.ts;
+        let mut store = Store::open_in_memory().unwrap();
+        let evening_c = asleep.step().room.current_c;
+        store.record(evening as i64, &[("room_c", evening_c)]).unwrap();
+        let empty = settings.read(|c| c.room.thermal(RoomActivity::default()));
+        let mut off = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
+
+        asleep.ts += 8.0 * 3600.0;
+        let asleep_c = asleep.step().room.current_c;
+        let off_c = off.begin(Instant::now(), evening + 8.0 * 3600.0).room_c.unwrap();
+
+        let nobody_c = Thermal::after(&empty, evening_c, 0.0, 8.0 * 3600.0);
+        assert!((asleep_c - nobody_c).abs() < 0.1, "asleep {asleep_c}, an empty room {nobody_c}");
+        assert!((off_c - nobody_c).abs() < 0.1, "off {off_c}, an empty room {nobody_c}");
+        assert!((off.uncertain_after_h.unwrap() - asleep.engine.uncertain_after_h.unwrap()).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_correction_is_remembered_however_much_happened_since() {
+        let now = 1_000_000.0;
+        let mut store = Store::open_in_memory().unwrap();
+        store.log_event(now as i64 - 5010, Level::Info, "room.observed", "Room set", None).unwrap();
+        for i in 0..5001 {
+            store.log_event(now as i64 - 5000 + i, Level::Info, "workload.start", "Started", None).unwrap();
+        }
+        let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
+
+        e.resume_learning(now);
+
+        assert_eq!(e.learning.last_correction, Some(now - 5010.0));
     }
 
     #[test]
