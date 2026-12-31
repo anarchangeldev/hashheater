@@ -91,7 +91,7 @@ pub(super) fn remote_correction(
             let id = c.get("id")?.as_str()?;
             let temp = c.get("temp_c")?.as_f64()?;
             let age = c.get("age_s")?.as_f64()?;
-            if id.is_empty() || id.len() > 64 || !temp.is_finite() || !(-30.0..=50.0).contains(&temp) {
+            if id.is_empty() || id.len() > 64 || check_typed(temp).is_err() {
                 return None;
             }
             if !age.is_finite() || age < 0.0 || age > CORRECTION_MAX_AGE.as_secs_f64() {

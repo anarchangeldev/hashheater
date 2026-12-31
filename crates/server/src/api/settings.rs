@@ -180,11 +180,11 @@ pub(crate) async fn observe_room(
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
-    if !(o.temp_c.is_finite() && (-30.0..=50.0).contains(&o.temp_c)) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, "temperature must be between -30 and 50 °C").into_response();
+
+    match st.observation.set(o.temp_c) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
     }
-    st.observation.set(o.temp_c);
-    StatusCode::NO_CONTENT.into_response()
 }
 
 /// This machine's room description, without who is in it. Readable by the

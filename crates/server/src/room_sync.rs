@@ -10,6 +10,8 @@
 use crate::fleet_link::Hub;
 use hashheater_core::config::{RoomActivity, RoomConfig};
 use hashheater_core::room::groups::{self, Location};
+use hashheater_core::room::learning::CORRECTED;
+use hashheater_core::room::report::correction_data;
 use hashheater_core::weather::WeatherConfig;
 use hashheater_sync::{room_key, Msg, Now, Out, Replica, Saved, Tick};
 use std::path::PathBuf;
@@ -598,8 +600,8 @@ impl RoomSync {
         let now = Self::now(&mut i);
         i.r.corrected(now);
         let room = room_of(&i.r, self.hub.id());
-        let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
-        let out = i.r.log("room.observed", room.as_deref(), data, now);
+        let data = correction_data(estimated_c, observed_c, None);
+        let out = i.r.log(CORRECTED, room.as_deref(), data, now);
         self.save(&i);
         drop(i);
         self.send(out);

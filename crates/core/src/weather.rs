@@ -72,11 +72,6 @@ impl Hourly {
         let f = (ts - t0 as f64) / (t1 - t0) as f64;
         Some(v0 + (v1 - v0) * f)
     }
-
-    /// The newest hour with data.
-    pub fn last_ts(&self) -> Option<i64> {
-        self.points.last().map(|p| p.0)
-    }
 }
 
 /// Parse Open-Meteo's `hourly.time` ("2026-12-31T05:00", UTC) and

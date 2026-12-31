@@ -5,8 +5,7 @@
 //! (the walls belong to the size). Values from another machine pass the
 //! same limits as a saved config before they touch anything.
 
-use crate::config::{Described, LearnedOffset, Presence, RoomActivity, RoomConfig};
-use crate::physics::{Boundary, Construction, Insulation, RoomGeometry, Surroundings};
+use crate::config::{Described, LearnedOffset, Presence, RoomActivity, RoomConfig, Shape};
 use crate::weather::WeatherConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,16 +22,6 @@ pub const LEARNED: &str = "learned";
 
 /// What goes on where a machine is, not what the room is like.
 pub const SWITCHES: [&str; 4] = [PEOPLE, CAT, AIRING, HEATER];
-
-#[derive(Serialize, Deserialize)]
-struct Shape {
-    geometry: RoomGeometry,
-    insulation: Insulation,
-    construction: Construction,
-    boundaries: Vec<Boundary>,
-    surroundings: Surroundings,
-    base_c: f64,
-}
 
 #[derive(Serialize, Deserialize)]
 struct Wattages {
@@ -57,13 +46,14 @@ pub fn of(room: &RoomConfig, activity: RoomActivity) -> Vec<(&'static str, Value
     let RoomConfig {
         name,
         away: _, // belongs to the machine
-        geometry,
-        insulation,
-        construction,
-        base_c,
+        // the shape
+        geometry: _,
+        insulation: _,
+        construction: _,
+        boundaries: _,
+        surroundings: _,
+        base_c: _,
         target_c,
-        boundaries,
-        surroundings,
         space_heater_w,
         person_w,
         cat_w,
@@ -73,17 +63,7 @@ pub fn of(room: &RoomConfig, activity: RoomActivity) -> Vec<(&'static str, Value
     let RoomActivity { airing, space_heater, people, cat } = activity;
     vec![
         (NAME, json!(name)),
-        (
-            SHAPE,
-            json!(Shape {
-                geometry: *geometry,
-                insulation: *insulation,
-                construction: *construction,
-                boundaries: boundaries.clone(),
-                surroundings: *surroundings,
-                base_c: *base_c,
-            }),
-        ),
+        (SHAPE, json!(Shape::of(room))),
         (TARGET, json!(target_c)),
         (WATTAGES, json!(Wattages { person_w: *person_w, cat_w: *cat_w, space_heater_w: *space_heater_w })),
         (PEOPLE, json!(people)),
@@ -131,10 +111,7 @@ pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut R
     let (mut r, mut a) = (room.clone(), *activity);
     match group {
         NAME => r.name = read(group, value)?,
-        SHAPE => {
-            let Shape { geometry, insulation, construction, boundaries, surroundings, base_c } = read(group, value)?;
-            r = RoomConfig { geometry, insulation, construction, boundaries, surroundings, base_c, ..r };
-        }
+        SHAPE => r = read::<Shape>(group, value)?.given_to(r),
         TARGET => r.target_c = read(group, value)?,
         WATTAGES => {
             let Wattages { person_w, cat_w, space_heater_w } = read(group, value)?;
@@ -200,6 +177,7 @@ impl Location {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::physics::{Boundary, Construction, Insulation, RoomGeometry, Surroundings};
     use crate::physics::{BoundaryKind, Face, Side};
 
     /// Differs from the default in every field.

@@ -5,7 +5,8 @@
 
 use crate::room_sync::RoomSync;
 use hashheater_core::config::{Config, LearnedOffset, RoomActivity, Thermal};
-use hashheater_core::room::learning::{Learning, DESCRIBED};
+use hashheater_core::room::learning::{Learning, DESCRIBED, HISTORY};
+use hashheater_core::room::report::check_typed;
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
 use hashheater_core::snapshot::{RoomPeer, Snapshot};
@@ -97,10 +98,13 @@ pub fn set_workload(
 }
 
 impl RoomObservation {
-    pub fn set(&self, temp_c: f64) {
+    pub fn set(&self, temp_c: f64) -> Result<(), String> {
+        check_typed(temp_c)?;
         if let Ok(mut o) = self.0.lock() {
             *o = Some(temp_c);
         }
+
+        Ok(())
     }
     fn take(&self) -> Option<f64> {
         self.0.lock().ok()?.take()
@@ -197,18 +201,6 @@ struct Carried {
 
 /// Reads the fleet's current members.
 pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
-
-/// The shared-history kinds for switches flipped here.
-fn activity_kinds(before: RoomActivity, now: RoomActivity) -> Vec<&'static str> {
-    let mut v = Vec::new();
-    if before.airing != now.airing {
-        v.push(if now.airing { "room.airing.start" } else { "room.airing.stop" });
-    }
-    if before.space_heater != now.space_heater {
-        v.push(if now.space_heater { "room.heater.on" } else { "room.heater.off" });
-    }
-    v
-}
 
 fn new_correction_id() -> String {
     format!("{:016x}", rand::random::<u64>())
@@ -658,11 +650,10 @@ impl Engine {
         if activity == carried.last_activity {
             return;
         }
-        self.log_activity(ts as i64, carried.last_activity, activity, room_c);
+        let kinds = self.log_activity(ts as i64, carried.last_activity, activity, room_c);
         if let Some(fleet) = fleet {
-            for kind in activity_kinds(carried.last_activity, activity) {
-                fleet.sync.log(kind);
-            }
+            // Who is in the room stays here.
+            kinds.iter().filter(|kind| HISTORY.contains(kind)).for_each(|kind| fleet.sync.log(kind));
         }
         carried.last_activity = activity;
     }
@@ -983,7 +974,7 @@ mod tests {
 
         settings.set(|c| c.room.base_c -= 4.0).unwrap();
         run.step();
-        run.engine.observation().set(15.0);
+        run.engine.observation().set(15.0).unwrap();
         run.step();
 
         let offset_c = settings.read(|c| c.room.learned.offset_c);
@@ -1031,7 +1022,7 @@ mod tests {
         settings.set(|c| c.room.base_c += 0.4).unwrap();
         run.step();
         run.engine.learning.weight = 1.0; // running for days
-        run.engine.observation().set(25.0);
+        run.engine.observation().set(25.0).unwrap();
         run.step();
         settings.set(|c| c.room.base_c += 0.4).unwrap();
         run.step();
@@ -1096,7 +1087,7 @@ mod tests {
         run.engine.learning.weight = 1.0;
         run.engine.uncertain_after_h = Some(9.0);
 
-        run.engine.observation().set(26.0);
+        run.engine.observation().set(26.0).unwrap();
         let snap = run.step();
 
         assert_eq!((snap.room.current_c, snap.room.uncertain_after_h), (26.0, None));
@@ -1127,7 +1118,7 @@ mod tests {
     #[test]
     fn a_correction_gets_older_while_the_machine_sleeps() {
         let mut run = Stepped::new(in_office(), |e| e);
-        run.engine.observation().set(22.0);
+        run.engine.observation().set(22.0).unwrap();
         assert!(run.step().room.correction.is_some());
 
         run.ts += 8.0 * 3600.0; // the monotonic clock stood still
@@ -1187,7 +1178,7 @@ mod tests {
         let mut run = Stepped::new(Settings::default(), |e| e);
         run.step();
 
-        run.engine.observation().set(21.3);
+        run.engine.observation().set(21.3).unwrap();
         let corrected = run.step();
         let after = run.step();
 
@@ -1205,7 +1196,7 @@ mod tests {
         let before = run.step().room.doubt_c.unwrap();
 
         // So early that nothing is learned from it: the temperature is known all the same.
-        run.engine.observation().set(21.3);
+        run.engine.observation().set(21.3).unwrap();
         let corrected = run.step().room.doubt_c.unwrap();
         let hour_later = (0..3600).map(|_| run.step()).last().unwrap().room.doubt_c.unwrap();
 

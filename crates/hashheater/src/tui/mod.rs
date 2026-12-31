@@ -248,11 +248,11 @@ impl App {
                 let text = buf.replace(',', ".");
                 self.input = None;
                 let msg = match text.parse::<f64>() {
-                    Ok(t) if (-30.0..=50.0).contains(&t) => {
-                        self.observation.set(t);
-                        format!("Room set to {t:.1} °C — thanks, the model will learn from it")
-                    }
-                    _ => format!("\"{text}\" is not a temperature between -30 and 50 °C"),
+                    Ok(t) => match self.observation.set(t) {
+                        Ok(()) => format!("Room set to {t:.1} °C — thanks, the model will learn from it"),
+                        Err(e) => e,
+                    },
+                    Err(_) => format!("\"{text}\" is not a temperature"),
                 };
                 self.status = Some((msg, Instant::now()));
             }

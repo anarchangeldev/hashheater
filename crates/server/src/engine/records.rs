@@ -1,47 +1,51 @@
 //! What the engine writes down: events and the history of measurements.
 
 use super::*;
+use hashheater_core::room::learning::{AIRING_OFF, AIRING_ON, CORRECTED, HEATER_OFF, HEATER_ON};
+use hashheater_core::room::report::correction_data;
 
 impl Engine {
-    /// Airing / space heater changes go to the event log, so calibration can
-    /// leave those periods out (or model them).
-    pub(super) fn log_activity(&mut self, ts: i64, before: RoomActivity, now: RoomActivity, room_c: f64) {
-        let Some(store) = self.store.as_mut() else { return };
-        let mut changes = Vec::new();
-        if before.airing != now.airing {
-            changes.push(if now.airing {
-                ("room.airing.start", "Airing started")
-            } else {
-                ("room.airing.stop", "Airing stopped")
-            });
-        }
-        if before.people != now.people {
-            changes.push(("room.people", "People in the room changed"));
-        }
-        if before.cat != now.cat {
-            changes.push(if now.cat {
-                ("room.cat.on", "Cat counted (easter egg)")
-            } else {
-                ("room.cat.off", "Cat no longer counted")
-            });
-        }
-        if before.space_heater != now.space_heater {
-            changes.push(if now.space_heater {
-                ("room.heater.on", "Space heater on")
-            } else {
-                ("room.heater.off", "Space heater off")
-            });
-        }
+    /// What was switched goes to the event log, so calibration can leave
+    /// those periods out (or model them). Answers with the kinds.
+    pub(super) fn log_activity(
+        &mut self,
+        ts: i64,
+        before: RoomActivity,
+        now: RoomActivity,
+        room_c: f64,
+    ) -> Vec<&'static str> {
+        let switched = |was: bool, is: bool, on, off| (was != is).then_some(if is { on } else { off });
+        let changes = [
+            switched(before.airing, now.airing, (AIRING_ON, "Airing started"), (AIRING_OFF, "Airing stopped")),
+            (before.people != now.people).then_some(("room.people", "People in the room changed")),
+            switched(
+                before.cat,
+                now.cat,
+                ("room.cat.on", "Cat counted (easter egg)"),
+                ("room.cat.off", "Cat no longer counted"),
+            ),
+            switched(
+                before.space_heater,
+                now.space_heater,
+                (HEATER_ON, "Space heater on"),
+                (HEATER_OFF, "Space heater off"),
+            ),
+        ];
         // Local event log only; never served to other machines.
         let data = serde_json::json!({
             "room_c": room_c, "airing": now.airing, "space_heater": now.space_heater,
             "people": now.people, "cat": now.cat,
         });
-        for (kind, msg) in changes {
-            if let Err(e) = store.log_event(ts, Level::Info, kind, msg, Some(&data)) {
-                tracing::warn!("logging activity failed: {e}");
+        let changes = changes.into_iter().flatten();
+        if let Some(store) = self.store.as_mut() {
+            for (kind, msg) in changes.clone() {
+                if let Err(e) = store.log_event(ts, Level::Info, kind, msg, Some(&data)) {
+                    tracing::warn!("logging activity failed: {e}");
+                }
             }
         }
+
+        changes.map(|(kind, _)| kind).collect()
     }
 
     /// Every workload start, stop, guard trip and mode change goes to the event log.
@@ -63,12 +67,12 @@ impl Engine {
 
     pub(super) fn log_observation(&mut self, ts: i64, estimated: f64, observed: f64, from: Option<&str>) {
         let Some(store) = self.store.as_mut() else { return };
-        let data = serde_json::json!({ "estimated_c": estimated, "observed_c": observed, "from": from });
+        let data = correction_data(estimated, observed, from);
         let msg = match from {
             Some(m) => format!("Room set to {observed:.1} °C, corrected on {m} (model said {estimated:.1} °C)"),
             None => format!("Room set to {observed:.1} °C (model said {estimated:.1} °C)"),
         };
-        if let Err(e) = store.log_event(ts, Level::Info, "room.observed", &msg, Some(&data)) {
+        if let Err(e) = store.log_event(ts, Level::Info, CORRECTED, &msg, Some(&data)) {
             tracing::warn!("logging observation failed: {e}");
         }
     }

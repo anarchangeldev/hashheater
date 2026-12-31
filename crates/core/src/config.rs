@@ -70,11 +70,9 @@ impl LearnedOffset {
     }
 }
 
-/// What describes a room, without who is in it: what machines in the same
-/// room can copy from each other.
+/// What the room is like: everything its described temperature comes from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RoomDescription {
-    pub name: String,
+pub struct Shape {
     pub geometry: RoomGeometry,
     pub insulation: Insulation,
     pub construction: Construction,
@@ -84,10 +82,9 @@ pub struct RoomDescription {
     pub base_c: f64,
 }
 
-impl RoomDescription {
+impl Shape {
     pub fn of(r: &RoomConfig) -> Self {
         Self {
-            name: r.name.clone(),
             geometry: r.geometry,
             insulation: r.insulation,
             construction: r.construction,
@@ -97,21 +94,32 @@ impl RoomDescription {
         }
     }
 
-    /// Checked like a saved config (it may come from another machine).
-    pub fn validate(&self) -> Result<(), String> {
-        let mut r = RoomConfig::default();
-        self.apply_to(&mut r);
-        r.validate()
+    pub fn given_to(self, room: RoomConfig) -> RoomConfig {
+        let Self { geometry, insulation, construction, boundaries, surroundings, base_c } = self;
+
+        RoomConfig { geometry, insulation, construction, boundaries, surroundings, base_c, ..room }
+    }
+}
+
+/// What describes a room, without who is in it: what machines in the same
+/// room can copy from each other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomDescription {
+    pub name: String,
+    #[serde(flatten)]
+    pub shape: Shape,
+}
+
+impl RoomDescription {
+    pub fn of(r: &RoomConfig) -> Self {
+        Self { name: r.name.clone(), shape: Shape::of(r) }
     }
 
-    pub fn apply_to(&self, r: &mut RoomConfig) {
-        r.name = self.name.clone();
-        r.geometry = self.geometry;
-        r.insulation = self.insulation;
-        r.construction = self.construction;
-        r.boundaries = self.boundaries.clone();
-        r.surroundings = self.surroundings;
-        r.base_c = self.base_c;
+    /// Checked like a saved config (it may come from another machine).
+    pub fn validate(&self) -> Result<(), String> {
+        let Self { name, shape } = self.clone();
+
+        shape.given_to(RoomConfig { name, ..Default::default() }).validate()
     }
 }
 
@@ -275,11 +283,6 @@ impl RoomConfig {
         Ok(())
     }
 
-    /// The model with no activity (no airing, no heater).
-    pub fn model(&self) -> RoomModel {
-        self.thermal(RoomActivity::default()).model
-    }
-
     /// Whether the described surfaces drive the model (enough of the room's
     /// box is described) rather than the simple insulation preset.
     pub fn uses_boundaries(&self) -> bool {
@@ -400,7 +403,7 @@ pub struct Config {
 }
 
 /// (what it is, value, lowest, highest)
-fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
+pub(crate) fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
     for &(name, v, lo, hi) in values {
         if !(v.is_finite() && (lo..=hi).contains(&v)) {
             return Err(format!("{name} must be between {lo} and {hi}"));
