@@ -619,9 +619,6 @@ impl Replica {
         });
         b.entries.sort_by_key(|e| e.n);
         b.entries.dedup_by_key(|e| e.n);
-        if b.log == self.log_id && b.entries.len() as u64 != b.upto - have {
-            return Vec::new(); // numbers this machine never gave out would close its log
-        }
         b.after = have;
         self.s.have.insert(b.log.clone(), b.upto);
         self.s.logs.entry(b.log.clone()).or_default().extend(b.entries.iter().cloned());
@@ -1269,14 +1266,6 @@ mod tests {
             f.receive("m1", Msg::Beat(b), now);
         }
         assert_eq!(f.tick(20.0, 0.0, now).others_w, 100.0);
-        // The own log can't be closed from outside by a number nobody wrote.
-        let last = Entry { n: u64::MAX, ms: 1, by: "m0".into(), room: None, kind: "x".into(), data: Value::Null };
-        for entries in [vec![], vec![last]] {
-            f.receive("m1", Msg::Log { batch: Batch { log: "log-m0".into(), after: 0, upto: u64::MAX, entries } }, now);
-            assert_eq!(f.s.have.get("log-m0"), None);
-        }
-        f.log("airing", None, Value::Null, now);
-        assert_eq!(f.history().len(), 1);
         assert_eq!(Msg::parse(r#"{"type":"from_the_future","x":1}"#), None);
     }
 
@@ -1306,6 +1295,23 @@ mod tests {
         net.run(4);
         net.assert_same();
         assert_eq!(net.nodes[1].f.history().len(), 3);
+    }
+
+    #[test]
+    fn a_count_that_fell_behind_catches_up_over_entries_too_old_to_keep() {
+        let mut net = joined(2);
+        let now = net.now(0);
+        let f = &mut net.nodes[0].f;
+        let mut hear = |upto, entries| {
+            let batch = Batch { log: "log-m0".into(), after: 0, upto, entries };
+            f.receive("m1", Msg::Log { batch }, now);
+            f.log("airing", None, Value::Null, now);
+            f.s.have["log-m0"]
+        };
+        let kept = Entry { n: 5, ms: now.utc_ms, by: "m0".into(), room: None, kind: "x".into(), data: Value::Null };
+
+        assert_eq!(hear(5, vec![kept]), 6, "1 to 4 were dropped for their age");
+        assert_eq!(hear(9, vec![]), 10, "all of them were");
     }
 
     #[test]
