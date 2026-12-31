@@ -121,6 +121,58 @@ impl Session {
     }
 }
 
+/// Largest content of one Noise message (65 535 minus the 16-byte tag).
+pub const MAX_PLAIN: usize = MAX_MSG - 16;
+/// Largest message after reassembly.
+pub const MAX_TOTAL: usize = 8 << 20;
+
+impl Session {
+    /// A message of any size (up to [`MAX_TOTAL`]) as sealed frames: each
+    /// piece starts with 1 ("more follows") or 0 ("last").
+    pub fn seal_message(&mut self, msg: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
+        if msg.len() > MAX_TOTAL {
+            bail!("message over {MAX_TOTAL} bytes");
+        }
+        let chunk = MAX_PLAIN - 1;
+        let pieces: Vec<&[u8]> = if msg.is_empty() { vec![&[][..]] } else { msg.chunks(chunk).collect() };
+        let last = pieces.len() - 1;
+        pieces
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut plain = Vec::with_capacity(p.len() + 1);
+                plain.push(u8::from(i != last));
+                plain.extend_from_slice(p);
+                self.seal(&plain)
+            })
+            .collect()
+    }
+}
+
+/// Puts sealed frames back together into messages.
+#[derive(Default)]
+pub struct Inbox {
+    buf: Vec<u8>,
+}
+
+impl Inbox {
+    /// Open one frame; a whole message when its last piece arrives.
+    pub fn push(&mut self, session: &mut Session, frame: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
+        let plain = session.open(frame)?;
+        let (&more, rest) = plain.split_first().ok_or_else(|| anyhow!("empty frame"))?;
+        if self.buf.len() + rest.len() > MAX_TOTAL {
+            self.buf.clear();
+            bail!("message over {MAX_TOTAL} bytes");
+        }
+        self.buf.extend_from_slice(rest);
+        Ok(match more {
+            0 => Some(std::mem::take(&mut self.buf)),
+            1 => None,
+            _ => bail!("bad frame"),
+        })
+    }
+}
+
 fn builder<'a>(psk: &'a [u8; 32], prologue: &'a [u8]) -> anyhow::Result<snow::Builder<'a>> {
     Ok(snow::Builder::new(PATTERN.parse()?).psk(0, psk)?.prologue(prologue)?)
 }
@@ -190,6 +242,26 @@ mod tests {
         assert_eq!(a.open(&b.seal(b"back").unwrap()).unwrap(), b"back");
         // A replayed or tampered message is refused.
         assert!(b.open(&m).is_err());
+    }
+
+    #[test]
+    fn big_messages_are_split_and_put_back_together() {
+        let p = Password::generate();
+        let (mut a, mut b) = pair(&p, &p, b"v1", b"v1").unwrap();
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let frames = a.seal_message(&big).unwrap();
+        assert_eq!(frames.len(), 4);
+        assert!(frames.iter().all(|f| f.len() <= MAX_MSG));
+        let mut inbox = Inbox::default();
+        let mut got = None;
+        for f in &frames {
+            got = inbox.push(&mut b, f).unwrap();
+        }
+        assert_eq!(got.unwrap(), big);
+        // Small and empty messages are one frame.
+        let f = a.seal_message(b"").unwrap();
+        assert_eq!(inbox.push(&mut b, &f[0]).unwrap().unwrap(), b"");
+        assert!(a.seal_message(&vec![0; MAX_TOTAL + 1]).is_err());
     }
 
     #[test]
