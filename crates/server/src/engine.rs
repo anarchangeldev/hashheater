@@ -485,9 +485,9 @@ impl Engine {
                 described = live.room.description_changed(&config.room);
                 config.room = live.room.clone();
             });
-            // Known now, so it isn't taken for a change made here.
-            self.described = Some((config.room.clone(), config.weather.enabled));
             if described {
+                // Known now, so it isn't taken for a change made here.
+                self.described = Some((config.room.clone(), config.weather.enabled));
                 self.log_described(ts as i64);
                 self.restart_learning(ts);
             }
@@ -502,7 +502,7 @@ impl Engine {
             self.restart_learning(ts);
         }
         self.fleet_room = room_id;
-        if let Some(new) = sync.weather(&config.weather) {
+        if let Some((new, same_room)) = sync.weather(&config.weather) {
             remember(&self.settings, "the fleet's weather place", |c| {
                 // Unless it was edited here this very moment.
                 if c.weather == config.weather {
@@ -510,8 +510,8 @@ impl Engine {
                 }
                 config.weather = c.weather.clone();
             });
-            // Not switched here: what the room learned was started over there.
-            if let Some((_, weather_on)) = &mut self.described {
+            // What this room learned was started over where it was switched.
+            if let Some((_, weather_on)) = self.described.as_mut().filter(|_| same_room) {
                 *weather_on = config.weather.enabled;
             }
         }
@@ -1053,9 +1053,9 @@ mod tests {
         assert!(run.events().contains(&"room.described".to_string()));
     }
 
-    #[test]
-    fn the_weather_turned_on_elsewhere_keeps_what_the_room_learned() {
-        use crate::room_sync::tests::{hub, others_turn_the_weather_on};
+    /// A room that learned 2 °C, in a fleet, after `change` and a few steps.
+    fn learned_after(change: impl Fn(&Settings, &RoomSync, &mut dyn FnMut())) -> (f64, Vec<String>) {
+        use crate::room_sync::tests::hub;
         let settings = in_office();
         let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3 };
         settings.set(|c| c.room.learned = learned).unwrap();
@@ -1064,15 +1064,48 @@ mod tests {
         let mut run = Stepped::new(settings.clone(), |e| e.with_sync(sync.clone()));
         run.step();
 
-        others_turn_the_weather_on(&sync);
+        change(&settings, &sync, &mut || drop(run.step()));
         for _ in 0..3 {
             run.step();
         }
 
-        assert!(settings.read(|c| c.weather.enabled));
-        assert_eq!(settings.read(|c| c.room.learned.offset_c), 2.0, "started over there, if at all");
-        assert!(!run.events().contains(&"room.described".to_string()));
         let _ = std::fs::remove_dir_all(dir);
+        (settings.read(|c| c.room.learned.offset_c), run.events())
+    }
+
+    #[test]
+    fn the_weather_turned_on_elsewhere_starts_learning_over_once_per_room() {
+        use crate::room_sync::tests::others_turn_the_weather_on;
+        let turned_on_in = |room: Option<&str>| {
+            learned_after(|settings, sync, step| {
+                let mine = sync.my_room().unwrap();
+                others_turn_the_weather_on(sync, room.unwrap_or(&mine));
+                step();
+                assert!(settings.read(|c| c.weather.enabled));
+            })
+        };
+
+        let (offset_c, events) = turned_on_in(None);
+        assert_eq!(offset_c, 2.0, "in this room it was started over there");
+        assert!(!events.contains(&"room.described".to_string()));
+
+        let (offset_c, _) = turned_on_in(Some("kitchen"));
+        assert_eq!(offset_c, 0.0, "learned against the fixed outdoor temperature");
+    }
+
+    #[test]
+    fn small_changes_add_up_whatever_else_comes_in_between() {
+        use crate::room_sync::tests::others_set;
+        let (offset_c, _) = learned_after(|settings, sync, step| {
+            for target_c in [22.0, 23.0] {
+                settings.set(|c| c.room.base_c += 0.4).unwrap();
+                step();
+                others_set(sync, &[("target", target_c.into())]);
+                step();
+            }
+        });
+
+        assert_eq!(offset_c, 0.0, "as on every other machine in the room");
     }
 
     #[test]

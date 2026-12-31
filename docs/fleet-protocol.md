@@ -89,7 +89,9 @@ Every machine runs its own model. In each room the others follow one of them:
 1. only machines heard from in the last 20 s, whose estimate is settled (not
    just started or woken up);
 2. of those, the ones with the newest correction;
-3. then the order: the main machine, its stand-ins, and the rest by when they
+3. then the ones that kept running: a machine that started or woke up less than
+   an hour ago and found nobody to ask gives way to them;
+4. then the order: the main machine, its stand-ins, and the rest by when they
    joined. The main machine is chosen on the Fleet page ("make main"); until
    one is chosen, the machine that joined first leads.
 

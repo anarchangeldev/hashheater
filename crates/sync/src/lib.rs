@@ -26,6 +26,9 @@ const TEMPS_C: std::ops::RangeInclusive<f64> = -30.0..=60.0;
 
 /// No message for this long: the machine is gone.
 pub const SILENT_MS: i64 = 20_000;
+/// How long after a start or sleep the own estimate gives way to that of a
+/// machine that kept running.
+const GUESS_MS: i64 = 3_600_000;
 /// Heat of a machine that went silent still counts for this long.
 pub const HEAT_HOLD_MS: i64 = 60_000;
 /// A longer pause between ticks means this machine was asleep.
@@ -100,6 +103,10 @@ pub struct Beat {
     pub correction: Stamp,
     /// False right after a start or sleep: the estimate is a guess.
     pub settled: bool,
+    /// Settled only for want of another machine, not long after a start or
+    /// sleep: one that kept running knows better. Older versions don't say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guess: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,6 +255,7 @@ pub struct Replica {
     s: Saved,
     peers: BTreeMap<String, Peer>,
     settled: bool,
+    guess: bool,
     awake_since: i64,
     last_tick: i64,
     changes: Changes,
@@ -274,6 +282,7 @@ impl Replica {
             s: saved,
             peers: BTreeMap::new(),
             settled: false,
+            guess: true,
             awake_since: now.mono_ms,
             last_tick: now.mono_ms,
             changes: Changes::default(),
@@ -401,8 +410,7 @@ impl Replica {
         let old = self.machine(&self.me);
         if old.room.as_deref() != room || old.away != away {
             // Another room's temperature means nothing here.
-            self.settled = false;
-            self.awake_since = now.mono_ms;
+            self.start_over(now);
             self.s.room.correction = Stamp::default();
             self.changes.save = true;
         }
@@ -628,20 +636,27 @@ impl Replica {
         self.s.room.correction = Stamp { ms: now.utc_ms.max(after), by: self.me.clone() };
         self.changes.save = true;
         self.settled = true;
+        self.guess = false;
+    }
+
+    /// The own estimate is old or of another room: ask the others first.
+    fn start_over(&mut self, now: Now) {
+        self.settled = false;
+        self.guess = true;
+        self.awake_since = now.mono_ms;
     }
 
     /// Call every ~2 s with the own model's temperature and heat.
     pub fn tick(&mut self, temp_c: f64, heat_w: f64, now: Now) -> Tick {
         if now.mono_ms - self.last_tick > SLEEP_GAP_MS {
-            self.settled = false;
-            self.awake_since = now.mono_ms;
+            self.start_over(now);
         }
         self.last_tick = now.mono_ms;
         let me = self.machine(&self.me);
         let room = me.room.filter(|_| !me.away);
         let order = room.as_deref().map(|r| self.order(r)).unwrap_or_default();
 
-        let mut best: Option<(&Stamp, usize, &str, f64)> = None;
+        let mut best: Option<((&Stamp, bool, usize), &str, f64)> = None;
         let mut others_w = 0.0;
         let mut silent = Vec::new();
         for (place, id) in order.iter().enumerate() {
@@ -660,33 +675,37 @@ impl Replica {
                 silent.push(id.clone());
                 continue;
             }
-            let (settled, correction, temp) = match beat {
-                Some(b) => (b.settled, &b.correction, b.temp_c),
-                None => (self.settled, &self.s.room.correction, temp_c),
+            let (settled, guess, correction, temp) = match beat {
+                Some(b) => (b.settled, b.guess, &b.correction, b.temp_c),
+                None => (self.settled, self.guess, &self.s.room.correction, temp_c),
             };
-            // Newest correction first, then the user's order.
-            if settled && best.is_none_or(|(c, p, ..)| (correction, usize::MAX - place) > (c, usize::MAX - p)) {
-                best = Some((correction, place, id, temp));
+            // Newest correction first, then who kept running, then the user's order.
+            let rank = (correction, !guess, usize::MAX - place);
+            if settled && best.is_none_or(|(b, ..)| rank > b) {
+                best = Some((rank, id, temp));
             }
         }
 
         let mut adopt_c = None;
         let mut source = self.me.clone();
         let mut correction = None;
-        if let Some((c, _, id, temp)) = best {
+        if let Some(((c, known, _), id, temp)) = best {
             if id != self.me {
                 adopt_c = Some(temp);
                 source = id.to_string();
-                correction = Some(c.clone());
+                correction = Some((c.clone(), !known));
             }
         }
-        if let Some(c) = correction {
+        let awake_ms = now.mono_ms - self.awake_since;
+        if let Some((c, guess)) = correction {
             self.changes.save |= self.s.room.correction != c;
             self.s.room.correction = c;
             self.settled = true;
-        } else if now.mono_ms - self.awake_since >= SILENT_MS {
+            self.guess = guess;
+        } else {
             // Nobody to learn from: the own estimate is the best there is.
-            self.settled = true;
+            self.settled |= awake_ms >= SILENT_MS;
+            self.guess &= awake_ms < GUESS_MS;
         }
 
         self.drop_old(now);
@@ -696,6 +715,7 @@ impl Replica {
             temp_c: adopt_c.unwrap_or(temp_c).clamp(*TEMPS_C.start(), *TEMPS_C.end()),
             correction: self.s.room.correction.clone(),
             settled: self.settled,
+            guess: self.guess,
         };
         Tick { out: self.to_all(Msg::Beat(beat), None), source, adopt_c, others_w, silent }
     }
@@ -967,6 +987,23 @@ mod tests {
     }
 
     #[test]
+    fn a_main_that_connects_late_after_a_night_still_learns() {
+        let mut net = joined(2);
+        net.stop(0);
+        net.run(8 * 3600);
+        net.nodes[1].temp = 24.0; // what the room is after a night of heating
+        let saved = net.nodes[0].f.s.clone();
+        net.start(0, saved, "log-m0", 15.0);
+        net.run(120); // on its own meanwhile: no network yet
+
+        net.link(0, 1);
+        net.run(10);
+
+        assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (24.0, 24.0), "not what it only worked out");
+        assert_eq!(net.source(1), "m0", "and it leads again");
+    }
+
+    #[test]
     fn a_main_that_ran_all_along_keeps_its_temperature() {
         let mut net = joined(2);
         net.cut(0, 1);
@@ -1216,7 +1253,7 @@ mod tests {
         f.receive("stranger", Msg::Groups { groups: [("z".into(), g(1, "q", json!(1)))].into() }, now);
         assert_eq!(f.s, before);
         for (heat_w, temp_c) in [(f64::NAN, 20.0), (-5.0, 20.0), (1e9, 20.0), (100.0, f64::INFINITY), (100.0, 900.0)] {
-            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true };
+            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true, guess: false };
             f.receive("m1", Msg::Beat(b), now);
         }
         assert_eq!(f.tick(20.0, 0.0, now).others_w, 100.0);
@@ -1360,7 +1397,7 @@ mod tests {
         const E: &str = r#"[{"n":1,"ms":5,"by":"m1","room":"r1","kind":"airing","data":{"on":true}},{"n":2,"ms":6,"by":"m1","kind":"x"}]"#;
         let entries = vec![entry, bare];
         let batch = Batch { log: "l1".into(), after: 0, upto: 2, entries: entries.clone() };
-        let beat = Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true };
+        let beat = Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true, guess: false };
         for (msg, text) in [
             (
                 Msg::Sync { groups: groups.clone(), have: have.clone() },

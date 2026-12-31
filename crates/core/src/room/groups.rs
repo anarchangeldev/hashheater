@@ -112,6 +112,17 @@ pub fn changed(before: (&RoomConfig, RoomActivity), after: (&RoomConfig, RoomAct
         .collect()
 }
 
+/// Described anew on one machine while another one learned: that says nothing
+/// about the room as it is described now.
+fn fits(against: Option<Described>, room: &RoomConfig) -> bool {
+    against.is_none_or(|a| !a.differs(&room.described()))
+}
+
+/// Whether what was learned elsewhere holds for the room as described here.
+pub fn learned_fits(value: &Value, room: &RoomConfig) -> bool {
+    Learned::deserialize(value).is_ok_and(|l| fits(l.against, room))
+}
+
 /// Take one group into the room. On an error nothing has changed.
 /// `Ok(false)`: a group of a newer version, to be left alone.
 pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut RoomActivity) -> Result<bool, String> {
@@ -136,10 +147,7 @@ pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut R
         HEATER => a.space_heater = read(group, value)?,
         LEARNED => {
             let Learned { offset_c, corrections, against } = read(group, value)?;
-            // Described anew on one machine while another one learned: that
-            // says nothing about the room as it is described now.
-            let applies = against.is_none_or(|a| !a.differs(&r.described()));
-            let (offset_c, corrections) = if applies { (offset_c, corrections) } else { (0.0, 0) };
+            let (offset_c, corrections) = if fits(against, &r) { (offset_c, corrections) } else { (0.0, 0) };
             if (offset_c, corrections) != (r.learned.offset_c, r.learned.corrections) {
                 // Learned from a correction just now, wherever it was typed.
                 r.learned = LearnedOffset { offset_c, corrections, weight: 0.0 };

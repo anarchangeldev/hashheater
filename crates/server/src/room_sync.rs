@@ -273,7 +273,9 @@ impl RoomSync {
             None => {
                 let id = format!("{:016x}", rand::random::<u64>());
                 out.extend(i.r.set_me(&self.name, Some(&id), room.away, now));
-                for (g, v) in groups::of(room, *act) {
+                // Airing and the heater of a machine that is away aren't this room's.
+                let there = if room.away { RoomActivity { airing: false, space_heater: false, ..*act } } else { *act };
+                for (g, v) in groups::of(room, there) {
                     out.extend(i.r.set(&room_key(&id, g), v, now));
                 }
                 i.synced = Some((room.clone(), *act));
@@ -307,7 +309,8 @@ impl RoomSync {
         step.room_entries = changes.entries.iter().any(|e| e.room.as_deref() == Some(room_id.as_str()));
         let mut incoming: Vec<&str> = keys.iter().filter_map(|key| key.strip_prefix(&prefix)).collect();
         // Last, and again after a new description: what was learned holds for one only.
-        if incoming.contains(&groups::SHAPE) || incoming.contains(&groups::LEARNED) {
+        let described = incoming.contains(&groups::SHAPE);
+        if described || incoming.contains(&groups::LEARNED) {
             incoming.retain(|g| *g != groups::LEARNED);
             incoming.push(groups::LEARNED);
         }
@@ -316,6 +319,13 @@ impl RoomSync {
                 continue;
             }
             let Some(v) = i.r.get(&room_key(&room_id, g)).cloned() else { continue };
+            if g == groups::LEARNED && !described && room.learned.corrections > 0 && !groups::learned_fits(&v, room) {
+                // From before this description: what was learned since stays,
+                // and the others get it back.
+                let own = groups::of(room, *act).into_iter().find(|(g, _)| *g == groups::LEARNED);
+                out.extend(own.into_iter().flat_map(|(g, v)| i.r.set(&room_key(&room_id, g), v, now)));
+                continue;
+            }
             match groups::apply(g, &v, room, act) {
                 Ok(true) => {
                     step.applied = true;
@@ -386,8 +396,9 @@ impl RoomSync {
 
     /// The weather place, one for the whole fleet: publish an edit made
     /// here, or return the settings with the fleet's place taken in. On the
-    /// first look the fleet's place wins over the one here.
-    pub fn weather(&self, here: &WeatherConfig) -> Option<WeatherConfig> {
+    /// first look the fleet's place wins over the one here. With it, whether
+    /// it was edited by a machine in this room.
+    pub fn weather(&self, here: &WeatherConfig) -> Option<(WeatherConfig, bool)> {
         let mut i = self.inner.lock().ok()?;
         let place = Location::of(here);
         let edited = match &i.weather {
@@ -414,7 +425,11 @@ impl RoomSync {
             }
         }
         i.weather = Some((Location::of(&new), fleet));
-        (new != *here).then_some(new)
+        let by = i.r.saved().groups.get(WEATHER_KEY).map(|g| g.at.by.clone());
+        let room = by.and_then(|by| room_of(&i.r, &by));
+        let same_room = room.is_some() && room == room_of(&i.r, self.hub.id());
+
+        (new != *here).then_some((new, same_room))
     }
 
     /// The fleet's rooms with who is in them and who leads, for the Rooms
@@ -823,12 +838,18 @@ pub(crate) mod tests {
         }
     }
 
-    /// The weather was switched on on another machine.
-    pub(crate) fn others_turn_the_weather_on(s: &RoomSync) {
+    /// The weather was switched on on a machine in `room`.
+    pub(crate) fn others_turn_the_weather_on(s: &RoomSync, room: &str) {
         let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
         let mut i = s.inner.lock().unwrap();
         let now = RoomSync::now(&mut i);
-        i.r.set(WEATHER_KEY, on, now);
+        let mut other = Replica::new("other", "other-log", Saved::default(), now);
+        other.set_me("Other", Some(room), false, now);
+        other.set(WEATHER_KEY, on, now);
+        i.r.connected("other");
+        for (_, msg) in other.connected("weather") {
+            i.r.receive("other", msg, now);
+        }
     }
 
     #[test]
@@ -854,6 +875,39 @@ pub(crate) mod tests {
 
         assert_eq!((act.airing, act.space_heater), (false, true), "back home: what goes on there");
         assert_eq!(airing_at_home(), Some(false.into()));
+    }
+
+    #[test]
+    fn a_first_room_made_while_away_has_no_window_open_at_home() {
+        let (s, ..) = alone();
+        let mut room = RoomConfig { away: true, ..Default::default() };
+        let mut act = RoomActivity { airing: true, space_heater: true, people: 2, cat: false };
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert!(act.airing, "still open where the machine is");
+
+        room.away = false;
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(act, RoomActivity { airing: false, space_heater: false, people: 2, cat: false });
+    }
+
+    #[test]
+    fn what_fits_the_description_is_not_lost_to_what_was_learned_before_it() {
+        let (s, ..) = alone();
+        let learned = |offset_c| hashheater_core::config::LearnedOffset { offset_c, weight: 0.0, corrections: 2 };
+        let (mut room, mut act) = (RoomConfig { learned: learned(1.5), ..Default::default() }, RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        // Corrected later on a machine that hadn't heard of this description.
+        let old = RoomConfig { base_c: room.base_c - 4.0, learned: learned(-3.0), ..room.clone() };
+        let learned_there = groups::of(&old, act).pop().unwrap();
+        others_set(&s, &[learned_there]);
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!(room.learned.offset_c, 1.5);
+        let key = room_key(&s.my_room().unwrap(), groups::LEARNED);
+        let shared = s.inner.lock().unwrap().r.get(&key).cloned().unwrap();
+        assert_eq!(shared["offset_c"], 1.5, "and the others get it back");
     }
 
     #[test]
