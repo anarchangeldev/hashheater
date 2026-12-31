@@ -12,6 +12,7 @@ use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::workload::guard::{GuardLimits, GuardState};
 use hashheater_core::workload::{Mode, RunState, SharedWorkload};
+use hashheater_core::DEFAULT_PORT;
 use hashheater_server::app;
 use hashheater_server::engine::{set_workload, ActivityHandle, Engine, EngineThread, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -37,8 +38,6 @@ const HISTORY_LEN: usize = 300;
 const FRAME: Duration = Duration::from_millis(80);
 const TABS: [&str; 4] = ["Heater", "Devices", "Sensors", "Settings"];
 const SETTINGS_TAB: usize = 3;
-/// Where the app or `serve` answers unless told otherwise.
-const DEFAULT_PORT: u16 = 7878;
 
 /// What a key would change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,10 +63,10 @@ fn change_by(code: KeyCode, on_settings: bool, field: Option<settings::Field>) -
 /// Why a change can't be made here. The running app keeps its own copy of
 /// the settings and would overwrite ours; a fleet only hears about changes
 /// made in the app, and its room would win again after a restart.
-fn refused(change: Change, app_running: bool, shared: bool) -> Option<&'static str> {
+fn refused(change: Change, app_running: bool, shared: bool) -> Option<String> {
     match change {
-        _ if app_running => Some("HashHeater is running, change it there (http://localhost:7878)"),
-        Change::Room if shared => Some("This room is shared with your fleet, change it in the app"),
+        _ if app_running => Some(format!("HashHeater is running, change it there (http://localhost:{DEFAULT_PORT})")),
+        Change::Room if shared => Some("This room is shared with your fleet, change it in the app".into()),
         _ => None,
     }
 }
@@ -187,7 +186,7 @@ impl App {
                     let why = change_by(k.code, on_settings, field)
                         .and_then(|c| refused(c, app::already_running(DEFAULT_PORT), self.shared));
                     if let Some(why) = why {
-                        self.status = Some((why.into(), Instant::now()));
+                        self.status = Some((why, Instant::now()));
                         continue;
                     }
                     match k.code {
