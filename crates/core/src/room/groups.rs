@@ -68,7 +68,7 @@ pub fn of(room: &RoomConfig, activity: RoomActivity) -> Vec<(&'static str, Value
         person_w,
         cat_w,
         presence: _, // the saved copy of `activity`
-        learned: LearnedOffset { offset_c, weight: _, corrections, against },
+        learned: LearnedOffset { offset_c, corrections, against },
     } = room;
     let RoomActivity { airing, space_heater, people, cat } = activity;
     vec![
@@ -152,10 +152,7 @@ pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut R
             // says nothing about the room as it is described now.
             let (offset_c, corrections, against) =
                 if against.differs(&now) { (0.0, 0, now) } else { (offset_c, corrections, against) };
-            let same = (offset_c, corrections) == (r.learned.offset_c, r.learned.corrections);
-            // Otherwise learned from a correction just now, wherever it was typed.
-            let weight = if same { r.learned.weight } else { 0.0 };
-            r.learned = LearnedOffset { offset_c, weight, corrections, against: Some(against) };
+            r.learned = LearnedOffset { offset_c, corrections, against: Some(against) };
         }
         _ => return Ok(false),
     }
@@ -232,7 +229,7 @@ mod tests {
             person_w: 80.0,
             cat_w: 10.0,
             presence: Presence { people: 3, cat: true },
-            learned: LearnedOffset { offset_c: 1.25, weight: 0.4, corrections: 6, ..Default::default() },
+            learned: LearnedOffset { offset_c: 1.25, corrections: 6, ..Default::default() },
         };
         (room, RoomActivity { airing: true, space_heater: true, people: 3, cat: true })
     }
@@ -246,7 +243,7 @@ mod tests {
             let value: Value = serde_json::from_str(&value.to_string()).unwrap();
             assert_eq!(apply(group, &value, &mut r, &mut a), Ok(true), "{group}");
         }
-        let learned = LearnedOffset { weight: 0.0, against: Some(room.described()), ..room.learned };
+        let learned = LearnedOffset { against: Some(room.described()), ..room.learned };
         let expected = RoomConfig { away: false, learned, ..room.clone() };
         assert_eq!(json!(r), json!(expected));
         assert_eq!(a, activity);
@@ -311,16 +308,6 @@ mod tests {
         shape["ceiling_fan"] = json!(true);
         assert_eq!(apply(SHAPE, &shape, &mut r, &mut a), Ok(true));
         assert_eq!(json!(r), before);
-    }
-
-    #[test]
-    fn a_correction_learned_elsewhere_restarts_the_weight_once() {
-        let (mut r, mut a) = office();
-        let same = json!({"offset_c": 1.25, "corrections": 6});
-        apply(LEARNED, &same, &mut r, &mut a).unwrap();
-        assert_eq!(r.learned.weight, 0.4, "reading it again at the next start changes nothing");
-        apply(LEARNED, &json!({"offset_c": 2.0, "corrections": 7}), &mut r, &mut a).unwrap();
-        assert_eq!((r.learned.offset_c, r.learned.weight, r.learned.corrections), (2.0, 0.0, 7));
     }
 
     #[test]

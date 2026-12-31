@@ -9,7 +9,7 @@
 
 use hashheater_core::config::{LearnedOffset, RoomActivity, RoomConfig};
 use hashheater_core::physics::{Boundary, BoundaryKind, RoomGeometry, Surroundings, AIR_W_PER_M3H_K};
-use hashheater_core::room::replay::{replay, Moment};
+use hashheater_core::room::replay::{replay, Moment, Shown};
 use std::f64::consts::TAU;
 
 const STEP_S: f64 = 300.0;
@@ -168,19 +168,19 @@ struct App {
 
 /// What the app shows, step by step, as the engine computes it.
 fn estimate(room: &Room, app: App) -> (Vec<f64>, LearnedOffset) {
-    let (shown, learned) = estimate_and_learned(room, app);
+    let shown = replayed(room, app);
 
-    (shown, *learned.last().unwrap())
+    (shown.iter().map(|s| s.room_c).collect(), shown.last().unwrap().learned)
 }
 
-/// The same, with what the app had learned at each step.
-fn estimate_and_learned(room: &Room, app: App) -> (Vec<f64>, Vec<LearnedOffset>) {
+/// Everything the app shows and knows at each step.
+fn replayed(room: &Room, app: App) -> Vec<Shown> {
     let start_c = room.described.thermal(RoomActivity::default()).base_c;
     let past: Vec<Moment> = (0..N)
         .map(|i| Moment { typed_c: room.typed[i], ..moment(room, i, app.weather.then(|| room.outdoor[i / 12 * 12])) })
         .collect();
 
-    replay(&room.described, start_c, &past, app.learning).into_iter().map(|s| (s.room_c, s.learned)).unzip()
+    replay(&room.described, start_c, &past, app.learning)
 }
 
 fn moment(room: &Room, i: usize, outdoor_c: Option<f64>) -> Moment {
@@ -225,17 +225,18 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
         // Never corrected, just corrected, a while ago, long ago.
         let mut within = [(0, 0); 4];
         for r in &rooms {
-            let (shown, learned) = estimate_and_learned(r, app);
+            let shown = replayed(r, app);
             let first = r.typed.iter().position(Option::is_some).unwrap_or(N);
             for i in (0..N).filter(|&i| r.running[i]) {
                 let corrected = i > first;
-                let when = match learned[i].weight {
+                let when = match shown[i].learning.weight {
                     _ if !corrected => 0,
                     w if w < 0.3 => 1,
                     w if w < 0.8 => 2,
                     _ => 3,
                 };
-                within[when].0 += usize::from((shown[i] - r.air[i]).abs() <= learned[i].doubt_c(corrected, weather));
+                let doubt_c = shown[i].learning.doubt_c(shown[i].learned, corrected, weather);
+                within[when].0 += usize::from((shown[i].room_c - r.air[i]).abs() <= doubt_c);
                 within[when].1 += 1;
             }
         }
@@ -251,15 +252,15 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
 /// most the two differ over the next day had the first one stayed awake.
 fn drift_after_hand_over(room: &Room, offset: impl Fn(LearnedOffset) -> LearnedOffset) -> f64 {
     let from = 10 * DAY;
-    let (main, learned) = estimate_and_learned(room, App { weather: true, learning: true });
-    let config = RoomConfig { learned: offset(learned[from]), ..room.described.clone() };
+    let main = replayed(room, App { weather: true, learning: true });
+    let config = RoomConfig { learned: offset(main[from].learned), ..room.described.clone() };
     // Until somebody corrects it: from then on they are the same again.
     let until = (from + 1..from + DAY).find(|&i| room.typed[i - 1].is_some()).unwrap_or(from + DAY);
     let past: Vec<Moment> =
         (from + 1..until).map(|i| moment(room, i, Some(room.outdoor[(i - 6) / 12 * 12 + 6]))).collect();
 
-    let shown = replay(&config, main[from], &past, false);
-    shown.iter().zip(&main[from + 1..]).map(|(s, m)| (s.room_c - m).abs()).fold(0.0, f64::max)
+    let shown = replay(&config, main[from].room_c, &past, false);
+    shown.iter().zip(&main[from + 1..]).map(|(s, m)| (s.room_c - m.room_c).abs()).fold(0.0, f64::max)
 }
 
 #[test]

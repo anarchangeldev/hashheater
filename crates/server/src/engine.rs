@@ -685,7 +685,7 @@ impl Engine {
 
     /// How far off the temperature may be now, after this step's correction.
     fn doubt_c(&self, learned: LearnedOffset, weather: bool) -> f64 {
-        self.learning.with(learned).doubt_c(self.learning.last_correction.is_some(), weather)
+        self.learning.doubt_c(learned, self.learning.last_correction.is_some(), weather)
     }
 
     /// Ask quietly when a correction would teach something: the base has
@@ -995,7 +995,7 @@ mod tests {
     #[test]
     fn small_changes_add_up_to_a_new_description() {
         let settings = Settings::default();
-        let learned = LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3, ..Default::default() };
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
         settings.set(|c| c.room.learned = learned).unwrap();
         let mut run = Stepped::new(settings.clone(), |e| e);
         run.step();
@@ -1045,7 +1045,7 @@ mod tests {
     fn learned_after(change: impl Fn(&Settings, &RoomSync, &mut dyn FnMut())) -> (f64, Vec<String>) {
         use crate::room_sync::tests::hub;
         let settings = in_office();
-        let learned = LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3, ..Default::default() };
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
         settings.set(|c| c.room.learned = learned).unwrap();
         let (hub, dir) = hub("weather", &crate::link::Password::generate());
         let sync = RoomSync::new(hub, dir.clone(), "weather", "machine".into());

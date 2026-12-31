@@ -626,12 +626,8 @@ mod tests {
             c.workload.mining.gaming.programs = vec!["secret-game.exe".into()];
             c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
             c.fleet.networks = vec!["10.9.8.0/24 via de:ad:be:ef:00:01".into()];
-            c.room.learned = hashheater_core::config::LearnedOffset {
-                offset_c: 4.6271,
-                weight: 0.5,
-                corrections: 7,
-                ..Default::default()
-            };
+            c.room.learned =
+                hashheater_core::config::LearnedOffset { offset_c: 4.6271, corrections: 7, ..Default::default() };
             c.weather = hashheater_core::weather::WeatherConfig {
                 enabled: true,
                 label: "Secret-Town".into(),
