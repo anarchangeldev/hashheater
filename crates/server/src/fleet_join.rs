@@ -69,13 +69,22 @@ pub struct Request {
     pub expires_in_s: u64,
 }
 
+struct Open {
+    req: Request,
+    started: Instant,
+    tx: watch::Sender<Option<Decision>>,
+    /// Which attempt this is: only it may change or end it.
+    serial: u64,
+}
+
 #[derive(Default)]
 struct DeskState {
-    open: Option<(Request, Instant, watch::Sender<Option<Decision>>)>,
+    open: Option<Open>,
     last_start: Option<Instant>,
     blocked: HashSet<String>,
     /// Attempts that stopped before the digits (possible guessing).
     abandoned: u32,
+    next: u64,
 }
 
 /// The member's side: at most one request open.
@@ -93,19 +102,25 @@ pub struct DeskView {
 impl Desk {
     pub fn view(&self) -> DeskView {
         let s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        let request = s.open.as_ref().map(|(r, started, _)| Request {
-            expires_in_s: OPEN_FOR.saturating_sub(started.elapsed()).as_secs(),
-            ..r.clone()
-        });
+        let request = s
+            .open
+            .as_ref()
+            .filter(|o| o.started.elapsed() <= OPEN_FOR)
+            .map(|o| Request { expires_in_s: OPEN_FOR.saturating_sub(o.started.elapsed()).as_secs(), ..o.req.clone() });
         DeskView { request, abandoned: s.abandoned }
     }
 
-    /// The person decided (on this machine).
-    pub fn decide(&self, d: Decision) -> bool {
+    /// The person decided (on this machine) about the request showing
+    /// `digits`. Refused unless those are the open request's digits, so an
+    /// approval can't land on another request than the one compared.
+    pub fn decide(&self, d: Decision, digits: &str) -> bool {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((r, _, tx)) = s.open.as_ref() else { return false };
-        let id = r.id.clone();
-        let _ = tx.send(Some(d));
+        let Some(o) = s.open.as_ref() else { return false };
+        if o.started.elapsed() > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
+            return false;
+        }
+        let id = o.req.id.clone();
+        let _ = o.tx.send(Some(d));
         if d == Decision::Block {
             s.blocked.insert(id);
         }
@@ -114,10 +129,10 @@ impl Desk {
 
     /// A new attempt from `ask`: refused while one is open, within
     /// [`START_EVERY`] of the last start, or from a blocked machine.
-    fn begin(&self, ask: &Ask) -> anyhow::Result<watch::Receiver<Option<Decision>>> {
+    fn begin(&self, ask: &Ask) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, started, _)) = &s.open {
-            anyhow::ensure!(started.elapsed() > OPEN_FOR, "another request is open");
+        if let Some(o) = &s.open {
+            anyhow::ensure!(o.started.elapsed() > OPEN_FOR, "another request is open");
         }
         anyhow::ensure!(
             s.last_start.is_none_or(|t| t.elapsed() >= START_EVERY),
@@ -132,20 +147,24 @@ impl Desk {
             digits: None,
             expires_in_s: OPEN_FOR.as_secs(),
         };
-        s.open = Some((req, Instant::now(), tx));
-        Ok(rx)
+        s.next += 1;
+        let serial = s.next;
+        s.open = Some(Open { req, started: Instant::now(), tx, serial });
+        Ok((serial, rx))
     }
 
-    fn set_digits(&self, d: &str) {
+    fn set_digits(&self, serial: u64, d: &str) {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((r, _, _)) = s.open.as_mut() {
-            r.digits = Some(d.to_string());
+        if let Some(o) = s.open.as_mut().filter(|o| o.serial == serial) {
+            o.req.digits = Some(d.to_string());
         }
     }
 
-    fn end(&self, reached_digits: bool) {
+    fn end(&self, serial: u64, reached_digits: bool) {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        s.open = None;
+        if s.open.as_ref().is_some_and(|o| o.serial == serial) {
+            s.open = None;
+        }
         if !reached_digits {
             s.abandoned += 1;
         }
@@ -210,33 +229,47 @@ pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSoc
 }
 
 async fn serve_on<W: Wire>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
+    let Some(password) = hub.password() else { return };
+    let Ok(raw) = ws.get(STEP).await else { return };
+    let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
+    // A refused attempt leaves the open one alone.
+    let (serial, mut decided) = match desk.begin(&ask) {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::info!("fleet join request refused: {e}");
+            return;
+        }
+    };
     let mut reached = false;
     let result = async {
-        let password = hub.password().ok_or_else(|| anyhow::anyhow!("not in a fleet"))?;
-        let ask: Ask = serde_json::from_slice(&ws.get(STEP).await?)?;
-        let mut decided = desk.begin(&ask)?;
         let (member, pk) = Member::answer(unhex(&ask.commit)?);
         ws.put(serde_json::to_vec(&KeyMsg { key: hex(&pk) })?).await?;
         let reveal: KeyMsg = serde_json::from_slice(&ws.get(STEP).await?)?;
         let agreed = member.finish(&unhex(&reveal.key)?)?;
         reached = true;
-        desk.set_digits(&agreed.digits);
-        // The person decides here; the request stays open for OPEN_FOR.
-        let decision = tokio::time::timeout(OPEN_FOR, async {
-            loop {
-                if let Some(d) = *decided.borrow() {
-                    return d;
-                }
-                if decided.changed().await.is_err() {
-                    return Decision::Reject;
-                }
+        desk.set_digits(serial, &agreed.digits);
+        // The person decides here. Meanwhile the joiner may already send its
+        // first session message (it confirmed), or go away (it said no).
+        let mut first: Option<Vec<u8>> = None;
+        let deadline = tokio::time::Instant::now() + OPEN_FOR;
+        let decision = loop {
+            if let Some(d) = *decided.borrow() {
+                break d;
             }
-        })
-        .await
-        .unwrap_or(Decision::Reject);
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => break Decision::Reject,
+                changed = decided.changed() => if changed.is_err() { break Decision::Reject },
+                got = ws.get(OPEN_FOR), if first.is_none() => match got {
+                    Ok(f) => first = Some(f),
+                    Err(_) => break Decision::Reject, // the joiner left
+                },
+            }
+        };
         anyhow::ensure!(decision == Decision::Approve, "not approved");
-        // The joiner confirms the digits on its side and starts the session.
-        let first = ws.get(OPEN_FOR).await?;
+        let first = match first {
+            Some(f) => f,
+            None => ws.get(OPEN_FOR).await?,
+        };
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
         ws.put(answer).await?;
         ws.put(s.seal(password.display().as_bytes())?).await?;
@@ -246,7 +279,7 @@ async fn serve_on<W: Wire>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
     if let Err(e) = result {
         tracing::info!("fleet join request: {e}");
     }
-    desk.end(reached);
+    desk.end(serial, reached);
 }
 
 /// The joining machine's state, as the UI shows it.
@@ -303,9 +336,29 @@ impl JoinDesk {
     }
 }
 
-/// Ask `member` (at `addr`) to let this machine in.
+impl JoinDesk {
+    /// Claim the desk for a new attempt; false while one is under way.
+    fn claim(&self, member: &str) -> bool {
+        let Ok(mut st) = self.state.lock() else { return false };
+        if matches!(*st, JoinState::Asking { .. } | JoinState::Compare { .. } | JoinState::Waiting { .. }) {
+            return false;
+        }
+        *st = JoinState::Asking { member: member.to_string() };
+        true
+    }
+
+    /// An attempt is under way.
+    pub fn busy(&self) -> bool {
+        matches!(self.state(), JoinState::Asking { .. } | JoinState::Compare { .. } | JoinState::Waiting { .. })
+    }
+}
+
+/// Ask `member` (at `addr`) to let this machine in. Does nothing while an
+/// attempt is under way.
 pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: String) {
-    desk.set(JoinState::Asking { member: member.clone() });
+    if !desk.claim(&member) {
+        return;
+    }
     let (tx, mut rx) = watch::channel(None);
     if let Ok(mut c) = desk.confirm.lock() {
         *c = Some(tx);
@@ -411,7 +464,8 @@ mod tests {
         let JoinState::Compare { digits, .. } = jdesk.state() else { panic!() };
         assert_eq!(desk.view().request.unwrap().digits.unwrap(), digits, "same digits on both screens");
         assert!(jdesk.confirm(true));
-        assert!(desk.decide(Decision::Approve));
+        assert!(!desk.decide(Decision::Approve, "000000x"), "other digits");
+        assert!(desk.decide(Decision::Approve, &digits));
         assert!(until(|| matches!(jdesk.state(), JoinState::Joined { .. })).await, "{:?}", jdesk.state());
         assert_eq!(newbie.password(), Some(p));
     }
@@ -467,7 +521,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fails: a refused attempt closes the open one"]
     async fn a_refused_attempt_leaves_the_open_one_alone() {
         let (desk, jdesk, newbie, addr) = comparing().await;
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
@@ -476,12 +529,12 @@ mod tests {
         ws.put(serde_json::to_vec(&other).unwrap()).await.unwrap();
         assert!(ws.get(Duration::from_secs(2)).await.is_err(), "refused");
         assert!(desk.view().request.is_some(), "the first request disappeared");
-        assert!(jdesk.confirm(true) && desk.decide(Decision::Approve));
+        let digits = desk.view().request.unwrap().digits.unwrap();
+        assert!(jdesk.confirm(true) && desk.decide(Decision::Approve, &digits));
         assert!(until(|| newbie.has_password()).await);
     }
 
     #[tokio::test]
-    #[ignore = "fails: the member shows a request nobody waits for"]
     async fn a_request_ends_when_the_joiner_says_no() {
         let (desk, jdesk, ..) = comparing().await;
         assert!(jdesk.confirm(false));
@@ -489,7 +542,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fails: a second click breaks the attempt under way"]
     async fn asking_twice_keeps_the_first_attempt() {
         let (_desk, jdesk, newbie, addr) = comparing().await;
         ask(newbie, jdesk.clone(), "m".into(), addr).await;
@@ -498,10 +550,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: approved before there is anything to compare"]
     fn nothing_to_approve_before_the_digits() {
         let desk = Desk::default();
         let _rx = desk.begin(&Ask { id: "x".into(), name: "x".into(), commit: String::new() }).unwrap();
-        assert!(!desk.decide(Decision::Approve));
+        assert!(!desk.decide(Decision::Approve, ""));
     }
 }

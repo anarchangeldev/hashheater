@@ -541,6 +541,8 @@ async fn join_requests(State(st): State<AppState>, peer: Peer) -> Response {
 #[derive(Deserialize)]
 struct JoinDecision {
     decision: String,
+    /// The digits the person compared (the request showing them is decided).
+    digits: String,
 }
 
 /// Approve, reject or block the waiting request: only here, with the token.
@@ -556,13 +558,14 @@ async fn decide_join(
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
+    let d_digits = d.digits.clone();
     let d = match d.decision.as_str() {
         "approve" => fleet_join::Decision::Approve,
         "reject" => fleet_join::Decision::Reject,
         "block" => fleet_join::Decision::Block,
         _ => return (StatusCode::UNPROCESSABLE_ENTITY, "approve, reject or block").into_response(),
     };
-    if st.join_desk.decide(d) {
+    if st.join_desk.decide(d, &d_digits) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         (StatusCode::NOT_FOUND, "no request is waiting").into_response()
@@ -596,6 +599,13 @@ async fn start_joining(
         return e.into_response();
     }
     let Some(hub) = st.link.clone() else { return StatusCode::NOT_FOUND.into_response() };
+    // Joining replaces the password: a machine already in a fleet leaves it first.
+    if hub.has_password() {
+        return (StatusCode::CONFLICT, "this machine is in a fleet already; leave it first").into_response();
+    }
+    if st.joining.busy() {
+        return (StatusCode::CONFLICT, "already asking").into_response();
+    }
     let Some(m) = st.fleet.fleet().and_then(|f| f.members().into_iter().find(|m| m.name == b.member && m.online))
     else {
         return (StatusCode::NOT_FOUND, "that machine isn't online in the fleet").into_response();
