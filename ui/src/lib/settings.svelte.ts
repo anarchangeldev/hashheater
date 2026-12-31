@@ -94,11 +94,6 @@ export function saveSettings() {
   }
 }
 
-export function resetSettings() {
-  Object.assign(settings, structuredClone(DEFAULTS))
-  saveSettings()
-}
-
 // Model presets — must match crates/core/src/physics.rs.
 export const LOSS_PER_M3: Record<Insulation, number> = { poor: 1.0, average: 0.6, good: 0.35 }
 export const MASS_MULTIPLIER: Record<Construction, number> = { light: 10, medium: 20, heavy: 40 }

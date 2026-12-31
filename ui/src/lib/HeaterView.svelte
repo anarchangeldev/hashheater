@@ -160,7 +160,7 @@
         </div>
         <div class="muted small">
           {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
-          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{snap.room.name ? ` · ${snap.room.name}` : ''} · <a class="edit" href="#settings/walls" title="Walls, windows and what's behind them">edit room</a>
+          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{snap.room.name ? ` · ${snap.room.name}` : ''} · <a class="edit" href="#room/walls" title="Walls, windows and what's behind them">edit room</a>
         </div>
         {#if snap.room.sensor_estimate}
           <div class="muted small est-line">

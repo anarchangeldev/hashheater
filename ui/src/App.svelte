@@ -4,6 +4,7 @@
   import FleetView from './lib/FleetView.svelte'
   import HeaterView from './lib/HeaterView.svelte'
   import WorkloadView from './lib/WorkloadView.svelte'
+  import RoomView from './lib/RoomView.svelte'
   import SettingsView from './lib/SettingsView.svelte'
   import StartWithComputer from './lib/StartWithComputer.svelte'
   import UpdateBanner from './lib/UpdateBanner.svelte'
@@ -12,9 +13,10 @@
   import { settings } from './lib/settings.svelte'
   import type { Snapshot } from './lib/types'
 
-  type Tab = 'heater' | 'fleet' | 'workload' | 'devices' | 'settings'
+  type Tab = 'heater' | 'room' | 'fleet' | 'workload' | 'devices' | 'settings'
   const TABS: { id: Tab; label: string; ready: boolean }[] = [
     { id: 'heater', label: 'Heater', ready: true },
+    { id: 'room', label: 'Room', ready: true },
     { id: 'fleet', label: 'Fleet', ready: true },
     { id: 'workload', label: 'Workload', ready: true },
     { id: 'devices', label: 'Devices', ready: true },
@@ -26,7 +28,11 @@
     return TABS.some((t) => t.id === h && t.ready) ? h : 'heater'
   }
   let tab = $state<Tab>(fromHash())
-  const onHash = () => (tab = fromHash())
+  function onHash() {
+    if (tab === fromHash()) return
+    tab = fromHash()
+    window.scrollTo(0, 0)
+  }
 
   let snap = $state<Snapshot | null>(null)
   let live = $state(false)
@@ -76,8 +82,10 @@
     <DevicesView {snap} />
   {:else if tab === 'fleet'}
     <FleetView {live} />
+  {:else if tab === 'room'}
+    <RoomView {live} {snap} />
   {:else if tab === 'settings'}
-    <SettingsView {live} version={snap?.version ?? null} {snap} />
+    <SettingsView {live} version={snap?.version ?? null} />
   {/if}
 
   <footer class="ver">HashHeater {live ? (snap?.version ?? '') : 'demo'}</footer>

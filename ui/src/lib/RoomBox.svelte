@@ -347,7 +347,7 @@
   .chip.heated .dot { background: #e8793c; }
   .panel { border: 1px solid var(--line); border-radius: 10px; padding: 0.7rem 0.9rem; }
   .panel h4 { margin: 0 0 0.5rem; display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; }
-  .inline { display: inline-flex; align-items: center; gap: 0.25rem; }
+  .inline { display: inline-flex; flex-direction: row; min-width: 0; align-items: center; gap: 0.25rem; }
   input.t { width: 4.5rem; }
   .legend { display: flex; gap: 0.4rem; align-items: center; justify-content: center; flex-wrap: wrap; color: var(--muted, #999); margin: 0 0 0.6rem; }
   .sw { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 3px; opacity: 0.7; margin-left: 0.5rem; }
