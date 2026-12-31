@@ -193,9 +193,14 @@ fn os_names() -> Vec<String> {
     Vec::new()
 }
 
+/// As it can be announced: mDNS breaks on a name over 63 bytes (accented
+/// letters take two) and on two dots in a row.
 fn clean_name(raw: &str) -> String {
     let t = raw.trim().trim_end_matches('.');
-    t.strip_suffix(".local").unwrap_or(t).trim().to_string()
+    let name = t.strip_suffix(".local").unwrap_or(t);
+    let name = name.split('.').filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
+
+    name[..name.floor_char_boundary(63)].trim().trim_end_matches('.').to_string()
 }
 
 /// "10.0.1.5", "10-0-1-5", "fe80::1", "192.168.1.20.in-addr…" — not a name.
@@ -374,6 +379,16 @@ fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_always_fits_into_an_announcement() {
+        let long = clean_name(&"Počítač v ložnici ".repeat(6));
+
+        assert!(long.starts_with("Počítač v ložnici Počítač") && long.len() <= 63, "{long}: {} bytes", long.len());
+        assert_eq!(clean_name("Mac 2.0.local"), "Mac 2.0");
+        assert_eq!(clean_name(&format!("{}.b", "a".repeat(62))), "a".repeat(62), "cut at a dot");
+        assert_eq!(clean_name("Eva... notebook"), "Eva. notebook", "an empty part would end the name");
+    }
 
     #[test]
     fn a_machine_is_reached_where_it_answers() {
