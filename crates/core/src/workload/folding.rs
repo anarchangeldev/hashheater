@@ -488,66 +488,76 @@ fn planned_resources(state: &Value, view: &ClientView, change: Option<&Value>) -
     }
 }
 
-fn summarize(state: &Value) -> ClientView {
-    let info = &state["info"];
+/// Each group's config; before 8.3 settings lived in the top-level config.
+fn group_configs(state: &Value) -> Vec<&Value> {
     let groups: Vec<&Value> =
         state["groups"].as_object().map(|g| g.values().map(|g| &g["config"]).collect()).unwrap_or_default();
-    // Before 8.3 settings lived in the top-level config.
-    let groups = if groups.is_empty() { vec![&state["config"]] } else { groups };
-    let folding = groups.iter().any(|g| !g["paused"].as_bool().unwrap_or(true));
-    let units = state["units"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let running: Vec<&Value> =
-        units.iter().filter(|u| u["state"] == "RUN" && u.get("pause_reason").is_none_or(Value::is_null)).collect();
-    let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
-    let main =
-        running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
-    let mut unit_views: Vec<UnitView> = running
-        .iter()
-        .map(|u| UnitView {
-            gpu: u["gpus"].as_array().is_some_and(|g| !g.is_empty()),
-            ppd: u["ppd"].as_f64().unwrap_or(0.0),
-            progress: u["wu_progress"].as_f64(),
-            eta_s: u["eta"].as_str().and_then(parse_eta),
-        })
-        .collect();
-    unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
+    if groups.is_empty() {
+        vec![&state["config"]]
+    } else {
+        groups
+    }
+}
+
+/// A unit that folds right now (running and not paused).
+fn is_running(u: &Value) -> bool {
+    u["state"] == "RUN" && u.get("pause_reason").is_none_or(Value::is_null)
+}
+
+fn on_gpu(u: &Value) -> bool {
+    u["gpus"].as_array().is_some_and(|g| !g.is_empty())
+}
+
+fn unit_view(u: &Value) -> UnitView {
+    UnitView {
+        gpu: on_gpu(u),
+        ppd: u["ppd"].as_f64().unwrap_or(0.0),
+        progress: u["wu_progress"].as_f64(),
+        eta_s: u["eta"].as_str().and_then(parse_eta),
+    }
+}
+
+fn unit_detail(u: &Value) -> UnitDetail {
+    let a = &u["assignment"];
+    let wu = &u["wu"];
+    let prcg = match (wu["run"].as_u64(), wu["clone"].as_u64(), wu["gen"].as_u64()) {
+        (Some(r), Some(c), Some(g)) => Some(format!("{r}/{c}/{g}")),
+        _ => None,
+    };
+    UnitDetail {
+        number: u["number"].as_u64(),
+        project: a["project"].as_u64(),
+        prcg,
+        gpu: on_gpu(u),
+        cpus: u["cpus"].as_u64().unwrap_or(0),
+        state: u["state"].as_str().unwrap_or_default().to_string(),
+        pause_reason: u["pause_reason"].as_str().map(str::to_string),
+        progress: u["wu_progress"].as_f64(),
+        eta_s: u["eta"].as_str().and_then(parse_eta),
+        ppd: u["ppd"].as_f64().unwrap_or(0.0),
+        credit: a["credit"].as_f64(),
+        run_time_s: u["run_time"].as_f64(),
+        start_time: u["start_time"].as_str().map(str::to_string),
+        deadline_s: a["deadline"].as_f64(),
+        timeout_s: a["timeout"].as_f64(),
+    }
+}
+
+/// Units and points credited in the client's log (`None` before it is sent).
+fn credited(state: &Value) -> (Option<usize>, Option<f64>) {
     let credited: Option<Vec<&Value>> =
         state["wus"].as_array().map(|w| w.iter().filter(|u| u["result"] == "credited").collect());
     let units_done = credited.as_ref().map(Vec::len);
     let points_done = credited
         .as_ref()
         .map(|c| c.iter().filter_map(|u| u["credit"].as_f64().or_else(|| u["assignment"]["credit"].as_f64())).sum());
-    let mut all: Vec<UnitDetail> = units
-        .iter()
-        .map(|u| {
-            let a = &u["assignment"];
-            let wu = &u["wu"];
-            let prcg = match (wu["run"].as_u64(), wu["clone"].as_u64(), wu["gen"].as_u64()) {
-                (Some(r), Some(c), Some(g)) => Some(format!("{r}/{c}/{g}")),
-                _ => None,
-            };
-            UnitDetail {
-                number: u["number"].as_u64(),
-                project: a["project"].as_u64(),
-                prcg,
-                gpu: u["gpus"].as_array().is_some_and(|g| !g.is_empty()),
-                cpus: u["cpus"].as_u64().unwrap_or(0),
-                state: u["state"].as_str().unwrap_or_default().to_string(),
-                pause_reason: u["pause_reason"].as_str().map(str::to_string),
-                progress: u["wu_progress"].as_f64(),
-                eta_s: u["eta"].as_str().and_then(parse_eta),
-                ppd: u["ppd"].as_f64().unwrap_or(0.0),
-                credit: a["credit"].as_f64(),
-                run_time_s: u["run_time"].as_f64(),
-                start_time: u["start_time"].as_str().map(str::to_string),
-                deadline_s: a["deadline"].as_f64(),
-                timeout_s: a["timeout"].as_f64(),
-            }
-        })
-        .collect();
-    all.sort_by_key(|u| (u.state != "RUN", !u.gpu));
+    (units_done, points_done)
+}
+
+/// The machine's GPUs, and whether some group folds on each.
+fn gpu_details(info: &Value, groups: &[&Value]) -> Vec<FoldingGpu> {
     let gpu_cfg = |id: &str| groups.iter().any(|g| g["gpus"][id]["enabled"].as_bool().unwrap_or(false));
-    let gpus = info["gpus"]
+    info["gpus"]
         .as_object()
         .map(|m| {
             m.iter()
@@ -559,24 +569,37 @@ fn summarize(state: &Value) -> ClientView {
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    let user = state["config"]["user"].as_str().unwrap_or_default().to_string();
-    let team = state["config"]["team"].as_u64();
-    let passkey_set = state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty());
+        .unwrap_or_default()
+}
+
+fn summarize(state: &Value) -> ClientView {
+    let info = &state["info"];
+    let groups = group_configs(state);
+    let folding = groups.iter().any(|g| !g["paused"].as_bool().unwrap_or(true));
+    let units = state["units"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let running: Vec<&Value> = units.iter().filter(|u| is_running(u)).collect();
+    let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
+    let main =
+        running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
+    let mut unit_views: Vec<UnitView> = running.iter().map(|u| unit_view(u)).collect();
+    unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
+    let (units_done, points_done) = credited(state);
+    let mut all: Vec<UnitDetail> = units.iter().map(unit_detail).collect();
+    all.sort_by_key(|u| (u.state != "RUN", !u.gpu));
     let details = FoldingDetails {
         connected: true,
         version: info["version"].as_str().unwrap_or_default().to_string(),
         folding,
         cpus: groups.iter().filter_map(|g| g["cpus"].as_u64()).sum(),
         cpus_total: info["cpus"].as_u64().unwrap_or(0),
-        gpus,
+        gpus: gpu_details(info, &groups),
         units: all,
         ppd,
         units_done,
         points_done,
-        user,
-        team,
-        passkey_set,
+        user: state["config"]["user"].as_str().unwrap_or_default().to_string(),
+        team: state["config"]["team"].as_u64(),
+        passkey_set: state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty()),
         web_control: WEB_CONTROL,
     };
     ClientView {
