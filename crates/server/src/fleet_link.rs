@@ -149,18 +149,8 @@ impl Hub {
     /// links made with the old one.
     pub fn use_password(&self, p: &Password) -> anyhow::Result<()> {
         p.save(&self.password_path)?;
-        let key = p.key()?;
-        if let Ok(mut l) = self.links.lock() {
-            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if let Ok(mut s) = self.psk.write() {
-                *s = Some(key);
-            }
-            let gone: Vec<String> = l.drain().map(|(id, _)| id).collect(); // ends their tasks
-            drop(l);
-            for id in gone {
-                self.link_event(&id, false);
-            }
-        }
+        self.reset(Some(p.key()?));
+
         Ok(())
     }
 
@@ -171,18 +161,28 @@ impl Hub {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        if let Ok(mut l) = self.links.lock() {
-            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if let Ok(mut s) = self.psk.write() {
-                *s = None;
-            }
-            let gone: Vec<String> = l.drain().map(|(id, _)| id).collect();
-            drop(l);
-            for id in gone {
-                self.link_event(&id, false);
-            }
-        }
+        self.reset(None);
+
         Ok(())
+    }
+
+    /// End every link (the fleet was turned off here). The password stays.
+    pub fn close_links(&self) {
+        self.reset(self.key());
+    }
+
+    /// Use `key` from now on and end every link made before.
+    fn reset(&self, key: Option<[u8; 32]>) {
+        let Ok(mut links) = self.links.lock() else { return };
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut psk) = self.psk.write() {
+            *psk = key;
+        }
+        let gone: Vec<String> = links.drain().map(|(id, _)| id).collect(); // ends their tasks
+        drop(links);
+        for id in gone {
+            self.link_event(&id, false);
+        }
     }
 
     pub fn links(&self) -> Vec<LinkInfo> {

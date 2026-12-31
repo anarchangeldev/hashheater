@@ -602,6 +602,20 @@ mod tests {
         assert!(until(|| sb.rooms().iter().any(|(_, name)| name == "Study")).await, "{:?}", sb.rooms());
     }
 
+    #[tokio::test]
+    async fn closing_the_links_ends_them_and_keeps_the_password() {
+        let p = Password::generate();
+        let ((ha, _), (hb, _)) = (hub("a", &p), hub("b", &p));
+        let addr = serve(hb.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(ha.clone(), addr));
+        assert!(until(|| ha.is_linked("b") && hb.is_linked("a")).await);
+
+        ha.close_links();
+
+        assert!(until(|| !ha.is_linked("b") && !hb.is_linked("a")).await);
+        assert!(ha.has_password());
+    }
+
     /// One machine on its own, with a fleet password.
     fn alone() -> (Arc<RoomSync>, Arc<Hub>, PathBuf) {
         let (h, dir) = hub("a", &Password::generate());
