@@ -7,6 +7,8 @@ use crate::config::LearnedOffset;
 use crate::physics::RoomModel;
 
 pub const CORRECTED: &str = "room.observed";
+/// The room was described differently enough that learning started over.
+pub const DESCRIBED: &str = "room.described";
 pub const AIRING_ON: &str = "room.airing.start";
 pub const AIRING_OFF: &str = "room.airing.stop";
 pub const HEATER_ON: &str = "room.heater.on";

@@ -1,7 +1,7 @@
 //! How far off the estimate really was: read from the corrections people
 //! typed in, the only moments the real temperature is known.
 
-use super::learning::CORRECTED;
+use super::learning::{CORRECTED, DESCRIBED};
 use crate::storage::Event;
 
 /// Right after a correction the estimate can't be wrong yet, so one typed
@@ -38,9 +38,12 @@ pub struct Report {
 
 impl Report {
     /// From logged events in any order; `None` without a usable correction
-    /// since `from`. Corrections typed on another machine are in its own
-    /// report.
+    /// since `from`, or since the room was last described anew: errors made
+    /// with another description say nothing about this one. Corrections
+    /// typed on another machine are in its own report.
     pub fn of(events: &[Event], from: i64) -> Option<Self> {
+        let described = events.iter().filter(|e| e.kind == DESCRIBED).map(|e| e.ts).max();
+        let from = described.map_or(from, |d| d.max(from));
         let mut v: Vec<_> = events.iter().filter(|e| e.kind == CORRECTED).collect();
         v.sort_by_key(|e| (e.ts, e.id));
         let mut corrections = Vec::new();
@@ -103,6 +106,19 @@ mod tests {
         .unwrap();
         assert_eq!((r.typical_c, r.worst_c, r.lean_c), (1.5, 3.0, 1.375));
         assert_eq!(r.corrections.len(), 4);
+    }
+
+    #[test]
+    fn errors_of_an_older_description_do_not_count() {
+        let mut e = events(&[(10 * HOUR, 12.0, 21.0, None), (30 * HOUR, 20.0, 21.0, None)]);
+        let mut s = Store::open_in_memory().unwrap();
+        for ts in [5 * HOUR, 20 * HOUR] {
+            s.log_event(ts, Level::Info, DESCRIBED, "", None).unwrap();
+        }
+        e.extend(s.events_of(DESCRIBED, 0).unwrap());
+        assert_eq!(Report::of(&e, 0).unwrap().worst_c, 1.0);
+        assert_eq!(Report::of(&e, 25 * HOUR).unwrap().worst_c, 1.0);
+        assert_eq!(Report::of(&e, 31 * HOUR), None);
     }
 
     #[test]
