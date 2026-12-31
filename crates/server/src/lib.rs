@@ -34,6 +34,7 @@ mod embedded;
 pub mod engine;
 pub mod fleet;
 pub mod fleet_link;
+pub mod join;
 pub mod lan;
 pub mod link;
 pub mod security;

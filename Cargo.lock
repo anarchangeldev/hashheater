@@ -1048,6 +1048,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -2101,6 +2102,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "curve25519-dalek",
  "futures-util",
  "gethostname",
  "hashheater-core",
@@ -2111,6 +2113,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sha2",
  "snow",
  "tokio",
  "tokio-tungstenite",
