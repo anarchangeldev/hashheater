@@ -43,7 +43,8 @@ fn hex(k: &Key) -> String {
 }
 
 fn unhex(s: &str) -> anyhow::Result<Key> {
-    anyhow::ensure!(s.len() == 64, "bad key");
+    // Checked as ASCII first: slicing through a wider character would panic.
+    anyhow::ensure!(s.len() == 64 && s.is_ascii(), "bad key");
     let mut k = [0u8; 32];
     for (i, b) in k.iter_mut().enumerate() {
         *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)?;
@@ -435,6 +436,18 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_that_is_not_hex_is_refused_not_a_crash() {
+        let key = hex(&[7; 32]);
+        assert_eq!(unhex(&key).unwrap(), [7; 32]);
+        // 64 bytes, with a two-byte character across a slicing point.
+        let wide = format!("a\u{e9}{}", "a".repeat(61));
+        assert_eq!(wide.len(), 64);
+        assert!(unhex(&wide).is_err());
+        assert!(unhex(&"z".repeat(64)).is_err());
+        assert!(unhex("abcd").is_err());
+    }
 
     fn temp_hub(id: &str, p: Option<&Password>) -> Arc<Hub> {
         let dir = std::env::temp_dir().join(format!("hh-join-{id}-{}", rand::random::<u32>()));
