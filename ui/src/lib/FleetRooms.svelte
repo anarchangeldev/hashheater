@@ -41,7 +41,7 @@
     {#if twin}
       <div class="twin">
         <b>Another machine has a room called "{twin.name}" too. Is it the same room?</b>
-        <span class="muted small">Moving takes that room's description; this machine's own one can be restored there.</span>
+        <span class="muted small">Moving takes that room's description; both machines then share it.</span>
         <div><button onclick={() => act(() => moveToRoom(twin.id))}>Yes, same room</button></div>
       </div>
     {/if}
@@ -85,5 +85,8 @@
   .small { font-size: 0.8rem; }
   .muted { color: var(--muted); }
   .warn { color: var(--warn); }
-  .linkish { background: none; border: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 0.8rem; text-decoration: underline; }
+  button { font: inherit; font-size: 0.85rem; font-weight: 600; border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; }
+  button.ghost { background: none; border-color: var(--line); color: var(--muted); font-weight: 400; }
+  button.ghost:hover { color: var(--text); }
+  button.linkish { padding: 0; font-weight: 400; background: none; border: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 0.8rem; text-decoration: underline; }
 </style>

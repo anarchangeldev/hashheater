@@ -72,6 +72,10 @@ impl Machine {
         v["password"].as_str().unwrap().to_string()
     }
 
+    fn id(&self) -> String {
+        self.get("/api/fleet/links")["id"].as_str().unwrap().to_string()
+    }
+
     fn room(&self) -> Value {
         self.get("/api/snapshot")["room"].clone()
     }
@@ -122,13 +126,34 @@ async fn three_machines_share_one_room() {
     }
     assert_eq!(b.room()["name"], "B's own");
     let office = a.sync.my_room().unwrap();
-    assert!(b.sync.join_room(&office) && c.sync.join_room(&office));
+    for m in [&b, &c] {
+        m.post("/api/rooms/move", json!({ "room": office }));
+    }
 
     // The room's description, estimate and past arrive.
     for m in [&b, &c] {
         m.until("the office", |m| m.room()["name"] == "Office" && m.room()["target_c"] == 21.5).await;
         m.until("the office's temperature", |m| (m.temp() - a.temp()).abs() < 0.3).await;
         m.until("the correction from before", |m| m.corrections() == 1).await;
+    }
+
+    // One room is left, and everyone agrees who leads it: first whoever
+    // came first, then the one chosen (on a machine that isn't it).
+    for (leader, chosen) in [(&a, false), (&b, true)] {
+        if chosen {
+            c.post("/api/rooms/main", json!({ "room": office, "machine": leader.id() }));
+        }
+        for m in [&a, &b, &c] {
+            m.until("the leader", |m| {
+                let v = m.get("/api/rooms");
+                let rooms = v["rooms"].as_array().unwrap();
+                let is = |x: &Value| x["leads"] == true && x["id"] == leader.id() && x["main"] == chosen;
+                rooms.len() == 1
+                    && rooms[0]["machines"].as_array().unwrap().len() == 3
+                    && rooms[0]["machines"].as_array().unwrap().iter().any(is)
+            })
+            .await;
+        }
     }
 
     // An edit and a switch on C reach B through A, and leave the rest alone.
