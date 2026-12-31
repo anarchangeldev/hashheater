@@ -50,6 +50,13 @@ impl GamePause {
         }
         Ok(())
     }
+
+    /// How long to wait after the last game closed: `resume_after_s` kept
+    /// within 0–3600 s (the default, 60 s, if it is not a number).
+    pub fn resume_after(&self) -> Duration {
+        let s = self.resume_after_s;
+        Duration::from_secs_f64(if s.is_nan() { Self::default().resume_after_s } else { s.clamp(0.0, 3600.0) })
+    }
 }
 
 /// Folders game libraries install into (lower case, `/` separators).
@@ -408,6 +415,16 @@ mod tests {
         assert_eq!(g.update(None, d, t0 + Duration::from_secs(60)), None);
         assert_eq!(g.update(None, d, t0 + Duration::from_secs(121)), Some(GateChange::Resumed));
         assert!(!g.paused());
+    }
+
+    #[test]
+    fn resume_delay_stays_in_range() {
+        let after = |s: f64| GamePause { resume_after_s: s, ..Default::default() }.resume_after();
+        assert_eq!(after(90.0), Duration::from_secs(90));
+        assert_eq!(after(-5.0), Duration::ZERO);
+        assert_eq!(after(1e9), Duration::from_secs(3600));
+        assert_eq!(after(f64::INFINITY), Duration::from_secs(3600));
+        assert_eq!(after(f64::NAN), Duration::from_secs(60), "no panic");
     }
 
     #[test]
