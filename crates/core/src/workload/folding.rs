@@ -797,11 +797,8 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         }
         let now = Instant::now();
         let leased = g.lease.is_some_and(|l| now < l);
-        let action = if g.exit {
-            decide(false, false, g.owned, view.details.folding)
-        } else {
-            decide(g.started, leased, g.owned, view.details.folding)
-        };
+        // Closing counts as not started: what is ours gets paused.
+        let action = decide(g.started && !g.exit, leased, g.owned, view.details.folding);
         // Told to fold but not confirmed yet: it may be about to.
         let action = if action == Action::Release && last_fold.is_some() { Action::Pause } else { action };
         let due = |last: Option<Instant>| last.is_none_or(|t| now.duration_since(t) >= RESEND);
