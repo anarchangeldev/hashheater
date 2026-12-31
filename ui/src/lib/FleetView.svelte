@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import Flame from './Flame.svelte'
+  import FleetJoin from './FleetJoin.svelte'
   import { ApiError, forgetMember, getToken, setFleet } from './api'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
@@ -247,6 +248,9 @@
     </section>
     {#if message}<p class="err small">{message}</p>{/if}
 
+    {#if view.can_change}
+      <FleetJoin members={view.members.map((m, i) => ({ name: m.name, online: m.online, you: i === 0 }))} />
+    {/if}
     {#each rooms as room (room.name)}
     {#if rooms.length > 1 || room.name}
       <h3 class="room-head">

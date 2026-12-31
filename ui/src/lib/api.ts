@@ -296,6 +296,53 @@ export const getFleetRoom = async (member: string): Promise<RoomDescription> =>
 /** Fleet members as the Fleet page sees them (this machine first). */
 export const getFleetMembers = async (): Promise<{ name: string; online: boolean; snapshot?: { room?: { name?: string; away?: boolean; width_m: number; length_m: number; height_m: number; detailed?: boolean } } }[]> =>
   ((await (await fetch('/api/fleet')).json()) as { members?: [] }).members ?? []
+// ---- Fleet password, links and joining (this machine only) ----
+export interface LinksView {
+  available: boolean
+  password?: boolean
+  id?: string
+  links?: { id: string; name: string; version: string; since: number; outbound: boolean }[]
+}
+export const getLinks = async (): Promise<LinksView> => (await call('GET', '/api/fleet/links')).json()
+export const startFleet = async (): Promise<{ password: string }> => (await call('POST', '/api/fleet/password', { create: true })).json()
+export const usePassword = async (password: string): Promise<{ password: string }> =>
+  (await call('POST', '/api/fleet/password', { password })).json()
+export const leaveFleet = async (): Promise<void> => {
+  await call('DELETE', '/api/fleet/password')
+}
+/** Shown on this machine only (needs the token, so it is a POST-like call with the token). */
+export async function showPassword(): Promise<string | null> {
+  const token = getToken()
+  const r = await fetch('/api/fleet/password', { headers: token ? { authorization: `Bearer ${token}` } : {} })
+  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText)
+  return ((await r.json()) as { password: string | null }).password
+}
+export interface JoinRequest {
+  name: string
+  id: string
+  digits: string | null
+  expires_in_s: number
+}
+export const getRequests = async (): Promise<{ request: JoinRequest | null; abandoned: number }> =>
+  (await call('GET', '/api/fleet/requests')).json()
+export const decideRequest = async (decision: 'approve' | 'reject' | 'block', digits: string): Promise<void> => {
+  await call('POST', '/api/fleet/requests', { decision, digits })
+}
+export type JoinState =
+  | { state: 'idle' }
+  | { state: 'asking'; member: string }
+  | { state: 'compare'; member: string; digits: string }
+  | { state: 'waiting'; member: string; digits: string }
+  | { state: 'joined'; member: string }
+  | { state: 'failed'; member: string; error: string }
+export const getJoining = async (): Promise<JoinState> => (await call('GET', '/api/fleet/joining')).json()
+export const askToJoin = async (member: string): Promise<void> => {
+  await call('POST', '/api/fleet/joining', { member })
+}
+export const confirmJoin = async (same: boolean): Promise<void> => {
+  await call('POST', '/api/fleet/joining/confirm', { same })
+}
+
 export const forgetMember = async (name: string): Promise<void> => {
   await call('DELETE', `/api/fleet/members/${encodeURIComponent(name)}`)
 }
