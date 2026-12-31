@@ -139,7 +139,7 @@
       </div>
       <div class="row upd">
         <button onclick={checkNow} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
-        {#if update.info?.available}<button class="go" disabled={update.installing} onclick={install}>Install {update.info.version} and restart</button>{/if}
+        {#if update.info?.available}<button class="ember" disabled={update.installing} onclick={install}>Install {update.info.version} and restart</button>{/if}
       </div>
       {#if updateMsg}<p class="muted small">{updateMsg}</p>{/if}
       <p class="muted small">Updates are signed; the app only installs packages signed with the HashHeater key.</p>
@@ -165,6 +165,4 @@
   .upd { margin-top: 12px; }
   button.ver { all: unset; cursor: default; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
   .devtag { margin-left: 8px; font-size: 0.7rem; color: var(--warn); border: 1px solid #5a4a1f; border-radius: 999px; padding: 1px 8px; }
-  button.go { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; }
-  code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
 </style>

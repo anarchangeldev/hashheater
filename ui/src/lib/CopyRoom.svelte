@@ -83,5 +83,4 @@
   ul { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
   li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .badge { font-size: 0.75rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
-  .scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
 </style>

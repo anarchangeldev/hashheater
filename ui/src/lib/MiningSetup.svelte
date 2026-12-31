@@ -269,7 +269,7 @@
           </summary>
           <div class="miners">
             {#each MINERS as m (m.kind)}
-              <button class={['miner', { active: p.miner === m.kind }]} onclick={() => (p.miner = m.kind)} disabled={busy}>{m.name} <small>{m.device}</small></button>
+              <button class={['miner', { ember: p.miner === m.kind }]} onclick={() => (p.miner = m.kind)} disabled={busy}>{m.name} <small>{m.device}</small></button>
             {/each}
           </div>
           {#if presetOf(p.miner)}
@@ -441,9 +441,6 @@
 {/if}
 
 <style>
-  .small { font-size: 0.8rem; }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
   .mining a { color: var(--ember-2); }
   h4 { margin: 18px 0 4px; }
   table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin: 10px 0; }
@@ -455,15 +452,11 @@
   fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: grid; gap: 6px; align-content: start; }
   legend { color: var(--muted); font-size: 0.85rem; padding: 0 6px; }
   details { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
-  summary { cursor: pointer; }
   .miners { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
-  button { font: inherit; border-radius: 999px; padding: 6px 14px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.45; cursor: default; }
   .miner small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 4px; }
-  .miner.active { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border-color: transparent; color: #1a0e08; font-weight: 600; }
+  .miner.ember { border: 1px solid transparent; }
   .primary { color: var(--text); border-color: var(--ember); margin-top: 10px; }
-  .ghost.small { padding: 3px 10px; font-size: 0.8rem; }
+  .ghost.small { padding: 3px 10px; }
   .danger:hover:not(:disabled) { color: var(--warn); }
   .form { display: grid; gap: 8px; margin: 10px 0; max-width: 680px; }
   .form label { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: center; font-size: 0.9rem; }

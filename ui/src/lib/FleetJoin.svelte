@@ -82,7 +82,7 @@
             <b>{request.name} wants to join.</b>
             <span>Does its screen show <b class="digits">{spaced(request.digits)}</b>? Approve only if it does.</span>
             <div class="row">
-              <button disabled={busy} onclick={() => act(() => decideRequest('approve', request!.digits!))}>Approve</button>
+              <button class="ember" disabled={busy} onclick={() => act(() => decideRequest('approve', request!.digits!))}>Approve</button>
               <button class="ghost" disabled={busy} onclick={() => act(() => decideRequest('reject', request!.digits!))}>Reject</button>
               <button class="ghost" disabled={busy} onclick={() => act(() => decideRequest('block', request!.digits!))}>Block</button>
             </div>
@@ -111,7 +111,7 @@
           <b>Do both screens show <span class="digits">{spaced(joining.digits)}</span>?</b>
           <span class="muted small">Look at {joining.member}. Only if they match, say so here and approve there, within 2 minutes:</span>
           <div class="row">
-            <button disabled={busy} onclick={() => act(() => confirmJoin(true))}>Yes, the same</button>
+            <button class="ember" disabled={busy} onclick={() => act(() => confirmJoin(true))}>Yes, the same</button>
             <button class="ghost" disabled={busy} onclick={() => act(() => confirmJoin(false))}>No</button>
           </div>
         </div>
@@ -126,7 +126,7 @@
           <p class="muted small">Ask a machine that's already in the fleet to let this one in. Both screens will show the same 6 digits.</p>
           <div class="row">
             {#each others as m (m.name)}
-              <button disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to let me in</button>
+              <button class="ember" disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to let me in</button>
             {/each}
           </div>
         {/if}
@@ -137,7 +137,7 @@
           <summary class="muted small">Type a fleet password instead</summary>
           <div class="row">
             <input placeholder="ABCD-EFGH-JKLM-NPQR" bind:value={typed} maxlength="24" />
-            <button disabled={busy || typed.trim().length < 16} onclick={() => act(async () => { await usePassword(typed); typed = '' })}>Join</button>
+            <button class="ember" disabled={busy || typed.trim().length < 16} onclick={() => act(async () => { await usePassword(typed); typed = '' })}>Join</button>
           </div>
         </details>
       {/if}
@@ -152,13 +152,7 @@
   .request { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
   .digits { white-space: nowrap; font-size: 1.4rem; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
   .pw { font-size: 1.1rem; letter-spacing: 0.06em; padding: 4px 8px; border-radius: 6px; background: var(--panel-2); }
-  .small { font-size: 0.8rem; }
-  .muted { color: var(--muted); }
-  .warn { color: var(--warn); }
-  button { font: inherit; font-size: 0.85rem; font-weight: 600; border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; }
-  button.ghost { background: none; border-color: var(--line); color: var(--muted); font-weight: 400; }
-  button.ghost:hover { color: var(--text); }
-  button:disabled { opacity: 0.6; cursor: default; }
+  button { font-size: 0.85rem; }
+  .ember { border: 1px solid transparent; }
   input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 16rem; }
-  summary { cursor: pointer; }
 </style>

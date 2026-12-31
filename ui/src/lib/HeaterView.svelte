@@ -264,12 +264,12 @@
     <div class="prov-panel" role="dialog" aria-label={openProv.label}>
       <p>{openProv.availability.state === 'unavailable' ? openProv.availability.reason : ''}.</p>
       {#if openProv.action.kind === 'start'}
-        <button class="primary" disabled={provBusy} onclick={() => startProv(openProv!.id)}>{provBusy ? 'Waiting for Windows…' : openProv.action.label}</button>
+        <button class="ember" disabled={provBusy} onclick={() => startProv(openProv!.id)}>{provBusy ? 'Waiting for Windows…' : openProv.action.label}</button>
         {#if openProv.action.note}<p class="muted small">{openProv.action.note}</p>{/if}
       {:else}
-        <a class="primary" href={openProv.action.url} target="_blank" rel="noopener noreferrer">{openProv.action.label} ↗</a>
+        <a class="ember" href={openProv.action.url} target="_blank" rel="noopener noreferrer">{openProv.action.label} ↗</a>
       {/if}
-      {#if provNote.said}<p class={provNote.said.ok ? 'good small' : 'bad small'}>{provNote.said.text}</p>{/if}
+      {#if provNote.said}<p class={provNote.said.ok ? 'ok small' : 'warn small'}>{provNote.said.text}</p>{/if}
     </div>
   {/if}
 </div>
@@ -292,15 +292,13 @@
 
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; }
   .value { font-size: 1.9rem; font-weight: 700; margin-bottom: 4px; }
-  .small { font-size: 0.8rem; }
   .room .muted { margin-top: 6px; }
   .room { position: relative; }
-  .link { position: absolute; top: 14px; right: 16px; font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; cursor: pointer; }
-  .link:hover { color: var(--text); }
+  .link { position: absolute; top: 14px; right: 16px; font-size: 0.8rem; padding: 3px 10px; }
   .correct { display: flex; align-items: center; gap: 6px; margin-top: 10px; flex-wrap: nowrap; }
   .correct button { white-space: nowrap; }
   .correct input { width: 64px; min-width: 0; font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
-  .correct button { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  .correct button { font-size: 0.85rem; color: var(--text); background: var(--panel-2); padding: 4px 12px; }
   .correct button.ghost { background: none; color: var(--muted); }
   .note { color: var(--ok); margin-top: 6px; }
   .est-line { margin-top: 6px; }
@@ -311,8 +309,8 @@
   .cat-toggle.on { opacity: 1; filter: none; border-color: var(--ember-2); }
   .cat-line { color: var(--ember-2); margin-top: 6px; }
   .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
-  .act { font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
-  .act:hover { color: var(--text); }
+  /* Not dimmed while a click is on its way: that would only flicker. */
+  .act { font-size: 0.8rem; padding: 4px 12px; opacity: 1; }
   .act.on { color: #1a0e08; background: var(--ember-2); border-color: var(--ember-2); font-weight: 600; }
 
   .bar { height: 8px; border-radius: 99px; background: var(--panel-2); overflow: hidden; margin: 10px 0 4px; }
@@ -338,10 +336,8 @@
   .prov.fix { border-style: dashed; cursor: pointer; }
   .prov.fix:hover, .prov.fix.open { border-color: var(--ember-2); color: var(--text); }
   .prov-panel { margin-top: 10px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; max-width: 520px; }
-  .prov-panel .primary { display: inline-block; font: inherit; font-weight: 600; text-decoration: none; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
-  .prov-panel .primary:disabled { opacity: 0.6; cursor: default; }
-  .good { color: var(--ok); }
-  .bad, .note.bad { color: var(--warn, #ffcc4d); }
+  .prov-panel .ember { display: inline-block; padding: 6px 16px; }
+  .note.bad { color: var(--warn); }
   .prov-panel p { margin: 0 0 10px; }
   .prov-panel .small { margin: 10px 0 0; }
   .prov { font-size: 0.8rem; color: var(--ok); background: var(--panel); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; cursor: help; }

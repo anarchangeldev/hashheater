@@ -35,7 +35,7 @@
       <div class="twin">
         <b>Another machine has a room called "{twin.name}" too. Is it the same room?</b>
         <span class="muted small">Moving takes that room's description; both machines then share it.</span>
-        <div><button onclick={() => act(() => moveToRoom(twin.id))}>Yes, same room</button></div>
+        <div><button class="ember" onclick={() => act(() => moveToRoom(twin.id))}>Yes, same room</button></div>
       </div>
     {/if}
     <ul>
@@ -66,7 +66,7 @@
       <summary class="muted small">Put this machine in a new room</summary>
       <form class="new" onsubmit={(e) => { e.preventDefault(); act(async () => { await addRoom(newName); newName = '' }) }}>
         <input placeholder="name of the room" maxlength="40" bind:value={newName} />
-        <button disabled={!newName.trim()}>Add and move</button>
+        <button class="ember" disabled={!newName.trim()}>Add and move</button>
       </form>
       <span class="muted small">It starts as a copy of the room this machine is in now, with nobody there. Describe it on the <a href="#room">Room page</a>.</span>
     </details>
@@ -86,11 +86,7 @@
   .tag, .badge { white-space: nowrap; font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
   .twin { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
   .new { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
-  .small { font-size: 0.8rem; }
-  .muted { color: var(--muted); }
-  .warn { color: var(--warn); }
-  button { font: inherit; font-size: 0.85rem; font-weight: 600; border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; }
-  button.ghost { background: none; border-color: var(--line); color: var(--muted); font-weight: 400; }
-  button.ghost:hover { color: var(--text); }
-  button.linkish { padding: 0; font-weight: 400; background: none; border: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 0.8rem; text-decoration: underline; }
+  button { font-size: 0.85rem; }
+  .ember { border: 1px solid transparent; }
+  .linkish { font-size: 0.8rem; }
 </style>

@@ -225,7 +225,6 @@
   label.filebtn { display: inline-block; min-width: 0; color: var(--text); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); cursor: pointer; }
   .filebtn:hover { border-color: var(--ember); }
   .filebtn input { display: none; }
-  .scan-preview { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; margin: 8px 0; }
   .all { overflow-x: auto; }
   .bounds { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.85rem; }
   .bounds th { text-align: left; color: var(--muted); font-weight: 500; padding: 0 6px 6px 0; }

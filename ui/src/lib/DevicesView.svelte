@@ -75,7 +75,7 @@
   .main small { color: var(--muted); font-size: 0.75rem; }
   .main b { font-size: 1.2rem; }
   details { margin-top: 8px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+  summary { color: var(--muted); font-size: 0.85rem; }
   ul { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 3px; font-size: 0.85rem; }
   li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
 </style>

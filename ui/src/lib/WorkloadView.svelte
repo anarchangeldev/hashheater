@@ -212,7 +212,7 @@
       <div class="modes">
         {#each MODES as m (m.mode)}
           <button
-            class={['mode', { active: w.mode === m.mode }]}
+            class={['mode', { ember: w.mode === m.mode }]}
             disabled={busy || (startingMode != null && m.mode !== 'off') || !(modeReady(m.mode) || modeFixable(m.mode))}
             title={modeInfo(m.mode)?.action?.kind === 'start' ? `${modeInfo(m.mode)?.action?.label} and switch to ${m.label}` : modeHint(m.mode) || modeInfo(m.mode)?.workload || m.label}
             onclick={() => pickMode(m.mode)}
@@ -363,9 +363,6 @@
 <style>
   .workload { padding-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .empty { max-width: 640px; }
-  .small { font-size: 0.8rem; }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
   .hero { display: flex; align-items: flex-end; gap: 28px; padding: 8px 8px 0; flex-wrap: wrap; }
   .hero p { margin: 4px 0 0; }
   .big { font-size: 4rem; font-weight: 800; line-height: 1.05; padding-bottom: 0.12em; background: linear-gradient(180deg, var(--ember-2), var(--ember)); -webkit-background-clip: text; background-clip: text; color: transparent; }
@@ -383,26 +380,21 @@
   .stats { list-style: none; padding: 0; margin: 14px 0 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }
-  button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.45; cursor: default; }
+  button { padding: 7px 16px; }
   .mode { display: flex; align-items: center; gap: 8px; padding: 10px 20px; font-size: 1rem; }
   .mode small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
-  .mode.active { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border-color: transparent; color: #1a0e08; font-weight: 600; }
+  .mode.ember { border: 1px solid transparent; }
   .slider { display: grid; gap: 8px; margin-top: 18px; max-width: 520px; }
   .slider input { accent-color: var(--ember); width: 100%; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
-  .kv, .temps { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
-  .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
-  .kv li span { color: var(--muted); }
-  .kv li b { text-align: right; font-weight: 500; }
+  .temps { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
   .temps li { display: grid; grid-template-columns: 1fr 120px auto; gap: 10px; align-items: center; }
   .bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
   .bar span { display: block; height: 100%; background: var(--ok); }
   .bar span.warm { background: var(--warn); }
   .bar span.hot { background: #ff5a5a; }
   details { margin-top: 12px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+  summary { color: var(--muted); font-size: 0.85rem; }
   .limits { display: grid; gap: 6px; margin: 10px 0; }
   .limits label { display: grid; grid-template-columns: 1fr 80px 24px; gap: 8px; align-items: center; font-size: 0.9rem; }
   .limits input { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }

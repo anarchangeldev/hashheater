@@ -165,12 +165,12 @@
             <b>Before you turn it on:</b> everyone on the networks you tick below will be able to see this computer's heat output, devices, room size and room temperature. Nobody else can change anything. On other networks (office, café…) HashHeater pauses and asks again. VPN connections are never used.
             {@render networkList()}
             <div class="actions">
-              <button class="primary" disabled={busy || !view.candidates?.length} onclick={() => toggle(true, ticked)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
+              <button class="primary ember" disabled={busy || !view.candidates?.length} onclick={() => toggle(true, ticked)}>{busy ? 'Turning on…' : 'Turn on Fleet'}</button>
               <button class="ghost" disabled={busy} onclick={() => (confirming = false)}>Cancel</button>
             </div>
           </div>
         {:else}
-          <button class="primary" onclick={openConsent}>Turn on Fleet</button>
+          <button class="primary ember" onclick={openConsent}>Turn on Fleet</button>
         {/if}
         <p class="muted small">Turn it on on each computer. Your system may ask once whether HashHeater may use the network — allow it for private networks. On a terminal: <code>hashheater serve --lan</code>.</p>
       {:else}
@@ -189,7 +189,7 @@
             {@render networkList()}
           {/if}
           <div class="actions">
-            <button class="primary" disabled={busy} onclick={() => (confirming ? toggle(true, ticked) : openConsent())}>{busy ? 'Sharing…' : confirming ? 'Share on the ticked networks' : 'Share on this network too…'}</button>
+            <button class="primary ember" disabled={busy} onclick={() => (confirming ? toggle(true, ticked) : openConsent())}>{busy ? 'Sharing…' : confirming ? 'Share on the ticked networks' : 'Share on this network too…'}</button>
             <button class="ghost" disabled={busy} onclick={() => toggle(false)}>Turn Fleet off</button>
           </div>
           <p class="muted small">Everyone on this network would see this computer's heat, devices, room size and temperature.</p>
@@ -287,14 +287,10 @@
   .fleet { padding-top: 16px; }
   .room-head { margin: 20px 0 10px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
   .empty { max-width: 640px; }
-  code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; }
-  .small { font-size: 0.8rem; }
   .err { color: var(--warn); }
   p { margin: 10px 0 0; }
-  button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button.primary { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; font-weight: 600; margin-top: 14px; }
+  button { padding: 7px 16px; }
+  .primary { margin-top: 14px; }
   .warnbox { margin-top: 14px; padding: 12px 14px; border: 1px solid #5a4a1f; border-radius: 12px; background: rgba(255, 204, 77, 0.06); font-size: 0.9rem; line-height: 1.5; }
   .actions { display: flex; gap: 10px; }
   .nets { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
@@ -325,6 +321,6 @@
   .devices li { display: flex; gap: 8px; align-items: center; }
   .devices li .muted { margin-left: auto; }
   .kind { font-size: 0.65rem; font-weight: 700; color: var(--ember); border: 1px solid var(--line); padding: 1px 6px; border-radius: 5px; }
-  .warn { color: var(--warn); margin-top: 6px; }
+  .warn { margin-top: 6px; }
   .foot { margin-top: 12px; }
 </style>

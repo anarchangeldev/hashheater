@@ -80,12 +80,8 @@
     :where(.settings-form) :where(input, select):focus { outline: 2px solid var(--ember); outline-offset: 1px; }
     :where(.settings-form) :where(p) { margin: 10px 0 0; }
     :where(.settings-form) :where(h4) { margin: 16px 0 4px; font-size: 0.9rem; font-weight: 600; color: var(--muted); }
-    :where(.settings-form) :where(.small) { font-size: 0.8rem; }
-    :where(.settings-form) :where(.warn) { color: var(--warn); }
     :where(.settings-form) :where(a) { color: var(--ember-2); }
-    :where(.settings-form) :where(button) { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-    :where(.settings-form) :where(button:hover:not(:disabled)) { color: var(--text); }
-    :where(.settings-form) :where(button:disabled, input:disabled) { opacity: 0.4; cursor: default; }
-    :where(.settings-form) :where(button.linkish) { background: none; border: none; padding: 0; color: var(--ember-2); text-decoration: underline; }
+    :where(.settings-form) :where(input:disabled) { opacity: 0.4; cursor: default; }
+    :where(.settings-form) .linkish { color: var(--ember-2); }
   }
 </style>

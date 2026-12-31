@@ -157,7 +157,7 @@
     <div class="head">
       <h3>🧬 Folding@home</h3>
       <div class="links">
-        {#if fd?.connected}<a class="btn" href={fd.web_control} target="_blank" rel="noopener noreferrer">Open Folding@home web control ↗</a>{/if}
+        {#if fd?.connected}<a class="btn ember" href={fd.web_control} target="_blank" rel="noopener noreferrer">Open Folding@home web control ↗</a>{/if}
         <a class="btn ghostlink" href={teamUrl(client?.team || HASHHEATER_TEAM)} target="_blank" rel="noopener noreferrer">Team stats ↗</a>
       </div>
     </div>
@@ -176,7 +176,7 @@
     {:else if info.availability.state === 'unavailable'}
       <p class="warn">⚠ {info.availability.reason}</p>
       {#if info.action?.kind === 'start'}
-        <p><button class="start" disabled={starting} onclick={startClient}>{starting ? 'Starting…' : info.action.label}</button></p>
+        <p><button class="start ember" disabled={starting} onclick={startClient}>{starting ? 'Starting…' : info.action.label}</button></p>
         {#if info.action.note}<p class="muted small">{info.action.note}</p>{/if}
         {#if startMsg}<p class={startMsg.ok ? 'muted small' : 'warn small'}>{startMsg.text}</p>{/if}
       {:else}
@@ -308,19 +308,15 @@
   .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .head h3 { margin: 0; }
   .links { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
-  a.btn { font-size: 0.85rem; text-decoration: none; border-radius: 999px; padding: 6px 14px; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; }
-  a.btn.ghostlink { background: none; border: 1px solid var(--line); color: var(--muted); font-weight: 400; }
-  a.btn.ghostlink:hover { color: var(--text); }
-  button.start { font: inherit; font-weight: 600; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
-  button.start:disabled { opacity: 0.6; cursor: default; }
-  .small { font-size: 0.8rem; }
+  .btn { font-size: 0.85rem; text-decoration: none; border-radius: 999px; padding: 6px 14px; }
+  .ghostlink { border: 1px solid var(--line); color: var(--muted); }
+  .ghostlink:hover { color: var(--text); }
+  .start { padding: 6px 16px; }
   .foot { margin: 0 4px; }
   .team { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; font-size: 0.9rem; }
   .team .muted { grid-column: 2; }
-  button.linkish { font: inherit; background: none; border: none; padding: 0; margin: 0; color: var(--muted); text-decoration: underline; cursor: pointer; }
-  .warn { color: var(--warn); }
-  .ok { color: var(--ok); }
-  a { color: var(--ember-2); }
+  .linkish { padding: 0; margin: 0; }
+  a:where(:not(.btn)) { color: var(--ember-2); }
   .stats { list-style: none; padding: 0; margin: 6px 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }
@@ -335,20 +331,14 @@
   .bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--ember-2)); }
   .dev { font-size: 0.7rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--muted); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
-  .kv { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 0.9rem; }
-  .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
-  .kv li span { color: var(--muted); }
-  .kv li b { text-align: right; font-weight: 500; }
   .kv select { min-width: 0; font: inherit; font-size: 0.85rem; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
   details { margin-top: 4px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+  summary { color: var(--muted); font-size: 0.85rem; }
   .fields { display: grid; gap: 6px; margin: 10px 0; max-width: 460px; }
   .fields label { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; font-size: 0.9rem; }
   .fields label.check { grid-template-columns: auto 1fr; }
   .fields input[type='text'],
   .fields input[type='number'],
   .fields input[type='password'] { font: inherit; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
-  button { font: inherit; border-radius: 999px; padding: 7px 16px; cursor: pointer; border: 1px solid var(--line); background: none; color: var(--muted); margin-top: 6px; }
-  button:hover:not(:disabled) { color: var(--text); }
-  button:disabled { opacity: 0.45; cursor: default; }
+  button { padding: 7px 16px; margin-top: 6px; }
 </style>

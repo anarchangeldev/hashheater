@@ -137,8 +137,6 @@
 
 <style>
   .earn { display: grid; gap: 12px; margin: 6px 0 14px; }
-  .small { font-size: 0.8rem; }
-  .muted { color: var(--muted); }
   .banner { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-radius: 12px; font-size: 0.9rem; line-height: 1.45; }
   .banner .icon { font-size: 1.3rem; }
   .banner.pause { background: rgba(120, 160, 255, 0.08); border: 1px solid rgba(120, 160, 255, 0.35); }

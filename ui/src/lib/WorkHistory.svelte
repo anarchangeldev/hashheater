@@ -98,8 +98,6 @@
 <style>
   .hist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 8px; }
   h4 { margin: 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-  .small { font-size: 0.8rem; }
-  .muted { color: var(--muted); }
   .tot { display: flex; gap: 24px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; }
   .tot div { display: grid; gap: 2px; }
   .tot b { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
@@ -110,6 +108,6 @@
   td { padding: 4px 8px; border-bottom: 1px solid var(--line); }
   .label-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
   .neg { color: var(--warn); }
-  summary { cursor: pointer; color: var(--muted); margin: 4px 0; }
-  .linkish { background: none; border: none; color: var(--ember); cursor: pointer; padding: 4px 0; font: inherit; }
+  summary { color: var(--muted); margin: 4px 0; }
+  .linkish { color: var(--ember); padding: 4px 0; text-decoration: none; }
 </style>
