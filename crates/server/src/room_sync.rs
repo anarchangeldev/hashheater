@@ -645,12 +645,12 @@ impl RoomSync {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::fleet_link::tests::new_hub;
+    pub(crate) use crate::fleet_link::tests::{serve, until};
     use crate::link::Password;
-    use std::time::Duration;
 
     pub(crate) fn hub(id: &str, p: &Password) -> (Arc<Hub>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("hh-room-sync-{id}-{}", rand::random::<u32>()));
-        let h = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
+        let (h, dir) = new_hub(id);
         h.use_password(p).unwrap();
         (h, dir)
     }
@@ -705,32 +705,6 @@ pub(crate) mod tests {
         let mode = std::fs::metadata(dir.join("fleet-sync.json")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    pub(crate) async fn serve(hub: Arc<Hub>) -> String {
-        use axum::extract::{State, WebSocketUpgrade};
-        let app = axum::Router::new()
-            .route(
-                "/api/fleet/link",
-                axum::routing::get(|State(h): State<Arc<Hub>>, up: WebSocketUpgrade| async move {
-                    up.on_upgrade(move |s| crate::fleet_link::accept(h, s))
-                }),
-            )
-            .with_state(hub);
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        addr
-    }
-
-    pub(crate) async fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..200 {
-            if f() {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        false
     }
 
     #[tokio::test]

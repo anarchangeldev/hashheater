@@ -388,6 +388,7 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet_link::tests::{new_hub, serve_ws, temp_hub, until};
 
     #[test]
     fn a_key_that_is_not_hex_is_refused_not_a_crash() {
@@ -401,45 +402,14 @@ mod tests {
         assert!(unhex("abcd").is_err());
     }
 
-    fn temp_hub(id: &str, p: Option<&Password>) -> Arc<Hub> {
-        let dir = std::env::temp_dir().join(format!("hh-join-{id}-{}", rand::random::<u32>()));
-        let hub = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
-        if let Some(p) = p {
-            hub.use_password(p).unwrap();
-        }
-        hub
-    }
-
     async fn serve_member(hub: Arc<Hub>, desk: Arc<Desk>) -> String {
-        use axum::extract::{State, WebSocketUpgrade};
-        let app = axum::Router::new()
-            .route(
-                "/api/fleet/join",
-                axum::routing::get(|State((h, d)): State<(Arc<Hub>, Arc<Desk>)>, up: WebSocketUpgrade| async move {
-                    up.on_upgrade(move |s| serve(h, d, s))
-                }),
-            )
-            .with_state((hub, desk));
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap().to_string();
-        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        addr
-    }
-
-    async fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..200 {
-            if f() {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        false
+        serve_ws("/api/fleet/join", move |s| serve(hub.clone(), desk.clone(), s)).await
     }
 
     #[tokio::test]
     async fn approved_on_both_screens_the_password_arrives() {
         let p = Password::generate();
-        let (member, newbie) = (temp_hub("m", Some(&p)), temp_hub("n", None));
+        let (member, newbie) = (temp_hub("m", &p), new_hub("n").0);
         let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
         let addr = serve_member(member, desk.clone()).await;
         tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
@@ -457,7 +427,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_or_unconfirmed_gets_nothing() {
         let p = Password::generate();
-        let (member, newbie) = (temp_hub("m", Some(&p)), temp_hub("n", None));
+        let (member, newbie) = (temp_hub("m", &p), new_hub("n").0);
         let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
         let addr = serve_member(member, desk.clone()).await;
         tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
@@ -471,7 +441,7 @@ mod tests {
     #[tokio::test]
     async fn guessing_is_slowed_down_and_counted() {
         let p = Password::generate();
-        let member = temp_hub("m", Some(&p));
+        let member = temp_hub("m", &p);
         let desk = Arc::new(Desk::default());
         let addr = serve_member(member, desk.clone()).await;
         // Start and drop attempts as fast as possible: only the first gets
@@ -495,7 +465,7 @@ mod tests {
 
     /// A member with one request open, its digits on both screens.
     async fn comparing() -> (Arc<Desk>, Arc<JoinDesk>, Arc<Hub>, String) {
-        let (member, newbie) = (temp_hub("m", Some(&Password::generate())), temp_hub("n", None));
+        let (member, newbie) = (temp_hub("m", &Password::generate()), new_hub("n").0);
         let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
         let addr = serve_member(member, desk.clone()).await;
         tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr.clone()));

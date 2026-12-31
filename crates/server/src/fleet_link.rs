@@ -570,39 +570,48 @@ fn unix_now() -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::future::Future;
 
-    fn temp_hub(id: &str, password: &Password) -> Arc<Hub> {
-        let dir = std::env::temp_dir().join(format!("hh-fleet-link-{id}-{}", rand::random::<u32>()));
-        let hub = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
+    /// A machine without a fleet, and its folder.
+    pub(crate) fn new_hub(id: &str) -> (Arc<Hub>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("hh-fleet-{id}-{}", rand::random::<u32>()));
+        (Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password")), dir)
+    }
+
+    pub(crate) fn temp_hub(id: &str, password: &Password) -> Arc<Hub> {
+        let hub = new_hub(id).0;
         hub.use_password(password).unwrap();
         hub
     }
 
-    /// A server for `hub` on a free local port, link route only.
-    async fn serve(hub: Arc<Hub>) -> String {
-        use axum::extract::{State, WebSocketUpgrade};
-        let app = axum::Router::new()
-            .route(
-                "/api/fleet/link",
-                axum::routing::get(|State(h): State<Arc<Hub>>, up: WebSocketUpgrade| async move {
-                    up.max_message_size(MAX_WS).max_frame_size(MAX_WS).on_upgrade(move |s| accept(h, s))
-                }),
-            )
-            .with_state(hub);
+    /// A server on a free local port that hands the WebSockets of `path` to `then`.
+    pub(crate) async fn serve_ws<F: Future<Output = ()> + Send + 'static>(
+        path: &str,
+        then: impl Fn(axum::extract::ws::WebSocket) -> F + Clone + Send + Sync + 'static,
+    ) -> String {
+        let answer = |up: axum::extract::WebSocketUpgrade| async move {
+            up.max_message_size(MAX_WS).max_frame_size(MAX_WS).on_upgrade(then)
+        };
+        let app = axum::Router::new().route(path, axum::routing::get(answer));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         addr
     }
 
-    async fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..100 {
+    /// A server for `hub`, link route only.
+    pub(crate) async fn serve(hub: Arc<Hub>) -> String {
+        serve_ws("/api/fleet/link", move |s| accept(hub.clone(), s)).await
+    }
+
+    pub(crate) async fn until(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..400 {
             if f() {
                 return true;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         false
     }
