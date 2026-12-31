@@ -1,0 +1,583 @@
+//! One miner process: started, watched, read and stopped.
+
+use super::*;
+
+/// Mask every secret in a line of miner output.
+pub(super) fn mask(line: &str, secrets: &[String]) -> String {
+    let mut s: String = strip_ansi(line);
+    for secret in secrets {
+        s = s.replace(secret.as_str(), REDACTED);
+    }
+    s
+}
+
+pub(super) fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // ESC [ ... final byte in @..~
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else if !c.is_control() || c == '\t' {
+            out.push(c);
+        }
+    }
+    out.trim_end().to_string()
+}
+
+pub(super) const TAIL_LINES: usize = 40;
+pub(super) const API_EVERY: Duration = Duration::from_secs(2);
+pub(super) const API_TIMEOUT: Duration = Duration::from_millis(800);
+/// Stats older than this are not shown.
+pub(super) const STATS_FRESH: Duration = Duration::from_secs(15);
+
+/// State shared with the watchdog thread.
+#[derive(Default)]
+pub(super) struct Shared {
+    child: Option<SupervisedChild>,
+    lease: Option<Instant>,
+    stats: Option<(Instant, MinerStats)>,
+    /// Why the miner ended on its own (exit code + last output line).
+    pub(super) exited: Option<String>,
+    pub(super) tail: VecDeque<String>,
+}
+
+pub(super) fn lock(s: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub type MiningSource = Box<dyn Fn() -> MiningContext + Send>;
+
+/// Measured hashrate / power of a profile while it ran (this session).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Measured {
+    hashrate_hs: Option<f64>,
+    power_w: Option<f64>,
+}
+
+/// Miner output after start that still counts as warming up (hashrate ramps).
+pub(super) const WARMUP: Duration = Duration::from_secs(60);
+
+/// Mining mode: runs the profile chosen by hand or by profitability.
+pub struct MinerWorkload {
+    source: MiningSource,
+    pub(super) ctx: MiningContext,
+    /// The profile to run (empty default when there is none).
+    cfg: MinerProfile,
+    /// The profile the running miner was started with.
+    running_cfg: Option<MinerProfile>,
+    started_at: Option<Instant>,
+    pub(super) binary_ok: Vec<(PathBuf, bool, Instant)>,
+    /// Binaries seen in place this session (one that vanishes was most
+    /// likely quarantined by an antivirus).
+    seen: Vec<PathBuf>,
+    measured: Vec<(String, Measured)>,
+    switcher: Switcher,
+    feed: PriceFeed,
+    scripts: ScriptFeed,
+    state: MiningHandle,
+    pub(super) shared: Arc<Mutex<Shared>>,
+    events: Vec<WorkloadEvent>,
+}
+
+impl MinerWorkload {
+    /// `source` gives the current settings (read on every poll, so changes
+    /// apply without a restart of HashHeater).
+    pub fn new(source: MiningSource) -> Self {
+        let ctx = source();
+        let mut w = Self {
+            source,
+            ctx,
+            cfg: MinerProfile::default(),
+            running_cfg: None,
+            started_at: None,
+            binary_ok: Vec::new(),
+            seen: Vec::new(),
+            measured: Vec::new(),
+            switcher: Switcher::default(),
+            feed: PriceFeed::new(),
+            scripts: ScriptFeed::default(),
+            state: MiningHandle::default(),
+            shared: Arc::default(),
+            events: Vec::new(),
+        };
+        w.choose(Instant::now(), 0.0);
+        w
+    }
+
+    /// Live profitability and switching state, for the API.
+    pub fn handle(&self) -> MiningHandle {
+        Arc::clone(&self.state)
+    }
+
+    fn binary_ok(&mut self, path: &std::path::Path, now: Instant) -> bool {
+        // Look again every few seconds: the user may unzip the miner while
+        // HashHeater runs.
+        self.binary_ok.retain(|(_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
+        if let Some((_, ok, _)) = self.binary_ok.iter().find(|(p, _, _)| p == path) {
+            return *ok;
+        }
+        let ok = path.is_file();
+        if ok && !self.seen.iter().any(|p| p == path) {
+            self.seen.push(path.to_path_buf());
+        }
+        self.binary_ok.push((path.to_path_buf(), ok, now));
+        ok
+    }
+
+    /// Why a profile can't start, if it can't.
+    fn not_ready(&mut self, p: &MinerProfile, now: Instant) -> Option<String> {
+        if let Some((reason, _)) = p.missing() {
+            return Some(reason.into());
+        }
+        let bin = p.binary.clone().unwrap_or_default();
+        if self.binary_ok(&bin, now) {
+            None
+        } else if self.seen.contains(&bin) {
+            Some(BINARY_GONE.into())
+        } else {
+            Some("miner binary not found".into())
+        }
+    }
+
+    fn measured(&self, id: &str) -> Measured {
+        self.measured.iter().find(|(i, _)| i == id).map(|(_, m)| *m).unwrap_or_default()
+    }
+
+    /// Learn the running profile's real hashrate and power (slow average).
+    fn learn(&mut self, now: Instant) {
+        let Some(id) = self.running_cfg.as_ref().map(|p| p.id.clone()) else { return };
+        if self.started_at.is_none_or(|t| now.saturating_duration_since(t) < WARMUP) {
+            return;
+        }
+        let st = match &lock(&self.shared).stats {
+            Some((at, st)) if at.elapsed() < STATS_FRESH => st.clone(),
+            _ => return,
+        };
+        let i = match self.measured.iter().position(|(i, _)| *i == id) {
+            Some(i) => i,
+            None => {
+                self.measured.push((id, Measured::default()));
+                self.measured.len() - 1
+            }
+        };
+        let m = &mut self.measured[i].1;
+        let ewma = |old: Option<f64>, new: Option<f64>| match (old, new.filter(|v| *v > 0.0)) {
+            (Some(o), Some(n)) => Some(o + 0.05 * (n - o)),
+            (None, n) => n,
+            (o, None) => o,
+        };
+        m.hashrate_hs = ewma(m.hashrate_hs, st.hashrate_hs);
+        m.power_w = ewma(m.power_w, st.power_w);
+    }
+
+    /// Pick the profile to run and publish the state for the UI.
+    fn choose(&mut self, now: Instant, ts: f64) {
+        let mining = self.ctx.mining.clone();
+        let quotes = if mining.prices.enabled {
+            self.feed.want(&mining, &self.ctx.currency, mining.prices.refresh_min);
+            self.feed.quotes()
+        } else {
+            self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh_min);
+            Quotes::default()
+        };
+        let mut states = Vec::new();
+        for p in &mining.profiles {
+            let reason = self.not_ready(p, now);
+            let m = self.measured(&p.id);
+            let (revenue, script_error) = match &p.revenue {
+                Revenue::Script { command, args } => {
+                    let input = ScriptInput {
+                        hashrate_hs: m.hashrate_hs.or(p.hashrate_hs),
+                        power_w: m.power_w.or(p.power_w),
+                        currency: self.ctx.currency.clone(),
+                        algorithm: p.algorithm_or_default().to_string(),
+                    };
+                    let refresh = Duration::from_secs_f64(mining.prices.refresh_min.max(2.0) * 60.0);
+                    let (v, err) = self.scripts.get(command, args, input, refresh);
+                    (v.map(|per_day| Revenue::Fixed { per_day }).unwrap_or_else(|| p.revenue.clone()), err)
+                }
+                r => (r.clone(), None),
+            };
+            let mut estimate = profit::estimate(
+                &revenue,
+                m.hashrate_hs.or(p.hashrate_hs),
+                m.hashrate_hs.is_some(),
+                m.power_w.or(p.power_w),
+                &quotes,
+                self.ctx.price_per_kwh,
+            );
+            if matches!(p.revenue, Revenue::Script { .. }) {
+                estimate.source = "script";
+                if let Some(e) = script_error {
+                    estimate.note = Some(e);
+                }
+            }
+            let account = match (&p.revenue, profit::kryptex_account(&p.wallet)) {
+                (Revenue::Kryptex { coin, .. }, Some(id)) => {
+                    quotes.accounts.iter().find(|(c, a, _)| c == coin && *a == id).map(|(_, _, acc)| acc.clone())
+                }
+                _ => None,
+            };
+            states.push(ProfileState {
+                id: p.id.clone(),
+                name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
+                ready: reason.is_none(),
+                reason,
+                estimate,
+                account,
+            });
+        }
+        let previous = self.switcher.current().map(str::to_string);
+        let pick = match mining.switching {
+            Switching::Manual => {
+                let sel = mining.selected.as_deref();
+                let id = sel
+                    .filter(|id| states.iter().any(|s| s.id == *id))
+                    .map(str::to_string)
+                    .or_else(|| states.iter().find(|s| s.ready).map(|s| s.id.clone()))
+                    // None ready: still show the first one's problem.
+                    .or_else(|| states.first().map(|s| s.id.clone()));
+                self.switcher.set(id.clone(), now);
+                id.map(|id| (id, "chosen by hand".to_string()))
+            }
+            Switching::Auto => {
+                let scored: Vec<(String, Option<f64>)> = states
+                    .iter()
+                    .filter(|s| s.ready)
+                    .map(|s| (s.id.clone(), s.estimate.score(mining.auto.subtract_power)))
+                    .collect();
+                self.switcher.decide(&scored, &mining.auto, now)
+            }
+        };
+        let active = pick.as_ref().map(|(id, _)| id.clone());
+        if let Some((to, reason)) = &pick {
+            if previous.as_deref() != Some(to.as_str()) {
+                let name = |id: &str| states.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone());
+                let message = match &previous {
+                    Some(from) => format!("Mining profile {} → {}: {reason}", name(from), name(to)),
+                    None => format!("Mining profile {}: {reason}", name(to)),
+                };
+                // Only log changes once something ran before (not the first pick).
+                if previous.is_some() {
+                    self.events.push(WorkloadEvent {
+                        level: Level::Info,
+                        kind: "workload.mining.switch",
+                        message,
+                        data: serde_json::json!({ "from": previous, "to": to, "reason": reason }),
+                    });
+                }
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.last_switch =
+                    Some(SwitchInfo { ts, from: previous.clone(), to: to.clone(), reason: reason.clone() });
+            }
+        }
+        self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.switching = mining.switching;
+        st.active = active;
+        st.running = self.running_cfg.as_ref().map(|p| p.id.clone());
+        st.profiles = states;
+        st.currency = self.ctx.currency.clone();
+        st.prices = PriceStatus {
+            enabled: mining.prices.enabled,
+            age_s: quotes.fetched.map(|t| now.saturating_duration_since(t).as_secs_f64()),
+            btc_price: quotes.btc_price,
+            error: quotes.error.clone(),
+        };
+    }
+
+    fn name(&self) -> &'static str {
+        match self.cfg.miner {
+            MinerKind::Custom => "custom miner",
+            k => preset(k).map_or("Miner", |p| p.name),
+        }
+    }
+
+    /// The last lines the miner printed, secrets masked (for diagnosis).
+    pub fn output_tail(&self) -> Vec<String> {
+        lock(&self.shared).tail.iter().cloned().collect()
+    }
+
+    pub(super) fn launch(
+        &mut self,
+        mut cmd: Command,
+        lease: Instant,
+        port: u16,
+        path: &'static str,
+        kind: MinerKind,
+    ) -> anyhow::Result<()> {
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // The io error never contains the arguments (and so not the wallet).
+        let mut child = SupervisedChild::spawn(&mut cmd).map_err(|e| anyhow::anyhow!("could not start miner: {e}"))?;
+        {
+            let mut s = lock(&self.shared);
+            s.tail.clear();
+            s.stats = None;
+            s.exited = None;
+        }
+        self.spawn_readers(&mut child);
+        {
+            let mut s = lock(&self.shared);
+            s.lease = Some(lease);
+            s.child = Some(child);
+        }
+        self.running_cfg = Some(self.cfg.clone());
+        self.started_at = Some(Instant::now());
+        // No watchdog, no miner: nothing else would end it when the lease runs out.
+        if let Err(e) = self.spawn_watchdog(port, path, kind) {
+            self.stop();
+            anyhow::bail!("could not watch the miner: {e}");
+        }
+
+        Ok(())
+    }
+
+    fn spawn_readers(&self, child: &mut SupervisedChild) {
+        let (out, err) = child.take_output();
+        let secrets = self.cfg.secrets();
+        let readers: [Option<Box<dyn Read + Send>>; 2] =
+            [out.map(|o| Box::new(o) as Box<dyn Read + Send>), err.map(|e| Box::new(e) as Box<dyn Read + Send>)];
+        for r in readers.into_iter().flatten() {
+            let shared = Arc::clone(&self.shared);
+            let secrets = secrets.clone();
+            let _ = std::thread::Builder::new().name("miner-output".into()).spawn(move || {
+                let mut r = std::io::BufReader::new(r);
+                let mut buf = Vec::new();
+                // Miners redraw lines with \r; split on both.
+                loop {
+                    buf.clear();
+                    match r.read_until(b'\n', &mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => {}
+                    }
+                    let text = String::from_utf8_lossy(&buf);
+                    for part in text.split('\r') {
+                        let line = mask(part, &secrets);
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let mut s = lock(&shared);
+                        if s.tail.len() >= TAIL_LINES {
+                            s.tail.pop_front();
+                        }
+                        s.tail.push_back(line);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Watchdog: kills the miner when the lease runs out (even if the engine
+    /// hangs), notices when it quits, and reads its API.
+    fn spawn_watchdog(&self, port: u16, path: &'static str, kind: MinerKind) -> std::io::Result<()> {
+        let shared = Arc::clone(&self.shared);
+        let watchdog = std::thread::Builder::new().name("miner-watchdog".into()).spawn(move || {
+            let mut next_api = Instant::now() + Duration::from_secs(3);
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                {
+                    let mut guard = lock(&shared);
+                    let s = &mut *guard;
+                    let now = Instant::now();
+                    let Some(child) = s.child.as_mut() else { return };
+                    if s.lease.is_none_or(|l| now >= l) {
+                        child.kill();
+                        s.child = None;
+                        s.exited = Some("lease ran out (HashHeater stopped renewing it)".into());
+                        return;
+                    }
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let last = s.tail.back().cloned().unwrap_or_default();
+                        s.child = None;
+                        s.exited = Some(if last.is_empty() {
+                            format!("miner quit ({status})")
+                        } else {
+                            format!("miner quit ({status}): {last}")
+                        });
+                        return;
+                    }
+                    if now < next_api || path.is_empty() || port == 0 {
+                        continue;
+                    }
+                }
+                next_api = Instant::now() + API_EVERY;
+                // Outside the lock: may take up to the timeout.
+                // No answer: the last numbers stay until they are too old.
+                if let Ok(v) = http_get_json(port, path, API_TIMEOUT) {
+                    lock(&shared).stats = Some((Instant::now(), parse_stats(kind, &v)));
+                }
+            }
+        });
+
+        watchdog.map(|_| ())
+    }
+}
+
+impl Workload for MinerWorkload {
+    fn kind(&self) -> WorkloadKind {
+        // Unconfigured: shows as an empty mode, like the old placeholder.
+        if self.ctx.mining.profiles.iter().any(MinerProfile::configured) {
+            WorkloadKind::Miner
+        } else {
+            WorkloadKind::NotBuilt
+        }
+    }
+
+    fn label(&self) -> String {
+        if self.cfg.configured() {
+            match self.cfg.name.as_str() {
+                "" => format!("{} ({})", self.name(), self.cfg.algorithm_or_default()),
+                name => format!("{name} · {}", self.name()),
+            }
+        } else {
+            "not set up".into()
+        }
+    }
+
+    fn availability(&self) -> Availability {
+        if self.ctx.mining.profiles.is_empty() {
+            return Availability::unavailable("no miner set up", Some("Add a mining profile in Mining setup"));
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = st.active.as_ref().and_then(|id| st.profiles.iter().find(|p| p.id == *id)) else {
+            return Availability::unavailable(
+                "no mining profile is ready",
+                Some("Finish a profile in Mining setup: miner path, pool and wallet"),
+            );
+        };
+        match &p.reason {
+            None => Availability::Available,
+            Some(r) if r == BINARY_GONE => Availability::unavailable(
+                format!("{}: {r}", p.name),
+                Some(
+                    "Antivirus programs often quarantine miners (Windows Security → Protection history). \
+                     Restore it and exclude only the miner's folder, or download it again from the official page.",
+                ),
+            ),
+            Some(r) if r.contains("binary") => Availability::unavailable(
+                format!("{}: {r}", p.name),
+                Some("Check the path in Mining setup (HashHeater never downloads miners)"),
+            ),
+            Some(r) => Availability::unavailable(format!("{}: {r}", p.name), Some("Finish it in Mining setup")),
+        }
+    }
+
+    fn heats(&self) -> &'static [DeviceKind] {
+        self.cfg.heats()
+    }
+
+    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+        if let Some(why) = lock(&self.shared).exited.take() {
+            // It quit by itself last time: don't loop restarting a broken
+            // setup. The manager shows this; changing mode tries again.
+            if !why.starts_with("lease") {
+                anyhow::bail!("{why}");
+            }
+        }
+        if let Some((reason, _)) = self.cfg.missing() {
+            anyhow::bail!("{reason}");
+        }
+        if self.cfg.miner == MinerKind::None {
+            anyhow::bail!("unknown miner");
+        }
+        let binary = self.cfg.binary.clone().unwrap_or_default();
+        if !binary.is_file() {
+            anyhow::bail!("miner binary not found");
+        }
+        let mut cmd = Command::new(&binary);
+        cmd.args(self.cfg.args());
+        if let Some(dir) = binary.parent() {
+            cmd.current_dir(dir);
+        }
+        let kind = self.cfg.api_kind();
+        let (port, path) = (self.cfg.api_port(), preset(kind).map_or("", |p| p.api_path));
+        self.launch(cmd, lease, port, path, kind)
+    }
+
+    fn set_intensity(&mut self, _intensity: f64) {}
+
+    fn renew(&mut self, until: Instant) {
+        let mut s = lock(&self.shared);
+        if s.child.is_some() {
+            s.lease = Some(until);
+        }
+    }
+
+    fn stop(&mut self) {
+        let child = {
+            let mut s = lock(&self.shared);
+            s.lease = None;
+            s.stats = None;
+            s.child.take()
+        };
+        if let Some(mut c) = child {
+            c.kill();
+        }
+        self.running_cfg = None;
+        self.started_at = None;
+        if let Ok(mut st) = self.state.lock() {
+            st.running = None;
+        }
+    }
+
+    fn running(&self) -> bool {
+        let s = lock(&self.shared);
+        s.child.is_some() && s.lease.is_some_and(|l| Instant::now() < l)
+    }
+
+    fn started(&self) -> bool {
+        lock(&self.shared).child.is_some()
+    }
+
+    fn effective(&self) -> f64 {
+        if self.running() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    fn poll(&mut self) {
+        self.ctx = (self.source)();
+        let now = Instant::now();
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        self.learn(now);
+        self.choose(now, ts);
+        // Another profile chosen, or its settings changed under the running
+        // miner: stop it; the manager starts the chosen one on its next tick.
+        if self.started() && self.running_cfg.as_ref().is_some_and(|c| *c != self.cfg) {
+            self.stop();
+        }
+    }
+
+    fn take_events(&mut self) -> Vec<WorkloadEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn stats(&self) -> Vec<WorkStat> {
+        let s = lock(&self.shared);
+        match &s.stats {
+            Some((at, st)) if at.elapsed() < STATS_FRESH => st.work_stats(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn adjustable(&self) -> bool {
+        // Miners take power limits / intensity only at start; restarting
+        // one to follow a slider would cost shares. On/off only.
+        false
+    }
+}
+
+impl Drop for MinerWorkload {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
