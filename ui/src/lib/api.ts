@@ -237,8 +237,9 @@ export const getMiningState = async (): Promise<MiningState> =>
   (await call('GET', '/api/workload/mining/status')).json()
 export const MINING_HIDDEN = '(hidden)'
 export const getMining = async (): Promise<MiningConfig> => (await call('GET', '/api/workload/mining')).json()
-export const putMining = async (m: MiningConfig): Promise<MiningConfig> =>
-  (await call('PUT', '/api/workload/mining', m)).json()
+/** Change only the parts named; the profiles are one value. */
+export const patchMining = async (change: unknown): Promise<MiningConfig> =>
+  (await call('PATCH', '/api/workload/mining', change)).json()
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
 /** Change only the fields named, e.g. `{ workload: { on_start: 'resume' } }`;

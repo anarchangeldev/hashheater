@@ -5,13 +5,14 @@
     getMiningState,
     getToken,
     MINING_HIDDEN,
-    putMining,
+    patchMining,
     type MinerKind,
     type MinerProfile,
     type MiningConfig,
     type MiningState,
     type Revenue,
   } from './api'
+  import { edits } from './merge'
   import type { Snapshot } from './types'
   import MiningEarnings from './MiningEarnings.svelte'
   import WorkHistory from './WorkHistory.svelte'
@@ -180,12 +181,19 @@
     cfg?.profiles.some((p) => p.wallet === MINING_HIDDEN || p.binary === MINING_HIDDEN) ?? false,
   )
 
+  // The setup as the core has it; only what differs from it is saved.
+  let loaded: MiningConfig | null = null
+  function adopt(c: MiningConfig) {
+    cfg = c
+    loaded = structuredClone(c)
+  }
+
   async function load() {
     try {
       const c = await getMining()
       c.gaming ??= { enabled: true, detect_libraries: true, programs: [], ignore: [], resume_after_s: 60 }
       c.prices.account_stats ??= false
-      cfg = c
+      adopt(c)
     } catch {
       cfg = null
     }
@@ -199,7 +207,8 @@
   }
   $effect(() => {
     if (!live) return
-    load()
+    // Once: a reconnect must not replace what is being edited.
+    if (!cfg) load()
     refresh()
     const t = setInterval(refresh, 5000)
     return () => clearInterval(t)
@@ -276,8 +285,8 @@
     p.hashrate_hs = value.trim() && Number.isFinite(v) && v > 0 ? v * factor : null
   }
 
-  async function save(change?: (c: MiningConfig) => void) {
-    if (!cfg) return
+  /** Send a change of the setup; the core answers with the whole setup. */
+  async function send(change: unknown, done: (now: MiningConfig) => void) {
     message = ''
     saved = ''
     if (!getToken()) {
@@ -286,21 +295,7 @@
     }
     busy = true
     try {
-      change?.(cfg)
-      const clean: MiningConfig = {
-        ...cfg,
-        profiles: cfg.profiles.map((p) => ({
-          ...p,
-          binary: p.binary?.trim() ? p.binary.trim() : null,
-          pool: p.pool.trim(),
-          wallet: p.wallet.trim(),
-          worker: p.worker.trim(),
-          algorithm: p.algorithm.trim(),
-          api_port: p.api_port ? Number(p.api_port) : null,
-          power_w: p.power_w ? Number(p.power_w) : null,
-        })),
-      }
-      cfg = await putMining(clean)
+      if (change !== undefined) done(await patchMining(change))
       saved = 'Saved.'
       refresh()
     } catch (e) {
@@ -310,16 +305,35 @@
     }
   }
 
-  const runThis = (id: string, lane: 'main' | 'cpu') =>
-    save((c) => {
-      if (lane === 'cpu') {
-        c.cpu_lane.switching = 'manual'
-        c.cpu_lane.selected = id
-      } else {
-        c.switching = 'manual'
-        c.selected = id
+  async function save() {
+    if (!cfg) return
+    const clean: MiningConfig = {
+      ...$state.snapshot(cfg),
+      profiles: cfg.profiles.map((p) => ({
+        ...$state.snapshot(p),
+        binary: p.binary?.trim() ? p.binary.trim() : null,
+        pool: p.pool.trim(),
+        wallet: p.wallet.trim(),
+        worker: p.worker.trim(),
+        algorithm: p.algorithm.trim(),
+        api_port: p.api_port ? Number(p.api_port) : null,
+        power_w: p.power_w ? Number(p.power_w) : null,
+      })),
+    }
+    await send(edits(loaded, clean), adopt)
+  }
+
+  /** Only the choice is sent: profiles being edited are neither saved nor lost. */
+  const runThis = (id: string, lane: 'main' | 'cpu') => {
+    const choice = { switching: 'manual', selected: id }
+    return send(lane === 'cpu' ? { cpu_lane: choice } : choice, (now) => {
+      for (const c of [cfg, loaded]) {
+        if (!c) continue
+        Object.assign(c, { switching: now.switching, selected: now.selected })
+        Object.assign(c.cpu_lane, { switching: now.cpu_lane.switching, selected: now.cpu_lane.selected })
       }
     })
+  }
   /** Both lanes' profiles, for the table. */
   const rows = $derived([
     ...(ms?.profiles ?? []).map((p) => ({ ...p, lane: 'main' as const, lms: ms! })),

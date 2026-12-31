@@ -114,8 +114,8 @@
   }
 
   const added = $derived(w?.added_w?.value ?? null)
-  const costPerHour = (watts: number) => (watts / 1000) * settings.price_per_kwh
-  const fmtMoney = (v: number) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} ${settings.currency}`
+  const costPerHour = (watts: number) => (watts / 1000) * electricity.price_per_kwh
+  const fmtMoney = (v: number) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} ${electricity.currency}`
   const since = (ts: number | null) => {
     if (!ts) return ''
     const s = Math.max(0, Date.now() / 1000 - ts)
@@ -136,6 +136,8 @@
 
   // ---- guard limits editor ----
   let core = $state<CoreConfig | null>(null)
+  // From the core; the browser's copy only until it answers (and in the demo).
+  const electricity = $derived(core?.electricity ?? settings)
   let limits = $state<GuardLimits | null>(null)
   let saved = $state('')
   async function loadLimits() {
@@ -147,7 +149,8 @@
     }
   }
   $effect(() => {
-    if (live) loadLimits()
+    // Once: a reconnect must not replace limits being edited.
+    if (live && !core) loadLimits()
   })
   async function setOnStart(v: 'off' | 'resume') {
     if (!core?.workload) return

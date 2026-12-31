@@ -67,7 +67,7 @@
   <UpdateBanner />
 
   {#if tab === 'heater'}
-    <HeaterView {snap} baseC={settings.base_c} {live} />
+    <HeaterView {snap} baseC={snap?.room.base_c ?? settings.base_c} {live} />
   {:else if tab === 'workload'}
     <WorkloadView {snap} {live} />
   {:else if tab === 'devices'}

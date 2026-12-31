@@ -362,8 +362,14 @@
     // A number is saved once it is typed whole (Enter, or leaving the
     // field): "3" on the way to "3.6" would be a different room, and what
     // the room learned would start over.
-    const halfTyped = e?.type === 'input' && e.target instanceof HTMLInputElement && e.target.type === 'number'
-    if (!halfTyped) timer = setTimeout(push, 400)
+    const number = e?.target instanceof HTMLInputElement && e.target.type === 'number' ? e.target : null
+    if (number && e?.type === 'input') return
+    if (number && number.value.trim() === '') {
+      saveState = 'error'
+      error = 'a number is missing; fill it in and it will be saved'
+      return
+    }
+    timer = setTimeout(push, 400)
   }
 
   function saveToken() {
