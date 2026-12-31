@@ -214,6 +214,14 @@ impl RoomSync {
         }
     }
 
+    /// The end of every change made here: written down first, so that nothing
+    /// the others were told is forgotten and its number given out again.
+    fn finish(&self, i: std::sync::MutexGuard<'_, Inner>, out: Out) {
+        self.save(&i);
+        drop(i);
+        self.send(out);
+    }
+
     /// This instance ends: the others stop counting its heat at once. True
     /// when there was somebody to tell.
     pub fn goodbye(&self) -> bool {
@@ -359,10 +367,11 @@ impl RoomSync {
             step.tick = Some(t);
         }
         if changes.save || i.r.take_changes().save {
-            self.save(&i);
+            self.finish(i, out);
+        } else {
+            drop(i);
+            self.send(out);
         }
-        drop(i);
-        self.send(out);
         step
     }
 
@@ -427,8 +436,7 @@ impl RoomSync {
             let now = Self::now(&mut i);
             let out = i.r.set(WEATHER_KEY, value.clone(), now);
             i.weather = Some((place, Some(value)));
-            drop(i);
-            self.send(out);
+            self.finish(i, out);
             return None;
         }
         let fleet = i.r.get(WEATHER_KEY).cloned();
@@ -493,9 +501,7 @@ impl RoomSync {
         roles.stand_ins.retain(|s| s != machine);
         let Ok(v) = serde_json::to_value(&roles) else { return false };
         let out = i.r.set(&room_key(room, "roles"), v, now);
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
         true
     }
 
@@ -529,9 +535,7 @@ impl RoomSync {
         let mut i = self.inner.lock().map_err(|_| "internal error")?;
         let now = Self::now(&mut i);
         let out = change(&mut i.r, now)?;
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
 
         Ok(())
     }
@@ -587,9 +591,7 @@ impl RoomSync {
         let prefix = format!("room/{room}/");
         let keys: Vec<String> = i.r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
         i.pending.extend(keys);
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 
     /// A 📍 correction was typed here (the own model was set to it).
@@ -600,9 +602,7 @@ impl RoomSync {
         let room = room_of(&i.r, self.hub.id());
         let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
         let out = i.r.log("room.observed", room.as_deref(), data, now);
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 
     /// What happened in this room before the fleet, (unix seconds, kind,
@@ -617,9 +617,7 @@ impl RoomSync {
             let at = Now { utc_ms: ts.saturating_mul(1000).clamp(0, now.utc_ms), ..now };
             out.extend(i.r.log(&kind, Some(&room), data, at));
         }
-        self.save(&i);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 
     /// Something happened in the room here (airing, the heater…), for the
@@ -629,8 +627,7 @@ impl RoomSync {
         let now = Self::now(&mut i);
         let room = room_of(&i.r, self.hub.id());
         let out = i.r.log(kind, room.as_deref(), serde_json::Value::Null, now);
-        drop(i);
-        self.send(out);
+        self.finish(i, out);
     }
 }
 
@@ -1046,6 +1043,18 @@ pub(crate) mod tests {
         let expected = vec![(hour_ago as f64, "room.observed".to_string())];
         assert_eq!(s.room_events(), expected);
         assert_eq!(RoomSync::new(h, dir, "a", "A".into()).room_events(), expected, "after a restart");
+    }
+
+    #[test]
+    fn what_happened_is_written_down_before_the_others_hear_of_it() {
+        let (s, h, dir) = alone();
+        s.step(&mut RoomConfig::default(), &mut RoomActivity::default(), 20.0, 0.0, true);
+
+        s.log("room.airing.start");
+
+        // Ended right after. Its number given out twice, the others would drop the next entry.
+        let again = RoomSync::new(h, dir, "a", "A".into());
+        assert_eq!(again.room_events().len(), 1);
     }
 
     #[test]
