@@ -8,6 +8,7 @@
   import SettingsView from './lib/SettingsView.svelte'
   import StartWithComputer from './lib/StartWithComputer.svelte'
   import UpdateBanner from './lib/UpdateBanner.svelte'
+  import { why } from './lib/api'
   import { isDesktop, startCore } from './lib/desktop'
   import { connect } from './lib/connection'
   import { settings } from './lib/settings.svelte'
@@ -41,12 +42,16 @@
   })
   const version = $derived(snap && !live ? 'demo' : (snap?.version ?? ''))
   let starting = $state(false)
+  let startError = $state('')
   async function start() {
     starting = true
+    startError = ''
     try {
       await startCore()
-    } finally {
       setTimeout(() => (starting = false), 4000)
+    } catch (e) {
+      startError = why(e)
+      starting = false
     }
   }
   /** A page left open in a browser is still the old version's. */
@@ -69,7 +74,7 @@
         {/if}
       {/each}
     </nav>
-    {#if !live && isDesktop()}<span class="pill">core not running</span><button class="start" disabled={starting} onclick={start}>{starting ? 'Starting…' : 'Start HashHeater'}</button>
+    {#if !live && isDesktop()}<span class="pill">core not running</span><button class="start" disabled={starting} onclick={start}>{starting ? 'Starting…' : 'Start HashHeater'}</button>{#if startError}<span class="error" role="alert">{startError}</span>{/if}
     {:else if !live && snap}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>
     {:else if !live}<span class="pill" title="HashHeater isn't answering; the page keeps trying">not connected</span>
     {:else if snap?.demo}<span class="pill" title="The core is running on simulated hardware (--sim)">simulated</span>{/if}
@@ -111,5 +116,6 @@
   .waiting { padding: 32px 8px; color: var(--muted); }
   .start { font: inherit; font-size: 0.8rem; border: none; border-radius: 999px; padding: 4px 12px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; }
   .start:disabled { opacity: 0.6; }
+  .error { font-size: 0.8rem; color: var(--warn); }
   .pill { margin-left: auto; font-size: 0.75rem; color: var(--warn); border: 1px solid #5a4a1f; padding: 3px 10px; border-radius: 999px; cursor: help; }
 </style>
