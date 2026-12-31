@@ -1,0 +1,1165 @@
+//! What the machines of one fleet share, and how it stays the same everywhere.
+//!
+//! Pure logic: no sockets, clock, files or randomness. The caller passes the
+//! time in, delivers messages between members (in order, over an
+//! authenticated link) and saves [`Saved`].
+//!
+//! Three parts:
+//! 1. **Groups**: a map of small JSON values ("room/<id>/shape"), each with a
+//!    [`Stamp`]. The latest stamp wins, so all copies end up equal without a
+//!    leader. Groups this version doesn't know are kept and passed on.
+//! 2. **Log**: what happened (airing, corrections, …). Every machine appends
+//!    to its own numbered log; merging is a union, so nothing can conflict.
+//!    Everyone gets everything and filters by room on their own.
+//! 3. **Whose temperature counts**: every machine runs its own model. The
+//!    others follow the *source*: a machine that has a trustworthy estimate,
+//!    knows the newest correction, and comes first in the user's order.
+//!
+//! Workload, mining, wallets, keys and the guard never go through here.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// No message for this long: the machine is gone.
+pub const SILENT_MS: i64 = 20_000;
+/// Heat of a machine that went silent still counts for this long.
+pub const HEAT_HOLD_MS: i64 = 60_000;
+/// A longer pause between ticks means this machine was asleep.
+pub const SLEEP_GAP_MS: i64 = 15_000;
+/// How long log entries are kept.
+pub const LOG_KEEP_MS: i64 = 90 * 86_400_000;
+
+const BATCH: usize = 500;
+const MAX_KEY: usize = 200;
+const MAX_VALUE: usize = 64 * 1024;
+const MAX_GROUPS: usize = 5_000;
+const MAX_LOGS: usize = 1_000;
+/// 2100-01-01. A later stamp is garbage, not a clock that is a bit off.
+const MAX_MS: i64 = 4_102_444_800_000;
+
+/// When something was changed, and on which machine (breaks ties).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Stamp {
+    pub ms: i64,
+    pub by: String,
+}
+
+impl Stamp {
+    fn valid(&self) -> bool {
+        (0..=MAX_MS).contains(&self.ms) && !self.by.is_empty() && self.by.len() <= 64
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub at: Stamp,
+    pub value: Value,
+}
+
+pub type Groups = BTreeMap<String, Group>;
+
+/// One thing that happened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Position in its log, from 1.
+    pub n: u64,
+    pub ms: i64,
+    /// Machine it happened on.
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub data: Value,
+}
+
+/// Everything the sender has of one log after `after`, up to `upto`.
+/// Numbers missing in between were dropped for their age.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Batch {
+    pub log: String,
+    pub after: u64,
+    pub upto: u64,
+    pub entries: Vec<Entry>,
+}
+
+/// Sent every ~2 s to every connected member.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Beat {
+    pub heat_w: f64,
+    pub temp_c: f64,
+    /// Newest correction this temperature already includes.
+    pub correction: Stamp,
+    /// False right after a start or sleep: the estimate is a guess.
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Msg {
+    /// First message on a link, both ways; also asks for missing entries.
+    Sync {
+        groups: Groups,
+        have: BTreeMap<String, u64>,
+    },
+    Groups {
+        groups: Groups,
+    },
+    Log {
+        batch: Batch,
+    },
+    Beat(Beat),
+    /// Going away on purpose. `updating`: back in a moment.
+    Bye {
+        updating: bool,
+    },
+}
+
+impl Msg {
+    /// `None` for messages of a newer version, which are skipped.
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+}
+
+/// `utc_ms` orders edits; `mono_ms` measures silence and must keep counting
+/// (or jump) while the machine sleeps.
+#[derive(Debug, Clone, Copy)]
+pub struct Now {
+    pub mono_ms: i64,
+    pub utc_ms: i64,
+}
+
+/// Which machine leads a room.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Roles {
+    pub main: Option<String>,
+    /// Who fills in, in this order. Machines not listed come after.
+    pub stand_ins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Machine {
+    pub name: String,
+    pub room: Option<String>,
+    pub away: bool,
+    pub joined_ms: i64,
+}
+
+/// What survives a restart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    pub groups: Groups,
+    pub logs: BTreeMap<String, Vec<Entry>>,
+    /// Highest number seen per log; stays when old entries are dropped.
+    pub have: BTreeMap<String, u64>,
+    /// Shape another machine's edit replaced here, per room. Not shared.
+    pub previous: BTreeMap<String, Value>,
+    pub correction: Stamp,
+}
+
+/// Messages to send: (member, message).
+pub type Out = Vec<(String, Msg)>;
+
+#[derive(Debug, Default)]
+struct Peer {
+    beat: Option<(Beat, i64)>,
+    /// Still linked and not said goodbye.
+    here: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tick {
+    pub out: Out,
+    /// Machine whose temperature counts (maybe this one).
+    pub source: String,
+    /// Set the own model to this temperature (another machine leads).
+    pub adopt_c: Option<f64>,
+    /// Heat of the other machines in this room, W.
+    pub others_w: f64,
+    /// Machines of this room without data, for "No data from X".
+    pub silent: Vec<String>,
+}
+
+pub struct Fleet {
+    me: String,
+    /// Random per database: a restored or cloned one must not reuse numbers.
+    log_id: String,
+    s: Saved,
+    peers: BTreeMap<String, Peer>,
+    settled: bool,
+    awake_since: i64,
+    last_tick: i64,
+}
+
+pub fn room_key(room: &str, group: &str) -> String {
+    format!("room/{room}/{group}")
+}
+
+fn machine_key(id: &str) -> String {
+    format!("machine/{id}")
+}
+
+/// "room/<id>/<group>" → (id, group)
+fn split_room(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("room/")?.split_once('/')
+}
+
+impl Fleet {
+    pub fn new(me: &str, log_id: &str, saved: Saved, now: Now) -> Self {
+        Self {
+            me: me.into(),
+            log_id: log_id.into(),
+            s: saved,
+            peers: BTreeMap::new(),
+            settled: false,
+            awake_since: now.mono_ms,
+            last_tick: now.mono_ms,
+        }
+    }
+
+    pub fn saved(&self) -> &Saved {
+        &self.s
+    }
+
+    // ------------------------------------------------------------ groups
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.s.groups.get(key).map(|g| &g.value)
+    }
+
+    /// An edit made on this machine. Always accepted, always the newest.
+    pub fn set(&mut self, key: &str, value: Value, now: Now) -> Out {
+        if self.get(key) == Some(&value) {
+            return Vec::new();
+        }
+        let after = self.s.groups.get(key).map_or(0, |g| g.at.ms + 1);
+        let group = Group { at: Stamp { ms: now.utc_ms.max(after), by: self.me.clone() }, value };
+        self.s.groups.insert(key.into(), group.clone());
+        self.to_all(Msg::Groups { groups: [(key.to_string(), group)].into() }, None)
+    }
+
+    /// Merge groups from another machine; returns what was news.
+    fn merge(&mut self, groups: Groups) -> Groups {
+        let mut news = Groups::new();
+        for (key, g) in groups {
+            if key.len() > MAX_KEY || !g.at.valid() || g.value.to_string().len() > MAX_VALUE {
+                continue;
+            }
+            let old = self.s.groups.get(&key);
+            if old.is_some_and(|o| o.at >= g.at) || (old.is_none() && self.s.groups.len() >= MAX_GROUPS) {
+                continue;
+            }
+            if let (Some((room, "shape")), Some(old)) = (split_room(&key), old) {
+                // Only when the author changes: a second edit by the same
+                // machine must not push out the version worth restoring.
+                if old.at.by != g.at.by && old.value != g.value {
+                    self.s.previous.insert(room.into(), old.value.clone());
+                }
+            }
+            self.s.groups.insert(key.clone(), g.clone());
+            news.insert(key, g);
+        }
+        news
+    }
+
+    pub fn restore_previous(&mut self, room: &str, now: Now) -> Out {
+        let Some(old) = self.s.previous.remove(room) else { return Vec::new() };
+        let key = room_key(room, "shape");
+        if let Some(current) = self.get(&key).cloned() {
+            self.s.previous.insert(room.into(), current);
+        }
+        self.set(&key, old, now)
+    }
+
+    // ------------------------------------------------------------ rooms and machines
+
+    /// All rooms of the fleet: (id, name).
+    pub fn rooms(&self) -> Vec<(String, String)> {
+        let mut last: BTreeMap<&str, (&Stamp, Option<&Stamp>)> = BTreeMap::new();
+        for (key, g) in &self.s.groups {
+            let Some((id, group)) = split_room(key) else { continue };
+            let e = last.entry(id).or_insert((&g.at, None));
+            if group == "deleted" {
+                e.1 = Some(&g.at);
+            } else if g.at > *e.0 || e.1 == Some(e.0) {
+                e.0 = &g.at;
+            }
+        }
+        last.into_iter()
+            .filter(|(_, (edited, deleted))| deleted.is_none_or(|d| d < *edited))
+            .filter_map(|(id, _)| Some((id.to_string(), self.get(&room_key(id, "name"))?.as_str()?.to_string())))
+            .collect()
+    }
+
+    /// Fails while a machine is in the room. A later edit brings it back.
+    pub fn delete_room(&mut self, room: &str, now: Now) -> Result<Out, String> {
+        if let Some((_, m)) = self.machines().into_iter().find(|(_, m)| m.room.as_deref() == Some(room)) {
+            return Err(format!("{} is in this room", m.name));
+        }
+        let newest = self.s.groups.iter().filter(|(k, _)| split_room(k).is_some_and(|(id, _)| id == room));
+        let after = newest.map(|(_, g)| g.at.ms + 1).max().unwrap_or(0);
+        // The time itself is the value, so deleting again is a new edit.
+        let ms = now.utc_ms.max(after);
+        Ok(self.set(&room_key(room, "deleted"), json!(ms), Now { utc_ms: ms, ..now }))
+    }
+
+    pub fn machines(&self) -> Vec<(String, Machine)> {
+        self.s
+            .groups
+            .iter()
+            .filter_map(|(k, g)| {
+                let id = k.strip_prefix("machine/")?;
+                let m = serde_json::from_value::<Option<Machine>>(g.value.clone()).ok()??;
+                Some((id.to_string(), m))
+            })
+            .collect()
+    }
+
+    fn machine(&self, id: &str) -> Machine {
+        self.get(&machine_key(id)).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+    }
+
+    /// This machine's name, room and away switch.
+    pub fn set_me(&mut self, name: &str, room: Option<&str>, away: bool, now: Now) -> Out {
+        let old = self.machine(&self.me);
+        if old.room.as_deref() != room || old.away != away {
+            // Another room's temperature means nothing here.
+            self.settled = false;
+            self.awake_since = now.mono_ms;
+            self.s.correction = Stamp::default();
+        }
+        let joined_ms = if old.joined_ms > 0 { old.joined_ms } else { now.utc_ms };
+        let m = Machine { name: name.into(), room: room.map(Into::into), away, joined_ms };
+        self.set(&machine_key(&self.me.clone()), json!(m), now)
+    }
+
+    /// Take a machine off the list. If it still runs, it puts itself back.
+    pub fn forget_machine(&mut self, id: &str, now: Now) -> Out {
+        if id == self.me {
+            return Vec::new();
+        }
+        self.peers.remove(id);
+        self.set(&machine_key(id), Value::Null, now)
+    }
+
+    pub fn roles(&self, room: &str) -> Roles {
+        self.get(&room_key(room, "roles")).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+    }
+
+    /// Machines of a room (not the away ones), in the order they lead.
+    pub fn order(&self, room: &str) -> Vec<String> {
+        let roles = self.roles(room);
+        let mut v: Vec<_> =
+            self.machines().into_iter().filter(|(_, m)| !m.away && m.room.as_deref() == Some(room)).collect();
+        v.sort_by_key(|(id, m)| {
+            let place = if roles.main.as_ref() == Some(id) {
+                0
+            } else {
+                roles.stand_ins.iter().position(|s| s == id).map_or(usize::MAX, |p| p + 1)
+            };
+            (place, m.joined_ms, id.clone())
+        });
+        v.into_iter().map(|(id, _)| id).collect()
+    }
+
+    // ------------------------------------------------------------ log
+
+    /// Something happened on this machine.
+    pub fn log(&mut self, kind: &str, room: Option<&str>, data: Value, now: Now) -> Out {
+        let n = self.s.have.get(&self.log_id).copied().unwrap_or(0) + 1;
+        let e = Entry { n, ms: now.utc_ms, by: self.me.clone(), room: room.map(Into::into), kind: kind.into(), data };
+        self.s.have.insert(self.log_id.clone(), n);
+        self.s.logs.entry(self.log_id.clone()).or_default().push(e.clone());
+        self.to_all(
+            Msg::Log { batch: Batch { log: self.log_id.clone(), after: n - 1, upto: n, entries: vec![e] } },
+            None,
+        )
+    }
+
+    /// All entries of all machines, oldest first.
+    pub fn history(&self) -> Vec<&Entry> {
+        let mut v: Vec<_> = self.s.logs.values().flatten().collect();
+        v.sort_by_key(|e| (e.ms, &e.by, e.n));
+        v
+    }
+
+    fn missing_for(&self, theirs: &BTreeMap<String, u64>) -> Vec<Msg> {
+        let mut out = Vec::new();
+        for (log, &have) in &self.s.have {
+            let mut after = theirs.get(log).copied().unwrap_or(0);
+            if have <= after {
+                continue;
+            }
+            let new: Vec<_> = self.s.logs.get(log).into_iter().flatten().filter(|e| e.n > after).cloned().collect();
+            let mut chunks = new.chunks(BATCH).peekable();
+            if chunks.peek().is_none() {
+                out.push(Msg::Log { batch: Batch { log: log.clone(), after, upto: have, entries: Vec::new() } });
+            }
+            while let Some(c) = chunks.next() {
+                let upto = if chunks.peek().is_some() { c[c.len() - 1].n } else { have };
+                out.push(Msg::Log { batch: Batch { log: log.clone(), after, upto, entries: c.to_vec() } });
+                after = upto;
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------------ links
+
+    /// A link to `peer` is up.
+    pub fn connected(&mut self, peer: &str) -> Out {
+        if peer == self.me {
+            return Vec::new();
+        }
+        self.peers.entry(peer.into()).or_default().here = true;
+        vec![(peer.into(), self.sync())]
+    }
+
+    pub fn disconnected(&mut self, peer: &str) {
+        if let Some(p) = self.peers.get_mut(peer) {
+            p.here = false;
+        }
+    }
+
+    pub fn goodbye(&self, updating: bool) -> Out {
+        self.to_all(Msg::Bye { updating }, None)
+    }
+
+    fn sync(&self) -> Msg {
+        Msg::Sync { groups: self.s.groups.clone(), have: self.s.have.clone() }
+    }
+
+    fn to_all(&self, msg: Msg, except: Option<&str>) -> Out {
+        self.peers
+            .iter()
+            .filter(|(id, p)| p.here && Some(id.as_str()) != except)
+            .map(|(id, _)| (id.clone(), msg.clone()))
+            .collect()
+    }
+
+    pub fn receive(&mut self, from: &str, msg: Msg, now: Now) -> Out {
+        if !self.peers.get(from).is_some_and(|p| p.here) {
+            return Vec::new();
+        }
+        match msg {
+            Msg::Sync { groups, have } => {
+                let mut out = self.take_groups(from, groups, now);
+                out.extend(self.missing_for(&have).into_iter().map(|m| (from.to_string(), m)));
+                out
+            }
+            Msg::Groups { groups } => self.take_groups(from, groups, now),
+            Msg::Log { batch } => self.take_batch(from, batch),
+            Msg::Beat(b) => {
+                let ok = (0.0..=20_000.0).contains(&b.heat_w) && (-30.0..=60.0).contains(&b.temp_c);
+                if ok && (b.correction == Stamp::default() || b.correction.valid()) {
+                    self.peers.entry(from.into()).or_default().beat = Some((b, now.mono_ms));
+                }
+                Vec::new()
+            }
+            Msg::Bye { updating } => {
+                if let Some(p) = self.peers.get_mut(from) {
+                    p.here = false;
+                    if !updating {
+                        p.beat = None;
+                    }
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn take_groups(&mut self, from: &str, groups: Groups, now: Now) -> Out {
+        let mine = machine_key(&self.me);
+        let before = self.get(&mine).cloned();
+        let news = self.merge(groups);
+        let mut out = Vec::new();
+        if !news.is_empty() {
+            out = self.to_all(Msg::Groups { groups: news.clone() }, Some(from));
+        }
+        // Only this machine knows where it is: undo others' edits of it.
+        if let (true, Some(v)) = (news.contains_key(&mine), before) {
+            out.extend(self.set(&mine, v, now));
+        }
+        out
+    }
+
+    fn take_batch(&mut self, from: &str, mut b: Batch) -> Out {
+        let have = self.s.have.get(&b.log).copied().unwrap_or(0);
+        if b.log.is_empty() || b.log.len() > 64 || (have == 0 && self.s.have.len() >= MAX_LOGS) || b.upto <= have {
+            return Vec::new();
+        }
+        if b.after > have {
+            // Something is missing in between: ask again from what we have.
+            return vec![(from.into(), self.sync())];
+        }
+        b.entries.retain(|e| {
+            e.n > have
+                && e.n <= b.upto
+                && (0..=MAX_MS).contains(&e.ms)
+                && e.by.len() <= 64
+                && e.kind.len() <= 64
+                && e.room.as_ref().is_none_or(|r| r.len() <= 64)
+                && e.data.to_string().len() <= MAX_VALUE
+        });
+        b.entries.sort_by_key(|e| e.n);
+        b.entries.dedup_by_key(|e| e.n);
+        b.after = have;
+        self.s.have.insert(b.log.clone(), b.upto);
+        self.s.logs.entry(b.log.clone()).or_default().extend(b.entries.iter().cloned());
+        self.to_all(Msg::Log { batch: b }, Some(from))
+    }
+
+    // ------------------------------------------------------------ temperature
+
+    /// The user typed the real temperature here; the own model was set to it.
+    pub fn corrected(&mut self, now: Now) {
+        let newest = self.peers.values().filter_map(|p| p.beat.as_ref()).map(|(b, _)| b.correction.ms);
+        let after = newest.chain([self.s.correction.ms]).max().unwrap_or(0) + 1;
+        self.s.correction = Stamp { ms: now.utc_ms.max(after), by: self.me.clone() };
+        self.settled = true;
+    }
+
+    /// Call every ~2 s with the own model's temperature and heat.
+    pub fn tick(&mut self, temp_c: f64, heat_w: f64, now: Now) -> Tick {
+        if now.mono_ms - self.last_tick > SLEEP_GAP_MS {
+            self.settled = false;
+            self.awake_since = now.mono_ms;
+        }
+        self.last_tick = now.mono_ms;
+        let me = self.machine(&self.me);
+        let room = me.room.filter(|_| !me.away);
+        let order = room.as_deref().map(|r| self.order(r)).unwrap_or_default();
+
+        let mut best: Option<(&Stamp, usize, &str, f64)> = None;
+        let mut others_w = 0.0;
+        let mut silent = Vec::new();
+        for (place, id) in order.iter().enumerate() {
+            let (beat, fresh) = if *id == self.me {
+                (None, true)
+            } else {
+                let p = self.peers.get(id);
+                let b = p.and_then(|p| p.beat.as_ref());
+                let age = b.map_or(i64::MAX, |(_, at)| now.mono_ms - at);
+                if age <= HEAT_HOLD_MS {
+                    others_w += b.map_or(0.0, |(b, _)| b.heat_w);
+                }
+                (b.map(|(b, _)| b), p.is_some_and(|p| p.here) && age <= SILENT_MS)
+            };
+            if !fresh {
+                silent.push(id.clone());
+                continue;
+            }
+            let (settled, correction, temp) = match beat {
+                Some(b) => (b.settled, &b.correction, b.temp_c),
+                None => (self.settled, &self.s.correction, temp_c),
+            };
+            // Newest correction first, then the user's order.
+            if settled && best.is_none_or(|(c, p, ..)| (correction, usize::MAX - place) > (c, usize::MAX - p)) {
+                best = Some((correction, place, id, temp));
+            }
+        }
+
+        let mut adopt_c = None;
+        let mut source = self.me.clone();
+        let mut correction = None;
+        if let Some((c, _, id, temp)) = best {
+            if id != self.me {
+                adopt_c = Some(temp);
+                source = id.to_string();
+                correction = Some(c.clone());
+            }
+        }
+        if let Some(c) = correction {
+            self.s.correction = c;
+            self.settled = true;
+        } else if now.mono_ms - self.awake_since >= SILENT_MS {
+            // Nobody to learn from: the own estimate is the best there is.
+            self.settled = true;
+        }
+
+        self.drop_old(now);
+        let beat = Beat {
+            heat_w,
+            temp_c: adopt_c.unwrap_or(temp_c),
+            correction: self.s.correction.clone(),
+            settled: self.settled,
+        };
+        Tick { out: self.to_all(Msg::Beat(beat), None), source, adopt_c, others_w, silent }
+    }
+
+    fn drop_old(&mut self, now: Now) {
+        let limit = now.utc_ms - LOG_KEEP_MS;
+        for l in self.s.logs.values_mut() {
+            if l.first().is_some_and(|e| e.ms < limit) {
+                l.retain(|e| e.ms >= limit);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeSet, VecDeque};
+
+    const T0: i64 = 1_800_000_000_000;
+
+    /// Small deterministic generator, so a failing seed can be replayed.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    struct Node {
+        f: Fleet,
+        id: String,
+        temp: f64,
+        heat: f64,
+        clock_off: i64,
+        up: bool,
+        last: Option<Tick>,
+    }
+
+    /// Machines with links that can be cut. Cutting a link loses what is on it.
+    struct Net {
+        nodes: Vec<Node>,
+        links: BTreeSet<(usize, usize)>,
+        wire: BTreeMap<(usize, usize), VecDeque<Msg>>,
+        t: i64,
+    }
+
+    impl Net {
+        fn new(n: usize) -> Self {
+            let mut net = Net { nodes: vec![], links: BTreeSet::new(), wire: BTreeMap::new(), t: 0 };
+            for i in 0..n {
+                let id = format!("m{i}");
+                let now = Now { mono_ms: 0, utc_ms: T0 + i as i64 };
+                let mut f = Fleet::new(&id, &format!("log-{id}"), Saved::default(), now);
+                f.set_me(&format!("Machine {i}"), Some("r1"), false, now);
+                if i == 0 {
+                    f.set(&room_key("r1", "name"), json!("Office"), now);
+                    f.set(&room_key("r1", "roles"), json!(Roles { main: Some("m0".into()), stand_ins: vec![] }), now);
+                }
+                net.nodes.push(Node { f, id, temp: 18.0 + i as f64, heat: 100.0, clock_off: 0, up: true, last: None });
+            }
+            net
+        }
+        fn now(&self, i: usize) -> Now {
+            Now { mono_ms: self.t, utc_ms: T0 + 1000 + self.t + self.nodes[i].clock_off }
+        }
+        fn send(&mut self, from: usize, out: Out) {
+            for (to, msg) in out {
+                let j = self.nodes.iter().position(|n| n.id == to).unwrap();
+                if self.links.contains(&(from.min(j), from.max(j))) {
+                    // Through text, as on a real link.
+                    let msg = Msg::parse(&serde_json::to_string(&msg).unwrap()).expect("round trip");
+                    self.wire.entry((from, j)).or_default().push_back(msg);
+                }
+            }
+        }
+        fn link(&mut self, a: usize, b: usize) {
+            let (a, b) = (a.min(b), a.max(b));
+            if a != b && self.nodes[a].up && self.nodes[b].up && self.links.insert((a, b)) {
+                for (x, y) in [(a, b), (b, a)] {
+                    let id = self.nodes[y].id.clone();
+                    let out = self.nodes[x].f.connected(&id);
+                    self.send(x, out);
+                }
+            }
+        }
+        fn cut(&mut self, a: usize, b: usize) {
+            let (a, b) = (a.min(b), a.max(b));
+            if self.links.remove(&(a, b)) {
+                for (x, y) in [(a, b), (b, a)] {
+                    self.wire.remove(&(x, y));
+                    let id = self.nodes[y].id.clone();
+                    self.nodes[x].f.disconnected(&id);
+                }
+            }
+        }
+        fn link_all(&mut self) {
+            for a in 0..self.nodes.len() {
+                for b in a + 1..self.nodes.len() {
+                    self.link(a, b);
+                }
+            }
+        }
+        fn deliver(&mut self) {
+            for _ in 0..100_000 {
+                let Some(k) = self.wire.iter().find(|(_, q)| !q.is_empty()).map(|(k, _)| *k) else { return };
+                let msg = self.wire.get_mut(&k).unwrap().pop_front().unwrap();
+                let (from, now) = (self.nodes[k.0].id.clone(), self.now(k.1));
+                let out = self.nodes[k.1].f.receive(&from, msg, now);
+                self.send(k.1, out);
+            }
+            panic!("messages never stop");
+        }
+        fn step(&mut self, ms: i64) {
+            self.t += ms;
+            for i in 0..self.nodes.len() {
+                if self.nodes[i].up {
+                    let now = self.now(i);
+                    let n = &mut self.nodes[i];
+                    let tick = n.f.tick(n.temp, n.heat, now);
+                    n.temp = tick.adopt_c.unwrap_or(n.temp);
+                    n.last = Some(tick.clone());
+                    self.send(i, tick.out);
+                }
+            }
+            self.deliver();
+        }
+        fn run(&mut self, seconds: i64) {
+            for _ in 0..seconds / 2 {
+                self.step(2000);
+            }
+        }
+        fn act<R>(&mut self, i: usize, f: impl FnOnce(&mut Fleet, Now) -> (Out, R)) -> R {
+            let now = self.now(i);
+            let (out, r) = f(&mut self.nodes[i].f, now);
+            self.send(i, out);
+            r
+        }
+        fn set(&mut self, i: usize, key: &str, v: Value) {
+            self.act(i, |f, now| (f.set(key, v, now), ()));
+        }
+        fn log(&mut self, i: usize, kind: &str) {
+            self.act(i, |f, now| (f.log(kind, Some("r1"), Value::Null, now), ()));
+        }
+        fn correct(&mut self, i: usize, c: f64) {
+            self.nodes[i].temp = c;
+            self.act(i, |f, now| (Vec::new(), f.corrected(now)));
+        }
+        fn stop(&mut self, i: usize) {
+            for j in 0..self.nodes.len() {
+                self.cut(i, j);
+            }
+            self.nodes[i].up = false;
+        }
+        fn start(&mut self, i: usize, saved: Saved, log: &str, temp: f64) {
+            let now = self.now(i);
+            let n = &mut self.nodes[i];
+            n.f = Fleet::new(&n.id, log, saved, now);
+            n.temp = temp;
+            n.up = true;
+        }
+        fn source(&self, i: usize) -> &str {
+            &self.nodes[i].last.as_ref().unwrap().source
+        }
+        fn assert_same(&self) {
+            let a = &self.nodes[0].f.s;
+            for n in &self.nodes[1..] {
+                assert_eq!(a.groups, n.f.s.groups, "groups of {}", n.id);
+                assert_eq!(a.have, n.f.s.have, "log marks of {}", n.id);
+                assert_eq!(a.logs, n.f.s.logs, "logs of {}", n.id);
+            }
+        }
+    }
+
+    fn joined(n: usize) -> Net {
+        let mut net = Net::new(n);
+        net.link_all();
+        net.run(60);
+        net
+    }
+
+    #[test]
+    fn everyone_shows_the_main_machines_temperature() {
+        let net = joined(3);
+        for i in 0..3 {
+            assert_eq!(net.source(i), "m0");
+            assert_eq!(net.nodes[i].temp, net.nodes[0].temp);
+            assert_eq!(net.nodes[i].last.as_ref().unwrap().others_w, 200.0);
+        }
+        net.assert_same();
+    }
+
+    #[test]
+    fn stand_ins_follow_the_chosen_order() {
+        let mut net = joined(3);
+        net.set(1, &room_key("r1", "roles"), json!({"main": "m0", "stand_ins": ["m2", "m1"]}));
+        net.run(4);
+        net.stop(0);
+        net.run(30);
+        assert_eq!((net.source(1), net.source(2)), ("m2", "m2"));
+        assert_eq!(net.nodes[1].last.as_ref().unwrap().silent, ["m0"]);
+    }
+
+    #[test]
+    fn heat_of_a_silent_machine_fades_out() {
+        let mut net = joined(2);
+        net.stop(1);
+        net.run(30);
+        assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, 100.0);
+        net.run(40);
+        assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, 0.0);
+    }
+
+    #[test]
+    fn a_goodbye_ends_heat_at_once_unless_updating() {
+        for (updating, watts) in [(false, 0.0), (true, 100.0)] {
+            let mut net = joined(2);
+            let out = net.nodes[1].f.goodbye(updating);
+            net.send(1, out);
+            net.nodes[1].up = false;
+            net.run(4);
+            assert_eq!(net.source(0), "m0");
+            assert_eq!(net.nodes[0].last.as_ref().unwrap().others_w, watts);
+        }
+    }
+
+    #[test]
+    fn a_restarted_main_learns_the_temperature_before_it_leads() {
+        let mut net = joined(2);
+        let saved = net.nodes[0].f.s.clone();
+        net.stop(0);
+        net.run(3600);
+        net.nodes[1].temp = 23.5;
+        net.start(0, saved, "log-m0", 5.0);
+        net.link_all();
+        net.run(60);
+        assert_eq!(net.source(1), "m0");
+        assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (23.5, 23.5));
+    }
+
+    #[test]
+    fn a_main_that_slept_learns_too() {
+        let mut net = joined(2);
+        net.cut(0, 1);
+        net.nodes[0].up = false; // frozen, not restarted
+        net.run(8 * 3600);
+        net.nodes[1].temp = 17.0;
+        net.nodes[0].up = true;
+        net.link_all();
+        net.run(60);
+        assert_eq!((net.nodes[0].temp, net.source(1)), (17.0, "m0"));
+    }
+
+    #[test]
+    fn a_main_that_ran_all_along_keeps_its_temperature() {
+        let mut net = joined(2);
+        net.cut(0, 1);
+        net.nodes[0].temp = 21.0;
+        net.nodes[1].temp = 25.0;
+        net.run(600);
+        assert_eq!((net.source(0), net.source(1)), ("m0", "m1"));
+        net.link_all();
+        net.run(10);
+        assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (21.0, 21.0));
+    }
+
+    #[test]
+    fn a_correction_anywhere_reaches_everyone_and_the_main_leads_again() {
+        let mut net = joined(3);
+        net.correct(2, 26.5);
+        net.run(10);
+        for i in 0..3 {
+            assert_eq!((net.nodes[i].temp, net.source(i)), (26.5, "m0"));
+        }
+    }
+
+    #[test]
+    fn a_correction_made_while_apart_wins_with_its_current_temperature() {
+        let mut net = joined(2);
+        net.cut(0, 1);
+        net.correct(1, 24.0);
+        net.run(600);
+        net.nodes[1].temp = 23.2; // cooled since
+        net.link_all();
+        net.run(10);
+        assert_eq!((net.nodes[0].temp, net.source(1)), (23.2, "m0"));
+    }
+
+    #[test]
+    fn the_later_correction_wins_even_from_a_slow_clock() {
+        let mut net = joined(2);
+        net.nodes[0].clock_off = 3_600_000;
+        net.correct(0, 20.0);
+        net.run(10);
+        net.correct(1, 22.0); // its clock is an hour behind
+        net.run(10);
+        assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (22.0, 22.0));
+    }
+
+    #[test]
+    fn an_edit_beats_what_its_author_saw_whatever_the_clocks_say() {
+        let mut net = joined(2);
+        net.nodes[0].clock_off = 10 * 365 * 86_400_000;
+        net.set(0, "room/r1/target", json!(25));
+        net.run(4);
+        net.set(1, "room/r1/target", json!(22));
+        net.run(4);
+        assert_eq!(net.nodes[0].f.get("room/r1/target"), Some(&json!(22)));
+        net.assert_same();
+    }
+
+    #[test]
+    fn edits_of_different_groups_during_a_split_both_survive() {
+        let mut net = joined(2);
+        net.cut(0, 1);
+        net.set(0, "room/r1/target", json!(24));
+        net.set(1, "room/r1/people", json!(3));
+        net.log(0, "airing");
+        net.log(1, "cat");
+        net.run(60);
+        net.link_all();
+        net.run(4);
+        net.assert_same();
+        let f = &net.nodes[0].f;
+        assert_eq!((f.get("room/r1/target"), f.get("room/r1/people")), (Some(&json!(24)), Some(&json!(3))));
+        assert_eq!(f.history().len(), 2);
+    }
+
+    #[test]
+    fn a_replaced_shape_can_be_restored() {
+        let mut net = joined(2);
+        net.set(0, "room/r1/shape", json!({"w": 3.2}));
+        net.run(4);
+        for w in [4.0, 4.1] {
+            net.set(1, "room/r1/shape", json!({ "w": w }));
+            net.run(4);
+        }
+        assert_eq!(net.nodes[0].f.s.previous["r1"], json!({"w": 3.2}));
+        net.act(0, |f, now| (f.restore_previous("r1", now), ()));
+        net.run(4);
+        assert_eq!(net.nodes[1].f.get("room/r1/shape"), Some(&json!({"w": 3.2})));
+    }
+
+    #[test]
+    fn messages_travel_through_a_third_machine() {
+        let mut net = Net::new(3);
+        net.link(0, 1);
+        net.link(1, 2);
+        net.run(10);
+        net.set(0, "room/r1/cat", json!(true));
+        net.log(2, "airing");
+        net.run(4);
+        net.assert_same();
+    }
+
+    #[test]
+    fn a_new_machine_sees_the_catalogue_and_deleted_rooms_stay_deleted() {
+        let mut net = joined(3);
+        net.stop(2);
+        for (id, name) in [("r2", "Bedroom"), ("r3", "Old room")] {
+            net.set(0, &room_key(id, "name"), json!(name));
+        }
+        net.run(4);
+        assert!(net.act(1, |f, now| match f.delete_room("r1", now) {
+            Ok(o) => (o, false),
+            Err(_) => (vec![], true),
+        }));
+        net.act(1, |f, now| (f.delete_room("r3", now).unwrap(), ()));
+        net.run(4);
+        // An old copy that still has the room comes back.
+        let mut old = net.nodes[0].f.s.clone();
+        old.groups.remove("room/r3/deleted");
+        net.start(2, old, "log-new", 20.0);
+        net.link_all();
+        net.run(4);
+        let names = |i: usize| net.nodes[i].f.rooms().into_iter().map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(names(2), ["Office", "Bedroom"]);
+        assert_eq!(names(0), names(2));
+        net.set(2, "room/r3/name", json!("Old room again"));
+        net.run(4);
+        assert_eq!(net.nodes[0].f.rooms().len(), 3);
+    }
+
+    #[test]
+    fn an_away_machine_neither_heats_nor_leads() {
+        let mut net = joined(2);
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r1"), true, now), ()));
+        net.nodes[0].temp = 30.0;
+        net.run(10);
+        assert_eq!(net.source(1), "m1");
+        assert_eq!(net.nodes[1].last.as_ref().unwrap().others_w, 0.0);
+        let t = net.nodes[1].temp;
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r1"), false, now), ()));
+        net.run(60);
+        assert_eq!((net.nodes[0].temp, net.source(1)), (t, "m0"));
+    }
+
+    #[test]
+    fn a_correction_made_in_another_room_stays_there() {
+        let mut net = joined(2);
+        net.act(1, |f, now| (f.set_me("Machine 1", Some("r2"), false, now), ()));
+        net.correct(1, 12.0);
+        net.run(30);
+        assert_eq!(net.source(1), "m1");
+        let t = net.nodes[0].temp;
+        assert_ne!(t, 12.0);
+        // It moves back while apart, long enough to trust its own estimate.
+        net.cut(0, 1);
+        net.act(1, |f, now| (f.set_me("Machine 1", Some("r1"), false, now), ()));
+        net.run(60);
+        net.link_all();
+        net.run(10);
+        assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (t, t));
+    }
+
+    #[test]
+    fn a_machine_forgotten_by_mistake_puts_itself_back() {
+        let mut net = joined(2);
+        net.act(0, |f, now| (f.set("machine/m1", Value::Null, now), ()));
+        net.run(4);
+        assert_eq!(net.nodes[0].f.machines().len(), 2);
+        net.assert_same();
+    }
+
+    #[test]
+    fn a_restored_backup_gets_current_and_new_entries_do_not_clash() {
+        let mut net = joined(2);
+        net.log(0, "one");
+        net.run(4);
+        let backup = net.nodes[0].f.s.clone();
+        net.log(0, "two");
+        net.set(0, "room/r1/target", json!(19));
+        net.run(4);
+        net.stop(0);
+        net.start(0, backup, "log-fresh", 20.0);
+        net.log(0, "three");
+        net.link_all();
+        net.run(4);
+        net.assert_same();
+        let kinds: Vec<_> = net.nodes[0].f.history().into_iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["one", "two", "three"]);
+        assert_eq!(net.nodes[0].f.get("room/r1/target"), Some(&json!(19)));
+    }
+
+    #[test]
+    fn old_entries_go_and_do_not_come_back() {
+        let mut net = joined(2);
+        for _ in 0..1200 {
+            net.log(0, "old");
+        }
+        net.run(4);
+        assert_eq!(net.nodes[1].f.history().len(), 1200);
+        net.nodes[1].clock_off = LOG_KEEP_MS + 86_400_000; // sees them as too old
+        net.run(4);
+        assert_eq!(net.nodes[1].f.history().len(), 0);
+        net.cut(0, 1);
+        net.link(0, 1);
+        net.run(4);
+        assert_eq!(net.nodes[1].f.history().len(), 0);
+    }
+
+    #[test]
+    fn a_long_log_arrives_whole() {
+        let mut net = Net::new(2);
+        for _ in 0..1201 {
+            net.log(0, "x");
+        }
+        net.link_all();
+        net.run(4);
+        assert_eq!(net.nodes[1].f.history().len(), 1201);
+    }
+
+    #[test]
+    fn a_gap_is_asked_for_again() {
+        let mut net = joined(2);
+        net.log(0, "lost");
+        net.wire.clear();
+        net.log(0, "arrives");
+        net.run(4);
+        assert_eq!(net.nodes[1].f.history().len(), 2);
+    }
+
+    #[test]
+    fn nonsense_is_refused() {
+        let mut net = joined(2);
+        let now = net.now(0);
+        let f = &mut net.nodes[0].f;
+        let before = f.s.clone();
+        let g = |ms, by: &str, value| Group { at: Stamp { ms, by: by.into() }, value };
+        let groups: Groups = [
+            ("a".to_string(), g(MAX_MS + 1, "m1", json!(1))),
+            ("b".to_string(), g(-1, "m1", json!(1))),
+            ("c".to_string(), g(1, "", json!(1))),
+            ("d".to_string(), g(1, "m1", json!("x".repeat(MAX_VALUE + 1)))),
+            ("e".repeat(MAX_KEY + 1), g(1, "m1", json!(1))),
+        ]
+        .into();
+        f.receive("m1", Msg::Groups { groups: groups.clone() }, now);
+        f.receive("stranger", Msg::Groups { groups: [("z".into(), g(1, "q", json!(1)))].into() }, now);
+        assert_eq!(f.s, before);
+        for (heat_w, temp_c) in [(f64::NAN, 20.0), (-5.0, 20.0), (1e9, 20.0), (100.0, f64::INFINITY), (100.0, 900.0)] {
+            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true };
+            f.receive("m1", Msg::Beat(b), now);
+        }
+        assert_eq!(f.tick(20.0, 0.0, now).others_w, 100.0);
+        assert_eq!(Msg::parse(r#"{"type":"from_the_future","x":1}"#), None);
+    }
+
+    #[test]
+    fn unknown_groups_are_kept_and_passed_on() {
+        let mut net = Net::new(3);
+        net.link(0, 1);
+        net.run(4);
+        net.set(0, "future/thing", json!({"a": [1, 2]}));
+        net.run(4);
+        net.stop(0);
+        net.link(1, 2);
+        net.run(4);
+        assert_eq!(net.nodes[2].f.get("future/thing"), Some(&json!({"a": [1, 2]})));
+    }
+
+    /// Random edits, splits, restarts and wrong clocks; once everything is
+    /// connected again, all copies must be equal and one machine must lead.
+    #[test]
+    fn chaos_always_heals() {
+        for seed in 0..300 {
+            let mut r = Rng(seed);
+            let n = 2 + r.next(4) as usize;
+            let mut net = Net::new(n);
+            for node in &mut net.nodes {
+                node.clock_off = r.next(7_200_000) as i64 - 3_600_000;
+            }
+            net.link_all();
+            let mut logged = 0;
+            for step in 0..120 {
+                let (a, b) = (r.next(n as u64) as usize, r.next(n as u64) as usize);
+                match r.next(9) {
+                    0 | 1 if net.nodes[a].up => {
+                        let key = ["shape", "target", "people", "cat"][r.next(4) as usize];
+                        net.set(a, &room_key("r1", key), json!(step));
+                    }
+                    2 if net.nodes[a].up => {
+                        net.log(a, "event");
+                        logged += 1;
+                    }
+                    3 if net.nodes[a].up => net.correct(a, 15.0 + r.next(100) as f64 / 10.0),
+                    4 => net.cut(a, b),
+                    5 => net.link(a, b),
+                    6 if net.nodes[a].up => net.stop(a),
+                    7 if !net.nodes[a].up => {
+                        let saved = net.nodes[a].f.s.clone();
+                        net.start(a, saved, &format!("log-m{a}"), 10.0);
+                    }
+                    _ => {}
+                }
+                net.step(500 + r.next(8000) as i64);
+            }
+            for i in 0..n {
+                if !net.nodes[i].up {
+                    let saved = net.nodes[i].f.s.clone();
+                    net.start(i, saved, &format!("log-m{i}"), 10.0);
+                }
+            }
+            net.link_all();
+            net.run(60);
+            net.assert_same();
+            assert_eq!(net.nodes[0].f.history().len(), logged, "seed {seed}");
+            for i in 0..n {
+                assert_eq!(net.source(i), "m0", "seed {seed}, machine {i}");
+                assert_eq!(net.nodes[i].temp, net.nodes[0].temp, "seed {seed}, machine {i}");
+            }
+        }
+    }
+}
