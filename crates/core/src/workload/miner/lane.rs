@@ -59,8 +59,8 @@ pub type MiningSource = Box<dyn Fn() -> MiningContext + Send>;
 /// Measured hashrate / power of a profile while it ran (this session).
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Measured {
-    hashrate_hs: Option<f64>,
-    power_w: Option<f64>,
+    pub(super) hashrate_hs: Option<f64>,
+    pub(super) power_w: Option<f64>,
 }
 
 /// Miner output after start that still counts as warming up (hashrate ramps).
@@ -79,7 +79,8 @@ pub struct MinerWorkload {
     /// Binaries seen in place this session (one that vanishes was most
     /// likely quarantined by an antivirus).
     seen: Vec<PathBuf>,
-    measured: Vec<(String, Measured)>,
+    /// What each profile really did, with the setup it was measured on.
+    pub(super) measured: Vec<(MinerProfile, Measured)>,
     switcher: Switcher,
     feed: PriceFeed,
     scripts: ScriptFeed,
@@ -162,13 +163,13 @@ impl MinerWorkload {
         }
     }
 
-    fn measured(&self, id: &str) -> Measured {
-        self.measured.iter().find(|(i, _)| i == id).map(|(_, m)| *m).unwrap_or_default()
+    fn measured(&self, profile: &MinerProfile) -> Measured {
+        self.measured.iter().find(|(p, _)| p.mines_like(profile)).map(|(_, m)| *m).unwrap_or_default()
     }
 
     /// Learn the running profile's real hashrate and power (slow average).
     fn learn(&mut self, now: Instant) {
-        let Some(id) = self.running_cfg.as_ref().map(|p| p.id.clone()) else { return };
+        let Some(profile) = self.running_cfg.clone() else { return };
         if self.started_at.is_none_or(|t| now.saturating_duration_since(t) < WARMUP) {
             return;
         }
@@ -176,14 +177,7 @@ impl MinerWorkload {
             Some((at, st)) if at.elapsed() < STATS_FRESH => st.clone(),
             _ => return,
         };
-        let i = match self.measured.iter().position(|(i, _)| *i == id) {
-            Some(i) => i,
-            None => {
-                self.measured.push((id, Measured::default()));
-                self.measured.len() - 1
-            }
-        };
-        let m = &mut self.measured[i].1;
+        let mut m = self.measured(&profile);
         let ewma = |old: Option<f64>, new: Option<f64>| match (old, new.filter(|v| *v > 0.0)) {
             (Some(o), Some(n)) => Some(o + 0.05 * (n - o)),
             (None, n) => n,
@@ -191,6 +185,8 @@ impl MinerWorkload {
         };
         m.hashrate_hs = ewma(m.hashrate_hs, st.hashrate_hs);
         m.power_w = ewma(m.power_w, st.power_w);
+        self.measured.retain(|(p, _)| p.id != profile.id);
+        self.measured.push((profile, m));
     }
 
     /// Pick the profile to run and publish the state for the UI.
@@ -206,7 +202,7 @@ impl MinerWorkload {
         let mut states = Vec::new();
         for p in &mining.profiles {
             let reason = self.not_ready(p, now);
-            let m = self.measured(&p.id);
+            let m = self.measured(p);
             let (revenue, script_error) = match &p.revenue {
                 Revenue::Script { command, args } => {
                     let input = ScriptInput {
@@ -436,7 +432,11 @@ impl MinerWorkload {
                 // Outside the lock: may take up to the timeout.
                 // No answer: the last numbers stay until they are too old.
                 if let Ok(v) = http_get_json(port, path, API_TIMEOUT) {
-                    lock(&shared).stats = Some((Instant::now(), parse_stats(kind, &v)));
+                    let mut s = lock(&shared);
+                    // Stopped or started again while it answered: not this miner's numbers.
+                    if s.launched == launched && s.child.is_some() {
+                        s.stats = Some((Instant::now(), parse_stats(kind, &v)));
+                    }
                 }
             }
         });

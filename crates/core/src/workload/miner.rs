@@ -783,4 +783,55 @@ mod tests {
         w.stop();
         assert!(w.stats().is_empty());
     }
+
+    #[test]
+    fn a_new_algorithm_forgets_the_old_hashrate() {
+        let ctx = Arc::new(Mutex::new(two_profiles(20.0, 30.0, Switching::Manual)));
+        ctx.lock().unwrap().mining.profiles[0].hashrate_hs = Some(5e6);
+        let src = Arc::clone(&ctx);
+        let mut w = MinerWorkload::new(Box::new(move || src.lock().unwrap().clone()));
+        let running = ctx.lock().unwrap().mining.profiles[0].clone();
+        w.measured.push((running, lane::Measured { hashrate_hs: Some(135e12), power_w: Some(206.0) }));
+        let estimate = |w: &mut MinerWorkload| {
+            w.poll();
+            let e = w.handle().lock().unwrap().profiles[0].estimate.clone();
+            (e.hashrate_hs, e.power_w, e.hashrate_measured)
+        };
+        assert_eq!(estimate(&mut w), (Some(135e12), Some(206.0), true));
+        // Where it is paid out changes nothing about how fast it is.
+        ctx.lock().unwrap().mining.profiles[0].worker = "rig2".into();
+        assert_eq!(estimate(&mut w), (Some(135e12), Some(206.0), true));
+        ctx.lock().unwrap().mining.profiles[0].algorithm = "kawpow".into();
+        assert_eq!(estimate(&mut w), (Some(5e6), Some(100.0), false), "as entered, until it is measured again");
+    }
+
+    /// The API answers just after the miner was stopped.
+    #[test]
+    fn a_late_answer_is_not_shown_for_a_stopped_miner() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let body = serde_json::to_string(&fixture("xmrig-summary.json")).unwrap();
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (answer, may_answer) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 1024]);
+            asked.send(()).unwrap();
+            may_answer.recv().unwrap();
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+        });
+        let mut w = single(cfg(MinerKind::Xmrig));
+        w.launch(long_running(), Instant::now() + Duration::from_secs(30), port, "/1/summary", MinerKind::Xmrig)
+            .unwrap();
+        was_asked.recv_timeout(Duration::from_secs(8)).unwrap();
+        w.stop();
+        answer.send(()).unwrap();
+        server.join().unwrap();
+        let t = Instant::now();
+        while Arc::strong_count(&w.watchdogs) > 1 {
+            assert!(t.elapsed() < Duration::from_secs(5), "the watchdog ends");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(w.stats().is_empty());
+    }
 }

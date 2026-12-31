@@ -191,6 +191,13 @@ impl MinerProfile {
         started_with(self) == started_with(other)
     }
 
+    /// Whether what was measured on `other` holds for this profile too.
+    pub(super) fn mines_like(&self, other: &Self) -> bool {
+        let speed_from = |p: &Self| (p.id.clone(), p.miner, p.algorithm_or_default().to_string(), p.extra_args.clone());
+
+        speed_from(self) == speed_from(other)
+    }
+
     pub fn api_port(&self) -> u16 {
         self.api_port.or_else(|| preset(self.api_kind()).map(|p| p.api_port)).unwrap_or(0)
     }
