@@ -253,8 +253,8 @@ impl FoldingConfig {
         self.team.unwrap_or(HASHHEATER_TEAM)
     }
 
-    /// The `config` part of a config command, or `None` if nothing to set.
-    fn client_config(&self) -> Option<Value> {
+    /// The `config` part of a config command (the team is always set).
+    fn client_config(&self) -> Value {
         let mut c = serde_json::Map::new();
         if !self.user.trim().is_empty() {
             c.insert("user".into(), json!(self.user.trim()));
@@ -263,7 +263,7 @@ impl FoldingConfig {
         if !self.passkey.is_empty() {
             c.insert("passkey".into(), json!(self.passkey.to_ascii_lowercase()));
         }
-        (!c.is_empty()).then_some(Value::Object(c))
+        Value::Object(c)
     }
 }
 
@@ -350,26 +350,15 @@ pub struct Resources {
 /// The parts of the client's state HashHeater cares about.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClientView {
-    pub version: String,
-    /// Some group is set to fold (not paused).
-    pub folding: bool,
     pub resources: Resources,
-    /// Points per day of the units running right now.
-    pub ppd: f64,
     /// Progress of the main running unit, 0..1.
     pub progress: Option<f64>,
     /// Its remaining time, s.
     pub eta_s: Option<f64>,
     /// Every running unit (GPU ones first).
     pub units: Vec<UnitView>,
-    pub units_running: usize,
-    /// Credited units in the client's log.
-    pub units_done: Option<usize>,
-    /// The client's user and team (not the passkey).
-    pub user: String,
-    pub team: Option<u64>,
-    pub passkey_set: bool,
-    /// Everything the Science page shows.
+    /// Everything the Science page shows: version, folding, points per day,
+    /// units done, the client's user and team (not the passkey).
     pub details: FoldingDetails,
 }
 
@@ -494,71 +483,81 @@ fn planned_resources(state: &Value, view: &ClientView, change: Option<&Value>) -
     let planned = resources(&groups.iter().collect::<Vec<_>>(), &state["info"]);
 
     Resources {
-        cpus: planned.cpus || view.folding && view.resources.cpus,
-        gpus: planned.gpus || view.folding && view.resources.gpus,
+        cpus: planned.cpus || view.details.folding && view.resources.cpus,
+        gpus: planned.gpus || view.details.folding && view.resources.gpus,
     }
 }
 
-fn summarize(state: &Value) -> ClientView {
-    let info = &state["info"];
+/// Each group's config; before 8.3 settings lived in the top-level config.
+fn group_configs(state: &Value) -> Vec<&Value> {
     let groups: Vec<&Value> =
         state["groups"].as_object().map(|g| g.values().map(|g| &g["config"]).collect()).unwrap_or_default();
-    // Before 8.3 settings lived in the top-level config.
-    let groups = if groups.is_empty() { vec![&state["config"]] } else { groups };
-    let folding = groups.iter().any(|g| !g["paused"].as_bool().unwrap_or(true));
-    let units = state["units"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let running: Vec<&Value> =
-        units.iter().filter(|u| u["state"] == "RUN" && u.get("pause_reason").is_none_or(Value::is_null)).collect();
-    let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
-    let main =
-        running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
-    let mut unit_views: Vec<UnitView> = running
-        .iter()
-        .map(|u| UnitView {
-            gpu: u["gpus"].as_array().is_some_and(|g| !g.is_empty()),
-            ppd: u["ppd"].as_f64().unwrap_or(0.0),
-            progress: u["wu_progress"].as_f64(),
-            eta_s: u["eta"].as_str().and_then(parse_eta),
-        })
-        .collect();
-    unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
+    if groups.is_empty() {
+        vec![&state["config"]]
+    } else {
+        groups
+    }
+}
+
+/// A unit that folds right now (running and not paused).
+fn is_running(u: &Value) -> bool {
+    u["state"] == "RUN" && u.get("pause_reason").is_none_or(Value::is_null)
+}
+
+fn on_gpu(u: &Value) -> bool {
+    u["gpus"].as_array().is_some_and(|g| !g.is_empty())
+}
+
+fn unit_view(u: &Value) -> UnitView {
+    UnitView {
+        gpu: on_gpu(u),
+        ppd: u["ppd"].as_f64().unwrap_or(0.0),
+        progress: u["wu_progress"].as_f64(),
+        eta_s: u["eta"].as_str().and_then(parse_eta),
+    }
+}
+
+fn unit_detail(u: &Value) -> UnitDetail {
+    let a = &u["assignment"];
+    let wu = &u["wu"];
+    let prcg = match (wu["run"].as_u64(), wu["clone"].as_u64(), wu["gen"].as_u64()) {
+        (Some(r), Some(c), Some(g)) => Some(format!("{r}/{c}/{g}")),
+        _ => None,
+    };
+    UnitDetail {
+        number: u["number"].as_u64(),
+        project: a["project"].as_u64(),
+        prcg,
+        gpu: on_gpu(u),
+        cpus: u["cpus"].as_u64().unwrap_or(0),
+        state: u["state"].as_str().unwrap_or_default().to_string(),
+        pause_reason: u["pause_reason"].as_str().map(str::to_string),
+        progress: u["wu_progress"].as_f64(),
+        eta_s: u["eta"].as_str().and_then(parse_eta),
+        ppd: u["ppd"].as_f64().unwrap_or(0.0),
+        credit: a["credit"].as_f64(),
+        run_time_s: u["run_time"].as_f64(),
+        start_time: u["start_time"].as_str().map(str::to_string),
+        deadline_s: a["deadline"].as_f64(),
+        timeout_s: a["timeout"].as_f64(),
+    }
+}
+
+/// Units and points credited in the client's log (`None` before it is sent).
+fn credited(state: &Value) -> (Option<usize>, Option<f64>) {
     let credited: Option<Vec<&Value>> =
         state["wus"].as_array().map(|w| w.iter().filter(|u| u["result"] == "credited").collect());
     let units_done = credited.as_ref().map(Vec::len);
     let points_done = credited
         .as_ref()
         .map(|c| c.iter().filter_map(|u| u["credit"].as_f64().or_else(|| u["assignment"]["credit"].as_f64())).sum());
-    let mut all: Vec<UnitDetail> = units
-        .iter()
-        .map(|u| {
-            let a = &u["assignment"];
-            let wu = &u["wu"];
-            let prcg = match (wu["run"].as_u64(), wu["clone"].as_u64(), wu["gen"].as_u64()) {
-                (Some(r), Some(c), Some(g)) => Some(format!("{r}/{c}/{g}")),
-                _ => None,
-            };
-            UnitDetail {
-                number: u["number"].as_u64(),
-                project: a["project"].as_u64(),
-                prcg,
-                gpu: u["gpus"].as_array().is_some_and(|g| !g.is_empty()),
-                cpus: u["cpus"].as_u64().unwrap_or(0),
-                state: u["state"].as_str().unwrap_or_default().to_string(),
-                pause_reason: u["pause_reason"].as_str().map(str::to_string),
-                progress: u["wu_progress"].as_f64(),
-                eta_s: u["eta"].as_str().and_then(parse_eta),
-                ppd: u["ppd"].as_f64().unwrap_or(0.0),
-                credit: a["credit"].as_f64(),
-                run_time_s: u["run_time"].as_f64(),
-                start_time: u["start_time"].as_str().map(str::to_string),
-                deadline_s: a["deadline"].as_f64(),
-                timeout_s: a["timeout"].as_f64(),
-            }
-        })
-        .collect();
-    all.sort_by_key(|u| (u.state != "RUN", !u.gpu));
+    (units_done, points_done)
+}
+
+/// The machine's GPUs, and whether some group folds on each.
+fn gpu_details(info: &Value, groups: &[&Value]) -> Vec<FoldingGpu> {
     let gpu_cfg = |id: &str| groups.iter().any(|g| g["gpus"][id]["enabled"].as_bool().unwrap_or(false));
-    let gpus = info["gpus"]
+    info["gpus"]
         .as_object()
         .map(|m| {
             m.iter()
@@ -570,39 +569,44 @@ fn summarize(state: &Value) -> ClientView {
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    let user = state["config"]["user"].as_str().unwrap_or_default().to_string();
-    let team = state["config"]["team"].as_u64();
-    let passkey_set = state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty());
+        .unwrap_or_default()
+}
+
+fn summarize(state: &Value) -> ClientView {
+    let info = &state["info"];
+    let groups = group_configs(state);
+    let folding = groups.iter().any(|g| !g["paused"].as_bool().unwrap_or(true));
+    let units = state["units"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let running: Vec<&Value> = units.iter().filter(|u| is_running(u)).collect();
+    let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
+    let main =
+        running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
+    let mut unit_views: Vec<UnitView> = running.iter().map(|u| unit_view(u)).collect();
+    unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
+    let (units_done, points_done) = credited(state);
+    let mut all: Vec<UnitDetail> = units.iter().map(unit_detail).collect();
+    all.sort_by_key(|u| (u.state != "RUN", !u.gpu));
     let details = FoldingDetails {
         connected: true,
         version: info["version"].as_str().unwrap_or_default().to_string(),
         folding,
         cpus: groups.iter().filter_map(|g| g["cpus"].as_u64()).sum(),
         cpus_total: info["cpus"].as_u64().unwrap_or(0),
-        gpus,
+        gpus: gpu_details(info, &groups),
         units: all,
         ppd,
         units_done,
         points_done,
-        user: user.clone(),
-        team,
-        passkey_set,
+        user: state["config"]["user"].as_str().unwrap_or_default().to_string(),
+        team: state["config"]["team"].as_u64(),
+        passkey_set: state["config"]["passkey"].as_str().is_some_and(|p| !p.is_empty()),
         web_control: WEB_CONTROL,
     };
     ClientView {
-        version: info["version"].as_str().unwrap_or_default().to_string(),
-        folding,
         resources: resources(&groups, info),
-        ppd,
         progress: main.and_then(|u| u["wu_progress"].as_f64()),
         eta_s: main.and_then(|u| u["eta"].as_str()).and_then(parse_eta),
         units: unit_views,
-        units_running: running.len(),
-        units_done,
-        user,
-        team,
-        passkey_set,
         details,
     }
 }
@@ -667,7 +671,6 @@ struct Inner {
     owned: bool,
     /// Pause commands sent (for `stop` to wait on).
     pauses_sent: u64,
-    error: Option<String>,
 }
 
 struct Shared {
@@ -756,17 +759,15 @@ fn worker(shared: Arc<Shared>, addr: SocketAddr, marker: Option<PathBuf>) {
         }
         let mut ws = match connect(addr) {
             Ok(ws) => ws,
-            Err(e) => {
+            Err(_) => {
                 let mut g = shared.lock();
                 g.connected = false;
-                g.error = Some(e);
                 let _ = shared.wake.wait_timeout(g, RETRY);
                 continue;
             }
         };
-        if let Err(e) = session(&shared, &mut ws, &mut clock, &marker) {
-            shared.lock().error = Some(e);
-        }
+        // A lost connection is retried below; the reason is not shown anywhere.
+        let _ = session(&shared, &mut ws, &mut clock, &marker);
         let _ = ws.close(None);
         let _ = ws.flush();
         let mut g = shared.lock();
@@ -812,20 +813,19 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         if !have_state {
             continue;
         }
-        g.error = None;
         let now = Instant::now();
         let leased = g.lease.is_some_and(|l| now < l);
         let action = if g.exit {
-            decide(false, false, g.owned, view.folding)
+            decide(false, false, g.owned, view.details.folding)
         } else {
-            decide(g.started, leased, g.owned, view.folding)
+            decide(g.started, leased, g.owned, view.details.folding)
         };
         // Told to fold but not confirmed yet: it may be about to.
         let action = if action == Action::Release && last_fold.is_some() { Action::Pause } else { action };
         let due = |last: Option<Instant>| last.is_none_or(|t| now.duration_since(t) >= RESEND);
         let settings = g.settings.clone();
         let exiting = g.exit;
-        let client_team = view.team;
+        let client_team = view.details.team;
         let science_on = g.started;
         let change = resource_config(&state, g.settings.devices);
         view.resources = planned_resources(&state, &view, change.as_ref());
@@ -863,9 +863,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         }
         // Identity: once per change and connection.
         if settings.set_on_client && applied.as_ref() != Some(&settings) {
-            if let Some(c) = settings.client_config() {
-                send(ws, &clock.config_cmd(c))?;
-            }
+            send(ws, &clock.config_cmd(settings.client_config()))?;
             applied = Some(settings);
         } else if science_on && auto_join_team(&settings, client_team) && !team_joined {
             send(ws, &clock.config_cmd(json!({ "team": HASHHEATER_TEAM })))?;
@@ -891,8 +889,6 @@ pub struct FoldingAtHome {
     /// Copies from the worker, refreshed in `poll`.
     connected: bool,
     view: ClientView,
-    owned: bool,
-    error: Option<String>,
 }
 
 /// Reads the client's details for the API, from any thread.
@@ -931,20 +927,13 @@ impl FoldingAtHome {
         let s = shared.clone();
         let handle =
             std::thread::Builder::new().name("hashheater-folding".into()).spawn(move || worker(s, addr, marker)).ok();
-        Self { shared, handle, connected: false, view: ClientView::default(), owned, error: None }
-    }
-
-    /// The client's state as last seen.
-    pub fn view(&self) -> &ClientView {
-        &self.view
+        Self { shared, handle, connected: false, view: ClientView::default() }
     }
 
     fn refresh(&mut self) {
         let g = self.shared.lock();
         self.connected = g.connected;
         self.view = g.view.clone();
-        self.owned = g.owned;
-        self.error = g.error.clone();
     }
 
     /// Wait (bounded) until the worker has paused what HashHeater started.
@@ -974,10 +963,10 @@ impl Workload for FoldingAtHome {
     }
 
     fn label(&self) -> String {
-        if self.view.version.is_empty() {
+        if self.view.details.version.is_empty() {
             "Folding@home".into()
         } else {
-            format!("Folding@home {}", self.view.version)
+            format!("Folding@home {}", self.view.details.version)
         }
     }
 
@@ -991,11 +980,11 @@ impl Workload for FoldingAtHome {
                 )),
             };
         }
-        match parse_version(&self.view.version) {
+        match parse_version(&self.view.details.version) {
             Some(v) if v >= MIN_VERSION => {}
             _ => {
                 return Availability::Unavailable {
-                    reason: format!("Folding@home client {} is too old", self.view.version),
+                    reason: format!("Folding@home client {} is too old", self.view.details.version),
                     hint: Some(format!("Update it to version 8.3 or newer from {DOWNLOAD_URL}")),
                 }
             }
@@ -1061,7 +1050,7 @@ impl Workload for FoldingAtHome {
     }
 
     fn effective(&self) -> f64 {
-        if self.running() && self.view.folding {
+        if self.running() && self.view.details.folding {
             1.0
         } else {
             0.0
@@ -1089,8 +1078,8 @@ impl Workload for FoldingAtHome {
             value,
             unit: unit.into(),
         };
-        let mut out = vec![stat("ppd", "Points per day", self.view.ppd, "PPD")];
-        if let Some(n) = self.view.units_done {
+        let mut out = vec![stat("ppd", "Points per day", self.view.details.ppd, "PPD")];
+        if let Some(n) = self.view.details.units_done {
             out.push(stat("units_done", "Work units done", n as f64, "WU"));
         }
         if self.view.units.len() <= 1 {
@@ -1128,9 +1117,9 @@ impl Workload for FoldingAtHome {
     }
     fn identity(&self) -> Option<super::ClientIdentity> {
         self.connected.then(|| super::ClientIdentity {
-            user: self.view.user.clone(),
-            team: self.view.team,
-            passkey_set: self.view.passkey_set,
+            user: self.view.details.user.clone(),
+            team: self.view.details.team,
+            passkey_set: self.view.details.passkey_set,
         })
     }
     fn action(&self) -> Option<crate::sensors::ProviderAction> {
@@ -1274,15 +1263,15 @@ mod tests {
     #[test]
     fn summarizes_the_initial_state() {
         let v = summarize(&initial());
-        assert_eq!(v.version, "8.5.6");
-        assert!(v.folding);
+        assert_eq!(v.details.version, "8.5.6");
+        assert!(v.details.folding);
         assert_eq!(v.resources, Resources { cpus: true, gpus: true });
-        assert_eq!(v.ppd, 4_373_456.0);
-        assert_eq!(v.units_running, 2);
+        assert_eq!(v.details.ppd, 4_373_456.0);
+        assert_eq!(v.units.len(), 2);
         assert_eq!(v.progress, Some(0.412), "the unit with the most points");
         assert_eq!(v.eta_s, Some(85.0 * 60.0));
-        assert_eq!(v.units_done, None, "no log yet");
-        assert_eq!((v.user.as_str(), v.team), ("Anonymous", Some(0)));
+        assert_eq!(v.details.units_done, None, "no log yet");
+        assert_eq!((v.details.user.as_str(), v.details.team), ("Anonymous", Some(0)));
     }
 
     #[test]
@@ -1300,11 +1289,11 @@ mod tests {
         let v = summarize(&s);
         assert_eq!(v.progress, Some(0.413));
         assert_eq!(v.eta_s, Some(84.0 * 60.0));
-        assert_eq!(v.ppd, 4_130_002.0, "a paused unit's points don't count");
-        assert_eq!(v.units_running, 1);
+        assert_eq!(v.details.ppd, 4_130_002.0, "a paused unit's points don't count");
+        assert_eq!(v.units.len(), 1);
 
         apply(&mut s, r#"["groups","","config","paused",true]"#);
-        assert!(!summarize(&s).folding);
+        assert!(!summarize(&s).details.folding);
 
         // A unit finishes, is removed, and a new one is appended.
         for line in [
@@ -1323,7 +1312,7 @@ mod tests {
         // Completed-unit log: whole list, then extended.
         apply(&mut s, r#"["wus",[{"number":10,"result":"credited"},{"number":11,"result":"failed"}]]"#);
         apply(&mut s, r#"["wus",-2,[{"number":12,"result":"credited","state":"DONE"}]]"#);
-        assert_eq!(summarize(&s).units_done, Some(2));
+        assert_eq!(summarize(&s).details.units_done, Some(2));
 
         // Clearing a dict, deleting a key, a brand-new path.
         apply(&mut s, r#"["groups","","config","gpus",{}]"#);
@@ -1412,15 +1401,15 @@ mod tests {
         let dbg = format!("{c:?}");
         assert!(!dbg.contains("0123456789") && dbg.contains("<redacted>"));
         assert_eq!(
-            c.client_config().unwrap(),
+            c.client_config(),
             json!({"user": "someone", "team": 1234, "passkey": "0123456789abcdef0123456789abcdef"})
         );
         assert!(FoldingConfig { passkey: "short".into(), ..Default::default() }.validate().is_err());
         assert!(FoldingConfig { user: "a\nb".into(), ..Default::default() }.validate().is_err());
         // No team chosen: the HashHeater team; 0 means no team at all.
-        assert_eq!(FoldingConfig::default().client_config(), Some(json!({"team": HASHHEATER_TEAM})));
+        assert_eq!(FoldingConfig::default().client_config(), json!({"team": HASHHEATER_TEAM}));
         let none = FoldingConfig { team: Some(0), ..Default::default() };
-        assert_eq!(none.client_config(), Some(json!({"team": 0})));
+        assert_eq!(none.client_config(), json!({"team": 0}));
     }
 
     #[test]
@@ -1496,7 +1485,7 @@ mod tests {
     }
 
     fn wait_connected(w: &mut FoldingAtHome) {
-        for _ in 0..100 {
+        for _ in 0..250 {
             w.poll();
             if w.availability().is_available() {
                 return;
@@ -1543,7 +1532,11 @@ mod tests {
         wait_connected(&mut w);
 
         w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
-        std::thread::sleep(Duration::from_secs(1)); // it hangs up; connecting again takes 2 s
+        // It hangs up on fold; connecting again takes 2 s.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w.running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
 
         assert!(w.started() && !w.running(), "on, but waiting for the client");
     }
@@ -1583,7 +1576,9 @@ mod tests {
         let (addr, rx) = fake_client(true);
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
-        w.start(1.0, Instant::now() + Duration::from_millis(600)).unwrap();
+        // Long enough for fold to go out first on a busy machine, short
+        // enough for the pause to come within next_state_cmd's 3 s.
+        w.start(1.0, Instant::now() + Duration::from_millis(1500)).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
         // No renewal (engine hung): the worker pauses on its own.
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
@@ -1604,12 +1599,45 @@ mod tests {
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
     }
 
+    /// Through the manager: Science on takes over folding the user started,
+    /// and a guard trip pauses it.
+    #[test]
+    fn manager_takes_over_running_folding_and_pauses_it_on_a_guard_trip() {
+        use crate::sensors::{DeviceSample, Reading};
+        use crate::workload::{Mode, NotBuilt, WorkloadConfig, WorkloadManager};
+        let (addr, rx) = fake_client(false); // the user started it
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        let cfg = WorkloadConfig::default();
+        let mut m = WorkloadManager::new(Box::new(NotBuilt::new("none", "none")), &cfg)
+            .with_workload(Mode::Science, Box::new(w));
+        let devices = |cpu_c: f64, gpu_c: f64| {
+            let mut cpu = DeviceSample::new("cpu", DeviceKind::Cpu, "CPU");
+            cpu.temp_c = Some(Reading::measured(cpu_c));
+            let mut gpu = DeviceSample::new("nvidia:0", DeviceKind::Gpu, "GPU");
+            gpu.temp_c = Some(Reading::measured(gpu_c));
+            vec![cpu, gpu]
+        };
+        let t0 = Instant::now();
+        m.tick(&devices(50.0, 50.0), None, &cfg, t0, 0.0);
+        m.set(Some(Mode::Science), None, 0.0).unwrap();
+        m.tick(&devices(50.0, 50.0), None, &cfg, t0 + Duration::from_secs(1), 1.0);
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"), "taken over");
+
+        m.tick(&devices(50.0, 95.0), None, &cfg, t0 + Duration::from_secs(2), 2.0);
+
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "guard trip");
+        assert!(m.take_events().iter().any(|e| e.kind == "workload.guard.trip"));
+    }
+
     #[test]
     fn folding_already_running_pauses_when_the_lease_runs_out() {
         let (addr, rx) = fake_client(false);
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
-        w.start(1.0, Instant::now() + Duration::from_millis(600)).unwrap();
+        // Long enough for fold to go out first on a busy machine, short
+        // enough for the pause to come within next_state_cmd's 3 s.
+        w.start(1.0, Instant::now() + Duration::from_millis(1500)).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
 
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "engine hung");

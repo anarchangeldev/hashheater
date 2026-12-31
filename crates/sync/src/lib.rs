@@ -108,6 +108,9 @@ pub struct Beat {
     /// sleep: one that kept running knows better. Older versions don't say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guess: bool,
+    /// The room this temperature is of. Older versions don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -660,7 +663,9 @@ impl Replica {
             let (settled, guess, correction) = if *id == self.me {
                 (self.settled, self.guess, &self.s.room.correction)
             } else {
-                self.heard(id, now).map(|b| (b.settled, b.guess, &b.correction))?
+                // Just moved in, it may have spoken last of the room it was in.
+                let here = |b: &&Beat| b.room.as_deref().is_none_or(|r| r == room);
+                self.heard(id, now).filter(here).map(|b| (b.settled, b.guess, &b.correction))?
             };
             // Newest correction first, then who kept running, then the user's order.
             settled.then_some(((correction, !guess, Reverse(place)), id))
@@ -690,7 +695,7 @@ impl Replica {
             }
         }
 
-        let source = room.and_then(|r| self.source(&r, now)).unwrap_or_else(|| self.me.clone());
+        let source = room.as_ref().and_then(|r| self.source(r, now)).unwrap_or_else(|| self.me.clone());
         let followed = self.heard(&source, now).cloned(); // none when it's this machine
         let adopt_c = followed.as_ref().map(|b| b.temp_c);
         let awake_ms = now.mono_ms - self.awake_since;
@@ -711,8 +716,10 @@ impl Replica {
             // The others drop a beat out of range, and this machine's heat with it.
             temp_c: adopt_c.unwrap_or(temp_c).clamp(*TEMPS_C.start(), *TEMPS_C.end()),
             correction: self.s.room.correction.clone(),
-            settled: self.settled,
+            // Away, it says nothing about the room it will come back to.
+            settled: self.settled && room.is_some(),
             guess: self.guess,
+            room,
         };
         Tick { out: self.to_all(Msg::Beat(beat), None), source, adopt_c, others_w, silent }
     }
@@ -909,6 +916,39 @@ mod tests {
         net.link_all();
         net.run(60);
         net
+    }
+
+    #[test]
+    fn a_machine_that_moves_in_leaves_its_old_rooms_temperature_behind() {
+        let mut net = joined(3);
+        net.act(2, |f, now| (f.set_me("Machine 2", Some("r2"), false, now), ()));
+        net.run(20);
+        net.correct(0, 25.0);
+        net.run(4);
+        net.correct(2, 12.0); // the newest correction, but of another room
+        net.run(4);
+
+        net.act(2, |f, now| (f.set_me("Machine 2", Some("r1"), false, now), ()));
+        net.deliver(); // they know it is here before it says how warm it is here
+        net.run(20);
+
+        assert_eq!([0, 1, 2].map(|i| net.nodes[i].temp), [25.0; 3]);
+    }
+
+    #[test]
+    fn a_machine_that_comes_home_leaves_the_temperature_from_outside_behind() {
+        let mut net = joined(3);
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r1"), true, now), ()));
+        net.run(GUESS_MS / 1000 + 60);
+        let at_home = net.nodes[1].temp;
+        net.nodes[0].temp = 5.0;
+        net.run(4);
+
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r1"), false, now), ()));
+        net.deliver();
+        net.step(2000);
+
+        assert_eq!([0, 1, 2].map(|i| net.nodes[i].temp), [at_home; 3], "not even for a moment");
     }
 
     #[test]
@@ -1262,7 +1302,7 @@ mod tests {
         f.receive("stranger", Msg::Groups { groups: [("z".into(), g(1, "q", json!(1)))].into() }, now);
         assert_eq!(f.s, before);
         for (heat_w, temp_c) in [(f64::NAN, 20.0), (-5.0, 20.0), (1e9, 20.0), (100.0, f64::INFINITY), (100.0, 900.0)] {
-            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true, guess: false };
+            let b = Beat { heat_w, temp_c, correction: Stamp::default(), settled: true, guess: false, room: None };
             f.receive("m1", Msg::Beat(b), now);
         }
         assert_eq!(f.tick(20.0, 0.0, now).others_w, 100.0);
@@ -1451,7 +1491,9 @@ mod tests {
         const E: &str = r#"[{"n":1,"ms":5,"by":"m1","room":"r1","kind":"airing","data":{"on":true}},{"n":2,"ms":6,"by":"m1","kind":"x"}]"#;
         let entries = vec![entry, bare];
         let batch = Batch { log: "l1".into(), after: 0, upto: 2, entries: entries.clone() };
-        let beat = Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true, guess: false };
+        let beat =
+            Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true, guess: false, room: None };
+        let with_room = Beat { room: Some("r1".into()), ..beat.clone() };
         for (msg, text) in [
             (
                 Msg::Sync { groups: groups.clone(), have: have.clone() },
@@ -1467,9 +1509,16 @@ mod tests {
                 Msg::Beat(beat),
                 r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true}"#.into(),
             ),
+            (
+                Msg::Beat(with_room),
+                r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true,"room":"r1"}"#.into(),
+            ),
             (Msg::Bye { updating: true }, r#"{"type":"bye","updating":true}"#.into()),
         ] {
             assert_eq!(serde_json::to_string(&msg).unwrap(), text);
+            // What a later version adds is passed over.
+            let later = text.replacen('{', r#"{"later":{"x":1},"#, 1);
+            assert_eq!(Msg::parse(&later).as_ref(), Some(&msg));
             assert_eq!(Msg::parse(&text), Some(msg));
         }
         let saved = Saved {
@@ -1490,6 +1539,50 @@ mod tests {
         assert_eq!(Saved::parse("{}"), Ok(Saved::default()));
         assert!(Saved::parse(r#"{"version":2}"#).is_err());
         assert!(Saved::parse("broken").is_err());
+    }
+
+    /// Machines wander between two rooms and outside, with links that break
+    /// and wrong clocks. Whatever is typed in the office is 10 to 20 °C, so
+    /// anything else on the machine that stays there came from elsewhere.
+    #[test]
+    fn no_temperature_ever_follows_a_machine_into_another_room() {
+        for seed in 0..300 {
+            let mut r = Rng(seed);
+            let n = 2 + r.next(3) as usize;
+            let mut net = joined(n);
+            for node in &mut net.nodes {
+                node.clock_off = r.next(7_200_000) as i64 - 3_600_000;
+            }
+            net.correct(0, 15.0);
+            net.run(4);
+            let mut place = vec![0; n]; // office, attic, outside
+            for step in 0..120 {
+                let (a, b) = (r.next(n as u64) as usize, r.next(n as u64) as usize);
+                match r.next(6) {
+                    0 | 1 if a > 0 => {
+                        place[a] = r.next(3) as usize;
+                        let (room, away) = (["r1", "attic", "r1"][place[a]], place[a] == 2);
+                        net.act(a, |f, now| (f.set_me(&format!("Machine {a}"), Some(room), away, now), ()));
+                    }
+                    2 if place[a] == 2 => net.nodes[a].temp = 5.0,
+                    2 | 3 if place[a] < 2 => net.correct(a, [10.0, 30.0][place[a]] + r.next(100) as f64 / 10.0),
+                    4 => net.cut(a, b),
+                    _ => net.link(a, b),
+                }
+                if r.next(2) == 0 {
+                    net.deliver();
+                }
+                net.step(500 + r.next(8000) as i64);
+
+                let office = net.nodes[0].temp;
+                assert!((10.0..20.0).contains(&office), "seed {seed}, step {step}: {office} °C, {place:?}");
+            }
+            net.link_all();
+            net.run(60);
+            for i in (0..n).filter(|i| place[*i] == 0) {
+                assert_eq!(net.nodes[i].temp, net.nodes[0].temp, "seed {seed}, machine {i}");
+            }
+        }
     }
 
     /// Random edits, splits, restarts and wrong clocks; once everything is

@@ -76,8 +76,8 @@ who was in the room.
 **Weather.** Whether it's used, and the place rounded to 0.1° (about 10 km), one
 for the whole fleet. Every machine asks Open-Meteo for itself.
 
-**Beats.** Heat, the estimated temperature, the newest correction it includes,
-and whether the estimate can be trusted yet.
+**Beats.** Heat, the estimated temperature and the room it is of, the newest
+correction it includes, and whether the estimate can be trusted yet.
 
 **Never shared:** what a machine runs and how hard, its limits, mining and
 wallets, folding accounts, tokens, and the name you gave the place for the
@@ -89,8 +89,8 @@ Everything goes to every member, and each one uses what concerns its room.
 
 Every machine runs its own model. In each room the others follow one of them:
 
-1. only machines heard from in the last 20 s, whose estimate is settled (not
-   just started or woken up);
+1. only machines heard from in the last 20 s, whose estimate is of this room
+   and settled (not just started or woken up);
 2. of those, the ones with the newest correction;
 3. then the ones that kept running: a machine that started or woke up less than
    an hour ago and found nobody to ask gives way to them;
@@ -114,6 +114,9 @@ The heat of a machine that went silent still counts for 60 s.
 - Machines of one room should all have the weather on, or all off. While they
   differ, a restart can make one start learning over, and a correction typed on
   one is noted in the other's own log as a new description.
+- Versions up to 0.3.4 don't say which room a temperature is of. With one of
+  them in the fleet, a room can still take over the temperature of the room
+  another machine just left.
 - Two machines must not share one profile: a copied profile has to get a new
   id, or the two keep replacing each other.
 - The name of a machine that has been silent for 15 s can be taken over by

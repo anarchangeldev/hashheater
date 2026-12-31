@@ -181,9 +181,7 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
                 if f.kind == "Power" && label.contains("package") {
                     out[i].power_w = Some(Reading::measured(f.value));
                 }
-                if f.kind == "Temperature"
-                    && (label.contains("tctl") || label.contains("package") || label == "core (tctl/tdie)")
-                {
+                if f.kind == "Temperature" && (label.contains("tctl") || label.contains("package")) {
                     out[i].temp_c = Some(Reading::measured(f.value));
                 }
                 extras.push((i, extra));
@@ -211,7 +209,10 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
                 }
             }
             "nvme" | "hdd" | "ssd" | "ata" if f.kind == "Temperature" => {
-                let i = slot(&mut out, format!("storage:{index}"), DeviceKind::Storage, f.hardware_name);
+                // Numbered per kind (/nvme/0 and /hdd/0); NVMe drives keep the
+                // plain number they always had.
+                let id = if family == "nvme" { format!("storage:{index}") } else { format!("storage:{family}{index}") };
+                let i = slot(&mut out, id, DeviceKind::Storage, f.hardware_name);
                 let label = f.label.to_ascii_lowercase();
                 if !label.contains("warning") && !label.contains("critical") {
                     if out[i].temp_c.is_none() || label.contains("composite") {
@@ -322,6 +323,26 @@ mod tests {
         assert_eq!(ssd.temp_c, Some(Reading::measured(47.0)));
         assert_eq!(ssd.sensors.len(), 1, "warning/critical thresholds are not readings");
         assert!(!d.iter().any(|x| x.id.contains("nvidia")), "NVIDIA comes from NVML");
+    }
+
+    #[test]
+    fn an_nvme_and_a_sata_drive_with_the_same_number_are_two_drives() {
+        // LibreHardwareMonitor numbers drives per kind: /nvme/0 and /hdd/0.
+        let tree = r#"{"id":0,"Text":"Sensor","Value":"","Children":[{"id":1,"Text":"PC","Value":"","Children":[
+          {"id":2,"Text":"Fast SSD","HardwareId":"/nvme/0","Value":"","Children":[
+            {"id":3,"Text":"Composite Temperature","Value":"40.0 °C","SensorId":"/nvme/0/temperature/0","Type":"Temperature","Children":[]}]},
+          {"id":4,"Text":"Old Disk","HardwareId":"/hdd/0","Value":"","Children":[
+            {"id":5,"Text":"Temperature","Value":"30.0 °C","SensorId":"/hdd/0/temperature/0","Type":"Temperature","Children":[]}]}
+        ]}]}"#;
+        let d = devices(&serde_json::from_str(tree).unwrap());
+        let drives: Vec<_> = d.iter().filter(|x| x.kind == DeviceKind::Storage).collect();
+        assert_eq!(drives.len(), 2, "{d:?}");
+        let nvme = drives.iter().find(|x| x.name == "Fast SSD").unwrap();
+        assert_eq!(nvme.id, "storage:0", "an NVMe drive keeps the id it had");
+        assert_eq!(nvme.temp_c, Some(Reading::measured(40.0)));
+        let hdd = drives.iter().find(|x| x.name == "Old Disk").unwrap();
+        assert_ne!(hdd.id, nvme.id);
+        assert_eq!(hdd.temp_c, Some(Reading::measured(30.0)));
     }
 
     #[test]

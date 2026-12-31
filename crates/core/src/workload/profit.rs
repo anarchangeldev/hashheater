@@ -260,8 +260,8 @@ pub fn parse_nicehash(info: &Value) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// zpool (yiimp) `api/status`: per algorithm
-/// `estimate_current` / `estimate_last24h` in BTC per day for
+/// zpool (yiimp) `api/status`: per algorithm `estimate_last24h` (with
+/// `use_24h`, else or when missing `estimate_current`) in BTC per day for
 /// `mbtc_mh_factor` MH/s, already net of the pool fee (yiimp's
 /// ApiController; `actual_last24h` is in mBTC).
 /// BTC/(H/s)/day = estimate / (factor · 1e6). Cross-checked:
@@ -272,11 +272,8 @@ pub fn parse_yiimp(status: &Value, use_24h: bool) -> Vec<(String, f64)> {
         .into_iter()
         .flatten()
         .filter_map(|(key, a)| {
-            let est = if use_24h {
-                num(&a["estimate_last24h"]).or_else(|| num(&a["estimate_current"]))
-            } else {
-                num(&a["estimate_current"])
-            }?;
+            let day = if use_24h { num(&a["estimate_last24h"]) } else { None };
+            let est = day.or_else(|| num(&a["estimate_current"]))?;
             let factor = num(&a["mbtc_mh_factor"]).filter(|f| *f > 0.0)?;
             let name = a["name"].as_str().unwrap_or(key);
             Some((norm(name), est / (factor * 1e6)))
