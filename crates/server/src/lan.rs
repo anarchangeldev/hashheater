@@ -25,7 +25,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 /// The LAN listener a request came through. Closing it ends the requests, but
@@ -85,19 +85,36 @@ fn normalize_mac(raw: &str) -> Option<String> {
     (mac != "00:00:00:00:00:00" && mac != "ff:ff:ff:ff:ff:ff").then_some(mac)
 }
 
-/// Interface name → MAC of its default gateway. Cached briefly.
-pub fn gateway_macs() -> HashMap<String, String> {
-    use std::time::Instant;
-    static CACHE: Mutex<Option<(Instant, HashMap<String, String>)>> = Mutex::new(None);
-    let Ok(mut cache) = CACHE.lock() else { return HashMap::new() };
-    if let Some((at, v)) = cache.as_ref() {
-        if at.elapsed() < Duration::from_secs(30) {
-            return v.clone();
-        }
+/// What the OS said last, and when. Asking can mean running a system tool.
+type Answer<T> = Mutex<Option<(Instant, T)>>;
+
+const ANSWER_LASTS: Duration = Duration::from_secs(30);
+/// Before asking again about something that disappeared.
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// The cached answer, or a new one. An answer in which something `is_lost`
+/// is asked for once more: a tool that failed for a moment would take this
+/// machine out of the fleet. The second answer counts, whatever it is.
+fn ask_os<T: Clone>(last: &Answer<T>, ask: impl Fn() -> T, is_lost: impl Fn(&T, &T) -> bool) -> Option<T> {
+    let mut last = last.lock().ok()?;
+    if let Some((_, known)) = last.as_ref().filter(|(at, _)| at.elapsed() < ANSWER_LASTS) {
+        return Some(known.clone());
     }
-    let v = detect_gateways();
-    *cache = Some((Instant::now(), v.clone()));
-    v
+
+    let mut now = ask();
+    if last.as_ref().is_some_and(|(_, before)| is_lost(before, &now)) {
+        std::thread::sleep(ASK_AGAIN_AFTER);
+        now = ask();
+    }
+    *last = Some((Instant::now(), now.clone()));
+
+    Some(now)
+}
+
+/// Interface name → MAC of its default gateway.
+pub fn gateway_macs() -> HashMap<String, String> {
+    static LAST: Answer<HashMap<String, String>> = Mutex::new(None);
+    ask_os(&LAST, detect_gateways, |before, now| before.keys().any(|k| !now.contains_key(k))).unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -311,20 +328,10 @@ fn network_of(ip: Ipv4Addr, mask: Ipv4Addr) -> String {
 }
 
 /// Names of the physical network adapters, from the OS. `None` if unknown —
-/// then nothing is shared (fail closed). Cached briefly; asking the OS can
-/// mean running a small system tool.
+/// then nothing is shared (fail closed).
 pub fn physical_interfaces() -> Option<Vec<String>> {
-    use std::time::Instant;
-    static CACHE: Mutex<Option<(Instant, Option<Vec<String>>)>> = Mutex::new(None);
-    let mut cache = CACHE.lock().ok()?;
-    if let Some((at, v)) = cache.as_ref() {
-        if at.elapsed() < Duration::from_secs(30) {
-            return v.clone();
-        }
-    }
-    let v = detect_physical();
-    *cache = Some((Instant::now(), v.clone()));
-    v
+    static LAST: Answer<Option<Vec<String>>> = Mutex::new(None);
+    ask_os(&LAST, detect_physical, |before, now| before.is_some() && now.is_none())?
 }
 
 #[cfg(target_os = "macos")]
@@ -475,7 +482,7 @@ struct Inner {
     /// Discovery self-healing: since when nobody else answers, and how long
     /// to wait before restarting mDNS (grows, so a lone machine isn't
     /// restarting it all the time).
-    lonely_since: Option<std::time::Instant>,
+    lonely_since: Option<Instant>,
     restart_after: Duration,
 }
 
@@ -683,11 +690,11 @@ impl FleetControl {
                 i.restart_after = REDISCOVER_FIRST;
             }
             Some(false) => {
-                let since = *i.lonely_since.get_or_insert_with(std::time::Instant::now);
+                let since = *i.lonely_since.get_or_insert_with(Instant::now);
                 let wait = i.restart_after.max(REDISCOVER_FIRST);
                 if since.elapsed() >= wait {
                     restart = true;
-                    i.lonely_since = Some(std::time::Instant::now());
+                    i.lonely_since = Some(Instant::now());
                     i.restart_after = next_backoff(wait);
                     tracing::info!("fleet: nobody found, restarting discovery (next try in {:?})", i.restart_after);
                 }
@@ -729,6 +736,30 @@ impl FleetControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_router_that_disappears_is_asked_for_twice() {
+        let answers = |list: &'static [Option<u8>]| {
+            let asked = std::cell::Cell::new(0);
+            let long_ago = Instant::now().checked_sub(ANSWER_LASTS).unwrap();
+            let got = ask_os(
+                &Mutex::new(Some((long_ago, Some(1)))),
+                || list[asked.replace(asked.get() + 1)],
+                |before, now| before.is_some() && now.is_none(),
+            );
+            (got.unwrap(), asked.get())
+        };
+
+        assert_eq!(answers(&[None, Some(1)]), (Some(1), 2), "the tool failed for a moment");
+        assert_eq!(answers(&[None, None]), (None, 2), "really gone: nothing is shared");
+        assert_eq!(answers(&[Some(2)]), (Some(2), 1), "another network counts at once");
+    }
+
+    #[test]
+    fn a_fresh_answer_is_not_asked_for_again() {
+        let last = Mutex::new(Some((Instant::now(), 1)));
+        assert_eq!(ask_os(&last, || unreachable!(), |_, _| true), Some(1));
+    }
 
     #[test]
     fn vpn_and_virtual_adapters_are_never_used() {
