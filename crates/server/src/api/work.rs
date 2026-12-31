@@ -14,19 +14,15 @@ pub(crate) async fn science_status(State(st): State<AppState>) -> Response {
 }
 
 pub(crate) async fn mining_status(State(st): State<AppState>, caller: Caller) -> Response {
-    let Ok(mut m) = st.mining.lock().map(|m| m.clone()) else {
+    let Ok(m) = st.mining.lock().map(|m| m.clone()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    if !caller.is_here() {
-        // What you play and your pool balance stay on this machine.
-        m.redact_for_network();
-    }
-    Json(m).into_response()
+
+    caller.json(m)
 }
 
 pub(crate) async fn get_mining(State(st): State<AppState>, caller: Caller) -> Response {
-    let m = st.settings.read(|c| c.workload.mining.clone());
-    Json(if caller.is_here() { m } else { m.redacted() }).into_response()
+    caller.json(st.settings.read(|c| c.workload.mining.clone()))
 }
 
 /// Miner, binary, pool, wallet. Only from this machine: the wallet decides
@@ -35,13 +31,10 @@ pub(crate) async fn get_mining(State(st): State<AppState>, caller: Caller) -> Re
 /// Only from this machine, with the token; Windows asks for admin rights.
 pub(crate) async fn start_provider(
     State(st): State<AppState>,
-    caller: Caller,
+    _: OnlyHere,
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if !caller.is_here() {
-        return (StatusCode::FORBIDDEN, "sensor programs can only be started on this machine").into_response();
-    }
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
@@ -77,18 +70,15 @@ pub(crate) async fn start_provider(
     }
 }
 
-/// Save the miner setup `setup` makes from the current one. Only from
-/// this machine: the wallet decides where the money goes, and the binary
+/// Save the miner setup `setup` makes from the current one. Only for a
+/// caller on this machine: the wallet decides where the money goes, and the binary
 /// is a program HashHeater will run.
 fn save_mining(
     st: &AppState,
-    caller: Caller,
+    _: OnlyHere,
     headers: &HeaderMap,
     setup: impl FnOnce(&MiningConfig) -> Result<MiningConfig, String>,
 ) -> Response {
-    if !caller.is_here() {
-        return (StatusCode::FORBIDDEN, "mining can only be set up on this machine").into_response();
-    }
     if let Err(e) = st.guard.check_token(headers) {
         return e.into_response();
     }
@@ -107,11 +97,11 @@ fn save_mining(
 
 pub(crate) async fn put_mining(
     State(st): State<AppState>,
-    caller: Caller,
+    here: OnlyHere,
     headers: HeaderMap,
     Json(new): Json<MiningConfig>,
 ) -> Response {
-    save_mining(&st, caller, &headers, |_| Ok(new))
+    save_mining(&st, here, &headers, |_| Ok(new))
 }
 
 /// Change only the parts of the miner setup named in the body, e.g.
@@ -119,11 +109,11 @@ pub(crate) async fn put_mining(
 /// one value.
 pub(crate) async fn patch_mining(
     State(st): State<AppState>,
-    caller: Caller,
+    here: OnlyHere,
     headers: HeaderMap,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    save_mining(&st, caller, &headers, |current| {
+    save_mining(&st, here, &headers, |current| {
         let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
         merge_json(&mut json, change.into());
 

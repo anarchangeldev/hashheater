@@ -26,9 +26,10 @@
 //! what is sensitive or can be abused — the API token, the Folding@home
 //! passkey, mining wallets and pool passwords, miner and script paths and
 //! arguments, and who is in the room (people, the cat). Everything else may be
-//! seen. A new route that returns any of those must redact them for peers
-//! that are not this machine; `lan_peers_see_nothing_private_anywhere`
-//! walks every GET route.
+//! seen. What that means for each kind of answer is written once, in
+//! `caller.rs`: a route answers through its `Caller` (`caller.json(..)`,
+//! `caller.sees(..)`), and `lan_peers_see_nothing_private_anywhere` walks
+//! every GET route.
 
 mod api {
     pub(crate) mod fleet;
@@ -96,7 +97,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use caller::Caller;
+use caller::{Caller, OnlyHere};
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
 use hashheater_core::config::{Config, RoomDescription};
 use hashheater_core::settings::{ChangeError, Settings};
@@ -199,27 +200,20 @@ fn no_data() -> Response {
 
 async fn snapshot(State(st): State<AppState>, caller: Caller) -> Response {
     match st.latest.borrow().clone() {
-        Some(s) if caller.is_here() => Json(s.as_ref().clone()).into_response(),
-        Some(s) => Json(s.redacted_for_network()).into_response(),
+        Some(s) => caller.json(s.as_ref().clone()),
         None => no_data(),
     }
 }
 
 async fn ws(State(st): State<AppState>, caller: Caller, upgrade: WebSocketUpgrade) -> Response {
-    let local = caller.is_here();
-    upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest, local))
+    upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest, caller))
 }
 
-async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot, local: bool) {
+async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot, caller: Caller) {
     loop {
         let snap = latest.borrow_and_update().clone();
         if let Some(s) = snap {
-            let json = if local {
-                serde_json::to_string(s.as_ref())
-            } else {
-                serde_json::to_string(&s.redacted_for_network())
-            };
-            let Ok(json) = json else { break };
+            let Ok(json) = serde_json::to_string(&caller.sees(s.as_ref().clone())) else { break };
             if socket.send(Message::Text(json.into())).await.is_err() {
                 break;
             }
@@ -243,6 +237,7 @@ fn refused(e: ChangeError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caller::private_event;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
     use hashheater_core::sensors::SensorHub;
@@ -617,7 +612,7 @@ mod tests {
             data,
             delivered: false,
         };
-        let mut log = vec![
+        let log = vec![
             ev(
                 "workload.mining.pause",
                 "Mining paused: secret-game.exe is running",
@@ -631,7 +626,7 @@ mod tests {
                 Some(serde_json::json!({"people": 3, "cat": true, "room_c": 21.0})),
             ),
         ];
-        redact_events_for_network(&mut log);
+        let log = Caller::Elsewhere.sees(log);
         let text = serde_json::to_string(&log).unwrap();
         assert!(!text.contains("secret-game") && !text.contains("\"people\"") && !text.contains("\"cat\""), "{text}");
         assert_eq!(log.len(), 2, "presence events are dropped");

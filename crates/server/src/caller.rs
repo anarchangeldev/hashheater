@@ -6,6 +6,14 @@
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use hashheater_core::config::Config;
+use hashheater_core::snapshot::Snapshot;
+use hashheater_core::storage::Event;
+use hashheater_core::workload::miner::{MiningConfig, MiningState};
+use serde::Serialize;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 
@@ -21,6 +29,113 @@ impl Caller {
     pub(crate) fn is_here(self) -> bool {
         self == Caller::Here
     }
+
+    /// `what`, as this caller may see it.
+    pub(crate) fn sees<T: Shown>(self, what: T) -> T {
+        match self {
+            Caller::Here => what,
+            Caller::Elsewhere => what.for_others(),
+        }
+    }
+
+    /// The answer to this caller.
+    pub(crate) fn json<T: Shown + Serialize>(self, what: T) -> Response {
+        Json(self.sees(what)).into_response()
+    }
+}
+
+/// Something a route answers with. It says itself what of it other
+/// machines may see: hidden is only what is sensitive or can be abused.
+pub(crate) trait Shown: Sized {
+    fn for_others(self) -> Self;
+}
+
+impl Shown for Snapshot {
+    /// Without who is in the room and what the room learned.
+    fn for_others(self) -> Self {
+        self.redacted_for_network()
+    }
+}
+
+impl Shown for Config {
+    fn for_others(mut self) -> Self {
+        // Wallets, pool passwords, miner and script paths and arguments.
+        self.workload.mining = self.workload.mining.redacted();
+        // The passkey is a credential; user and team may be seen.
+        self.workload.folding.passkey.clear();
+        // Who is home, and what the room learned (it carries their heat).
+        self.room.presence = Default::default();
+        self.room.learned = Default::default();
+        // Where this machine is.
+        self.weather = Default::default();
+        // Approved networks name the home router's MAC, which can locate a home.
+        self.fleet.networks.clear();
+
+        self
+    }
+}
+
+impl Shown for MiningConfig {
+    fn for_others(self) -> Self {
+        self.redacted()
+    }
+}
+
+impl Shown for MiningState {
+    /// What you play and your pool balance stay on this machine.
+    fn for_others(mut self) -> Self {
+        self.redact_for_network();
+
+        self
+    }
+}
+
+impl Shown for Vec<Event> {
+    fn for_others(mut self) -> Self {
+        // Who is in the room.
+        self.retain(|e| !private_event(&e.kind));
+        for e in self.iter_mut() {
+            // Which game runs is this machine's business.
+            if e.kind == "workload.mining.pause" {
+                e.message = "Mining paused: a game is running".into();
+                e.data = None;
+            }
+            // The other room events carry who is home too.
+            if let Some(d) = e.data.as_mut().and_then(|d| d.as_object_mut()) {
+                d.remove("people");
+                d.remove("cat");
+            }
+        }
+
+        self
+    }
+}
+
+/// Events other machines must not see: who is in the room.
+pub(crate) fn private_event(kind: &str) -> bool {
+    kind == "room.people" || kind.starts_with("room.cat")
+}
+
+impl Shown for crate::lan::Status {
+    /// Which networks are approved (subnet + router MAC) is this machine's business.
+    fn for_others(mut self) -> Self {
+        self.approved_networks.clear();
+        self.pending_networks.clear();
+        self.candidates.clear();
+        self.listening.clear();
+
+        self
+    }
+}
+
+impl Shown for Vec<crate::fleet::Member> {
+    /// Other machines' snapshots are for this machine only: another caller
+    /// can ask those machines itself, and must not get them relayed.
+    fn for_others(mut self) -> Self {
+        self.iter_mut().for_each(|m| m.snapshot = None);
+
+        self
+    }
 }
 
 impl<S: Sync> FromRequestParts<S> for Caller {
@@ -30,5 +145,21 @@ impl<S: Sync> FromRequestParts<S> for Caller {
         let from = parts.extensions.get::<ConnectInfo<SocketAddr>>();
 
         Ok(if from.is_some_and(|ConnectInfo(a)| a.ip().is_loopback()) { Caller::Here } else { Caller::Elsewhere })
+    }
+}
+
+/// Taken by a route that is this machine's business only: any other caller
+/// is refused before the handler runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OnlyHere;
+
+impl<S: Sync> FromRequestParts<S> for OnlyHere {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        match Caller::from_request_parts(parts, state).await {
+            Ok(Caller::Here) => Ok(OnlyHere),
+            _ => Err((StatusCode::FORBIDDEN, "this can only be done on that machine itself").into_response()),
+        }
     }
 }

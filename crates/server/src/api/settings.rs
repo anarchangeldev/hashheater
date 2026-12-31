@@ -6,24 +6,9 @@ pub(crate) async fn get_config(State(st): State<AppState>, caller: Caller) -> Re
     Json(config_for(&st.settings.get(), caller)).into_response()
 }
 
-/// Secrets stay on this machine: the Folding@home passkey, the miner's
-/// wallet, pool password and binary path, and who is in the room.
+/// The settings as `caller` may see them.
 pub(crate) fn config_for(c: &Config, caller: Caller) -> serde_json::Value {
-    if caller.is_here() {
-        return full_config_json(c);
-    }
-    let mut c = c.clone();
-    c.workload.mining = c.workload.mining.redacted();
-    c.room.presence = Default::default();
-    c.room.learned = Default::default();
-    // Where this machine is.
-    c.weather = Default::default();
-    // Approved networks name the home router's MAC, which can locate a home.
-    c.fleet.networks.clear();
-    let mut v = full_config_json(&c);
-    // The passkey is a credential; user and team may be seen.
-    v["workload"]["folding"]["passkey"] = serde_json::json!("");
-    v
+    full_config_json(&caller.sees(c.clone()))
 }
 
 /// The config file leaves out heat values that equal the detected defaults;
