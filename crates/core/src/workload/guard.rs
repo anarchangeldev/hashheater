@@ -123,12 +123,13 @@ pub fn missing_message(kind: DeviceKind) -> String {
     }
 }
 
-/// The first kind a workload heats that reports no temperature: without
-/// one it may not run. (Every kind a workload heats has a stop temperature.)
-pub fn missing_kind(devices: &[DeviceSample], required: &[DeviceKind]) -> Option<DeviceKind> {
+/// The first kind a workload heats that the guard can't watch: no device
+/// of it reports a temperature, or the kind has no stop temperature (the
+/// guard could never trip for it). Work that heats such a kind may not run.
+pub fn missing_kind(limits: &GuardLimits, devices: &[DeviceSample], required: &[DeviceKind]) -> Option<DeviceKind> {
     let has_temp = |kind| devices.iter().any(|d| d.kind == kind && d.temp_c.is_some_and(|t| t.value.is_finite()));
 
-    required.iter().copied().find(|kind| !has_temp(*kind))
+    required.iter().copied().find(|kind| limits.stop_c(*kind).is_none() || !has_temp(*kind))
 }
 
 #[derive(Debug, Clone)]
@@ -234,7 +235,7 @@ impl ComponentGuard {
             };
         }
 
-        if let Some(kind) = missing_kind(devices, required) {
+        if let Some(kind) = missing_kind(limits, devices, required) {
             return GuardState::MissingSensor { what: missing_message(kind) };
         }
         if let Some(what) = missing {
@@ -259,6 +260,14 @@ mod tests {
 
     fn check(g: &mut ComponentGuard, devices: &[DeviceSample]) -> GuardState {
         g.check(&GuardLimits::default(), devices, FRESH, CPU, Instant::now())
+    }
+
+    #[test]
+    fn a_kind_the_guard_cannot_trip_for_counts_as_missing() {
+        let d = [dev("cpu", DeviceKind::Cpu, Some(50.0)), dev("board", DeviceKind::Board, Some(30.0))];
+        let board: &[DeviceKind] = &[DeviceKind::Board];
+        let verdict = ComponentGuard::new().check(&GuardLimits::default(), &d, FRESH, board, Instant::now());
+        assert!(matches!(verdict, GuardState::MissingSensor { .. }), "{verdict:?}");
     }
 
     #[test]

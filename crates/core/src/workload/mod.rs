@@ -710,7 +710,7 @@ impl WorkloadManager {
             .slots
             .iter()
             .filter_map(|(m, w)| {
-                let k = guard::missing_kind(devices, w.heats())?;
+                let k = guard::missing_kind(&self.limits, devices, w.heats())?;
                 Some((*m, Blocked { code: guard::missing_code(k), message: guard::missing_message(k) }))
             })
             .collect();
