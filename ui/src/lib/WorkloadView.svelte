@@ -3,6 +3,7 @@
   import { ApiError, getConfig, getToken, setWorkload, startProvider, patchConfig, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
+  import { limitEdits, type TypedLimits } from './guard'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
   import WorkHistory from './WorkHistory.svelte'
@@ -143,18 +144,18 @@
   let core = $state<CoreConfig | null>(null)
   // From the core; the browser's copy only until it answers (and in the demo).
   const electricity = $derived(core?.electricity ?? settings)
-  let limits = $state<GuardLimits | null>(null)
+  /** What the core has; only what is typed over it is kept here. */
+  const limits = $derived(core?.workload?.guard)
+  let typedLimits = $state<TypedLimits>({})
   let saved = $state('')
   async function loadLimits() {
     try {
       core = await getConfig()
-      limits = core.workload ? { ...core.workload.guard } : null
     } catch {
       core = null
     }
   }
   $effect(() => {
-    // Once: a reconnect must not replace limits being edited.
     if (live && !core) loadLimits()
   })
   /** The menu shows what is saved, also when saving failed. */
@@ -170,11 +171,15 @@
   }
 
   async function saveLimits() {
-    if (!core || !limits) return
+    if (!limits) return
     saved = ''
     message = ''
     try {
-      core = await patchConfig({ workload: { guard: limits } })
+      const sent = { ...typedLimits }
+      const guard = limitEdits(limits, sent)
+      if (guard) core = await patchConfig({ workload: { guard } })
+      // What was typed meanwhile stays.
+      for (const { key } of LIMIT_FIELDS) if (typedLimits[key] === sent[key]) delete typedLimits[key]
       saved = 'Saved.'
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
@@ -343,7 +348,7 @@
               {#each LIMIT_FIELDS as f (f.key)}
                 <label>
                   <span>{f.label}</span>
-                  <input type="number" min={f.min} max={f.max} step={f.step} bind:value={limits[f.key]} />
+                  <input type="number" min={f.min} max={f.max} step={f.step} bind:value={() => (f.key in typedLimits ? typedLimits[f.key] : limits[f.key]), (v) => (typedLimits[f.key] = v)} />
                   <span class="muted">{f.unit}</span>
                 </label>
               {/each}
