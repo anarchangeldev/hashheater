@@ -39,9 +39,6 @@ pub const MIN_V2_SWVERSION: u64 = 1_948_086_000;
 const ROUND_BRIDGE_MODEL: &str = "BSB001";
 /// Ids of the devices a Hue thermometer shows as start with this.
 pub const DEVICE_PREFIX: &str = "hue:";
-/// What lamps were once counted as. Only caller.rs still names it, until
-/// the Mac's 1c3bc38 is merged; then it goes.
-pub const LIGHTS: &str = "lights";
 
 /// A device id that is a Hue thermometer.
 pub fn is_hue_device(id: &str) -> bool {

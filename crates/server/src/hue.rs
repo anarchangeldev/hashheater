@@ -74,6 +74,8 @@ impl Poller {
     /// `out`. The bridge is asked without `out` held. `false` once polling
     /// has to stop.
     pub fn round(&mut self, bridge: &dyn Reads, room_id: &str, now: Instant, out: &Published) -> bool {
+        // Before anything is asked: reading the rooms takes a while too.
+        let room = out.room.load(Ordering::SeqCst);
         let due = |next: Option<Instant>| next.is_none_or(|t| now >= t);
         if due(self.next_map) {
             // Soon again if it fails.
@@ -97,7 +99,6 @@ impl Poller {
             return true;
         }
         self.next_read = Some(now + READ_EVERY);
-        let room = out.room.load(Ordering::SeqCst);
         match bridge.read_now() {
             Ok(reading) => {
                 // The bridge's own times are wall-clock times.
@@ -436,6 +437,7 @@ pub(crate) mod tests {
         pub fail: Arc<Mutex<Vec<ReadError>>>,
         /// Done while the next read is under way.
         pub during_read: Arc<Mutex<Option<Meanwhile>>>,
+        pub during_map: Arc<Mutex<Option<Meanwhile>>>,
     }
 
     pub(crate) const ROOM: &str = "room-made-up-1";
@@ -443,6 +445,9 @@ pub(crate) mod tests {
     impl Reads for StandIn {
         fn read_map(&self) -> Result<RoomMap, ReadError> {
             self.maps.fetch_add(1, Ordering::SeqCst);
+            if let Some(meanwhile) = self.during_map.lock().unwrap().take() {
+                meanwhile();
+            }
             let room = |id: &str, name: &str, devices: &[&str]| Room {
                 id: id.into(),
                 name: name.into(),
@@ -505,6 +510,17 @@ pub(crate) mod tests {
         poller.round(&bridge, ROOM, at(30.0), &out);
 
         assert!(polled(&out).seen.is_none(), "read for the room before");
+    }
+
+    #[test]
+    fn a_room_chosen_while_the_rooms_are_read_drops_the_old_rooms_reading_too() {
+        let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
+        let (shown, room) = (out.polled.clone(), out.room.clone());
+        *bridge.during_map.lock().unwrap() = Some(Box::new(move || room_changed(&shown, &room)));
+
+        poller.round(&bridge, ROOM, at(0.0), &out);
+
+        assert!(polled(&out).seen.is_none(), "still read for the room before");
     }
 
     fn polled(out: &Published) -> Polled {
