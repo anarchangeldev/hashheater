@@ -6,6 +6,7 @@
   import SettingsForm from './SettingsForm.svelte'
   import { settings, type Settings } from './settings.svelte'
   import StartWithComputer from './StartWithComputer.svelte'
+  import { read, write } from './stored'
 
   let { live, version }: { live: boolean; version: string } = $props()
 
@@ -22,7 +23,7 @@
 
   // Developer mode: click the version 5 times.
   const DEV_KEY = 'hashheater.dev'
-  let devMode = $state(localStorage.getItem(DEV_KEY) === '1')
+  let devMode = $state(read(DEV_KEY) === '1')
   let clicks = 0
   let clickTimer: ReturnType<typeof setTimeout> | undefined
   function versionClick() {
@@ -32,7 +33,7 @@
     if (clicks >= 5) {
       clicks = 0
       devMode = !devMode
-      localStorage.setItem(DEV_KEY, devMode ? '1' : '0')
+      write(DEV_KEY, devMode ? '1' : '0')
     }
   }
   function open(path: string) {

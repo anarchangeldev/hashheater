@@ -4,6 +4,7 @@
   import RoomBox from './RoomBox.svelte'
   import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
+  import { read, write } from './stored'
   import WeatherPlace from './WeatherPlace.svelte'
 
   let { live }: { live: boolean } = $props()
@@ -45,8 +46,8 @@
   }
   // A room that isn't a box (slanted ceiling, L-shape): describe surfaces as a list.
   const IRREGULAR_KEY = 'hashheater.room.irregular'
-  let irregular = $state(localStorage.getItem(IRREGULAR_KEY) === '1')
-  $effect(() => localStorage.setItem(IRREGULAR_KEY, irregular ? '1' : '0'))
+  let irregular = $state(read(IRREGULAR_KEY) === '1')
+  $effect(() => write(IRREGULAR_KEY, irregular ? '1' : '0'))
   const resolved = $derived(resolveAreas(settings.room, settings.boundaries))
   const share = $derived(describedShare(settings.room, settings.boundaries))
   const usesSurfaces = $derived(settings.boundaries.length > 0 && share >= MIN_DESCRIBED_SHARE)

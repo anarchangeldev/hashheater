@@ -1,13 +1,15 @@
 <script lang="ts" module>
+  import { read, write } from './stored'
+
   const ANSWERED_KEY = 'hashheater.autostart.answered'
 
   /** One truth for the question and the switch, which can both be on screen.
    *  `on` is `null` when not known, or when this copy can't start with the computer. */
-  const autostart = $state({ on: null as boolean | null, answered: localStorage.getItem(ANSWERED_KEY) === '1' })
+  const autostart = $state({ on: null as boolean | null, answered: read(ANSWERED_KEY) === '1' })
 
   function answer() {
     autostart.answered = true
-    localStorage.setItem(ANSWERED_KEY, '1')
+    write(ANSWERED_KEY, '1')
   }
 </script>
 

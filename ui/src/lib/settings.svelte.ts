@@ -1,6 +1,8 @@
 // User settings. Stored in the browser for now; will move to the core's
 // config once the API exists (the core is the source of truth then).
 
+import { read, write } from './stored'
+
 export type Insulation = 'poor' | 'average' | 'good'
 export type BoundaryKind = 'outdoor' | 'unheated' | 'heated'
 export type Face = 'wall' | 'floor' | 'ceiling'
@@ -73,13 +75,13 @@ const KEY = 'hashheater.settings.v1'
 
 function load(): Settings {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = read(KEY)
     if (raw) {
       const s = JSON.parse(raw)
       return { ...DEFAULTS, ...s, room: { ...DEFAULTS.room, ...s.room }, surroundings: { ...DEFAULTS.surroundings, ...s.surroundings }, boundaries: s.boundaries ?? [] }
     }
   } catch {
-    // ignore corrupt or unavailable storage
+    // damaged: start with the defaults
   }
   return structuredClone(DEFAULTS)
 }
@@ -87,11 +89,7 @@ function load(): Settings {
 export const settings = $state<Settings>(load())
 
 export function saveSettings() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(settings))
-  } catch {
-    // storage unavailable (private mode) — settings live for this session only
-  }
+  write(KEY, JSON.stringify(settings))
 }
 
 // Model presets — must match crates/core/src/physics.rs.

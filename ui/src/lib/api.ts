@@ -3,6 +3,7 @@
 // (`hashheater token` prints it).
 
 import type { Boundary, Construction, Insulation, Settings, Surroundings } from './settings.svelte'
+import { read, write } from './stored'
 import type { GuardLimits, WorkloadMode, WorkloadStatus } from './types'
 
 declare global {
@@ -15,23 +16,14 @@ const TOKEN_KEY = 'hashheater.token'
 
 export function getToken(): string | null {
   if (window.__HASHHEATER_TOKEN__) return window.__HASHHEATER_TOKEN__
-  try {
-    return localStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
-  }
+  return read(TOKEN_KEY)
 }
 
 /** True when the token came from the desktop app (nothing to paste). */
 export const tokenFromApp = () => Boolean(window.__HASHHEATER_TOKEN__)
 
 export function setToken(token: string) {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token.trim())
-    else localStorage.removeItem(TOKEN_KEY)
-  } catch {
-    // storage unavailable
-  }
+  write(TOKEN_KEY, token.trim() || null)
 }
 
 export class ApiError extends Error {

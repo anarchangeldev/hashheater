@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { read, write } from './stored'
   import type { DeviceSample, Snapshot } from './types'
 
   let { snap }: { snap: Snapshot | null } = $props()
@@ -18,7 +19,7 @@
   let open: Record<string, boolean> = $state(remembered())
   function remembered() {
     try {
-      return JSON.parse(localStorage.getItem(STORE) ?? '{}') ?? {}
+      return JSON.parse(read(STORE) ?? '{}') ?? {}
     } catch {
       return {} // damaged: start with the usual ones
     }
@@ -28,7 +29,7 @@
     const now = (e.currentTarget as HTMLDetailsElement).open
     if (now === isOpen(d, kind)) return
     open[`${d.id}/${kind}`] = now
-    localStorage.setItem(STORE, JSON.stringify(open))
+    write(STORE, JSON.stringify(open))
   }
   const fmt = (v: number, unit: string) => `${unit === 'RPM' || unit === '%' ? Math.round(v) : v.toFixed(1)} ${unit}`
   const LABEL: Record<string, string> = { temperature: 'Temperatures', fan: 'Fans', control: 'Fan control', power: 'Power', voltage: 'Voltages', load: 'Load', clock: 'Clocks', factor: 'Other', data: 'Data', throughput: 'Throughput' }
