@@ -138,11 +138,21 @@ class Form {
     clearTimeout(this.#timer)
     // An emptied number is not a change: the saved value comes back, and
     // the other fields are saved as usual.
-    if (e?.target instanceof HTMLInputElement && e.target.type === 'number' && e.target.value.trim() === '') {
-      Object.assign(settings, refill(shown(), this.#loaded ?? DEFAULTS))
-      saveSettings()
-    }
+    if (e?.target instanceof HTMLInputElement && e.target.type === 'number' && e.target.value.trim() === '') this.#fillIn()
     this.#timer = setTimeout(() => this.push(), 400)
+  }
+
+  #fillIn() {
+    Object.assign(settings, refill(shown(), this.#loaded ?? DEFAULTS))
+    saveSettings()
+  }
+
+  /** The page goes away: save at once, also what is in a field nobody left. */
+  flush = () => {
+    if (!this.live || !this.core) return
+    clearTimeout(this.#timer)
+    this.#fillIn()
+    return this.push()
   }
 
   /** Put these settings back to the defaults. */
