@@ -421,6 +421,12 @@ pub struct WorkloadEvent {
 
 pub type SharedWorkload = Arc<Mutex<WorkloadManager>>;
 
+/// Some device of this kind reports a temperature (what a workload that
+/// heats it needs before it may run).
+pub(crate) fn has_temp(devices: &[DeviceSample], kind: DeviceKind) -> bool {
+    devices.iter().any(|d| d.kind == kind && d.temp_c.is_some_and(|t| t.value.is_finite()))
+}
+
 /// Baseline heat follows idle power with this time constant, s.
 const BASELINE_TAU_S: f64 = 30.0;
 
@@ -668,14 +674,12 @@ impl WorkloadManager {
             self.pending_resume = None;
         }
         // Can each mode run here at all? Known even while off, so UIs can say so.
-        let has_temp =
-            |k: &DeviceKind| devices.iter().any(|d| d.kind == *k && d.temp_c.is_some_and(|t| t.value.is_finite()));
         self.blocked = self
             .slots
             .iter()
             .filter_map(|(m, w)| {
-                let k = w.heats().iter().find(|k| !has_temp(k))?;
-                Some((*m, Blocked { code: guard::missing_code(*k), message: guard::missing_message(*k) }))
+                let k = w.heats().iter().copied().find(|k| !has_temp(devices, *k))?;
+                Some((*m, Blocked { code: guard::missing_code(k), message: guard::missing_message(k) }))
             })
             .collect();
         let age = self.last_tick.map(|t| now.saturating_duration_since(t)).unwrap_or_default();
