@@ -37,6 +37,10 @@ and corrections are range-checked and rate-limited. With a fleet password
 this name matching is off: heat and corrections then come only from machines
 that have the password.
 
+The log (`hashheater.log` in the data folder) stays on this machine, readable
+by its user only. It names other machines and their addresses, never the
+token, the fleet password or a wallet.
+
 The forecast other machines and /metrics get is computed without people
 and the cat, so their heat can't be worked out from it. The room
 temperature itself (and its history) still rises a little faster with

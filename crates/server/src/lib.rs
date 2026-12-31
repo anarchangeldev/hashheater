@@ -48,6 +48,7 @@ pub mod fleet_link;
 pub mod join;
 pub mod lan;
 pub mod link;
+mod log;
 pub mod room_sync;
 pub mod security;
 

@@ -276,6 +276,8 @@ impl Hub {
                 } else {
                     tracing::info!("fleet link to {} (restarted)", h.name);
                 }
+            } else {
+                tracing::info!("fleet link to {} is up", h.name);
             }
             let replaced =
                 l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });

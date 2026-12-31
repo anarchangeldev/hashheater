@@ -49,6 +49,11 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         Some(h) => (Some(h.join("config")), Some(h.join("data"))),
         None => (config::config_dir(), config::data_dir()),
     };
+    // One log per process, so not for instances with a home of their own.
+    if let (None, Some(dir)) = (&opts.home, &data_dir) {
+        crate::log::start(&dir.join(if opts.sim { "hashheater-sim.log" } else { "hashheater.log" }));
+        tracing::info!("HashHeater {} starts", env!("CARGO_PKG_VERSION"));
+    }
     let (settings, reset) = Settings::load(config_dir.as_ref().map(|d| d.join("config.json")))?;
     if !reset.is_empty() {
         tracing::warn!("config.json made no sense in: {}. Those are back at their defaults; the file as it was is kept as config.unrepaired.json", reset.join(", "));
