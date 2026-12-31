@@ -208,6 +208,9 @@
             </span>
             <button class={['cat-toggle', { on: snap.room.activity.cat }]} disabled={activityBusy} onclick={() => toggleActivity('cat')} aria-label="Cat in the room" title={snap.room.activity.cat ? 'Cat counted in the model — click to remove' : 'Is the cat here? (it counts, a little)'}>🐈</button>
           </div>
+          {#if snap.room.activity.space_heater && snap.room.current_c > snap.room.target_c + 1}
+            <div class="small muted">The room is estimated well above the target, but the space heater is still counted as on. If it isn't running, turn it off here.</div>
+          {/if}
           {#if snap.room.activity.cat}
             <div class="small cat-line">🐈 Cat +{Math.round(watts('cat'))} W (counted in the model)</div>
           {/if}
