@@ -56,6 +56,7 @@ pub mod join;
 pub mod lan;
 pub mod link;
 mod log;
+pub mod mqtt;
 pub mod room_sync;
 pub mod security;
 
