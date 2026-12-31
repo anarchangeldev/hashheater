@@ -338,7 +338,7 @@ fn apply_update(state: &mut Value, mut update: Vec<Value>) {
     }
 }
 
-/// What the client uses for folding.
+/// What the client uses for folding, or will once Science is on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Resources {
     pub cpus: bool,
@@ -465,23 +465,46 @@ fn parse_eta(s: &str) -> Option<f64> {
     any.then_some(total)
 }
 
+/// What the client's groups are set to fold on.
+fn resources(groups: &[&Value], info: &Value) -> Resources {
+    let supported = |id: &str| info["gpus"][id]["supported"].as_bool().unwrap_or(false);
+    let gpus = |g: &Value| {
+        g["gpus"]
+            .as_object()
+            .is_some_and(|m| m.iter().any(|(id, v)| v["enabled"].as_bool().unwrap_or(false) && supported(id)))
+    };
+
+    Resources { cpus: groups.iter().any(|g| g["cpus"].as_u64().unwrap_or(0) > 0), gpus: groups.iter().any(|g| gpus(g)) }
+}
+
+/// What folds once `change` (from [`resource_config`]) is made: Science makes
+/// it when it is turned on. While the client folds, also what it uses now.
+fn planned_resources(state: &Value, change: Option<&Value>) -> Resources {
+    let view = summarize(state);
+    let Some(change) = change.and_then(|c| c["groups"].as_object()) else { return view.resources };
+    let config = |(name, new): (&String, &Value)| {
+        let mut c = state["groups"][name]["config"].clone();
+        for (k, v) in new.as_object().into_iter().flatten() {
+            c[k] = v.clone();
+        }
+        c
+    };
+    let groups: Vec<Value> = change.iter().map(config).collect();
+    let planned = resources(&groups.iter().collect::<Vec<_>>(), &state["info"]);
+
+    Resources {
+        cpus: planned.cpus || view.folding && view.resources.cpus,
+        gpus: planned.gpus || view.folding && view.resources.gpus,
+    }
+}
+
 fn summarize(state: &Value) -> ClientView {
     let info = &state["info"];
     let groups: Vec<&Value> =
         state["groups"].as_object().map(|g| g.values().map(|g| &g["config"]).collect()).unwrap_or_default();
     // Before 8.3 settings lived in the top-level config.
     let groups = if groups.is_empty() { vec![&state["config"]] } else { groups };
-    let supported = |id: &str| info["gpus"][id]["supported"].as_bool().unwrap_or(false);
-    let mut resources = Resources::default();
-    let mut folding = false;
-    for g in &groups {
-        let paused = g["paused"].as_bool().unwrap_or(true);
-        folding |= !paused;
-        resources.cpus |= g["cpus"].as_u64().unwrap_or(0) > 0;
-        resources.gpus |= g["gpus"]
-            .as_object()
-            .is_some_and(|m| m.iter().any(|(id, v)| v["enabled"].as_bool().unwrap_or(false) && supported(id)));
-    }
+    let folding = groups.iter().any(|g| !g["paused"].as_bool().unwrap_or(true));
     let units = state["units"].as_array().map(Vec::as_slice).unwrap_or_default();
     let running: Vec<&Value> =
         units.iter().filter(|u| u["state"] == "RUN" && u.get("pause_reason").is_none_or(Value::is_null)).collect();
@@ -569,7 +592,7 @@ fn summarize(state: &Value) -> ClientView {
     ClientView {
         version: info["version"].as_str().unwrap_or_default().to_string(),
         folding,
-        resources,
+        resources: resources(&groups, info),
         ppd,
         progress: main.and_then(|u| u["wu_progress"].as_f64()),
         eta_s: main.and_then(|u| u["eta"].as_str()).and_then(parse_eta),
@@ -780,7 +803,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
             return Err("Folding@home client went silent".into());
         }
         let have_state = state.get("info").is_some();
-        let view = if have_state { summarize(&state) } else { ClientView::default() };
+        let mut view = if have_state { summarize(&state) } else { ClientView::default() };
         let mut g = shared.lock();
         g.connected = have_state;
         if !have_state {
@@ -799,7 +822,8 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         let exiting = g.exit;
         let client_team = view.team;
         let science_on = g.started;
-        let resources = if science_on && !exiting { resource_config(&state, g.settings.devices) } else { None };
+        let change = resource_config(&state, g.settings.devices);
+        view.resources = planned_resources(&state, change.as_ref());
         g.view = view;
         match action {
             Action::Fold if due(last_fold) => {
@@ -843,7 +867,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
             team_joined = true;
         }
         // CPU / GPU choice: while Science is on, at most every RESEND.
-        if let Some(r) = resources {
+        if let Some(r) = change.filter(|_| science_on && !exiting) {
             let again = last_resources.as_ref().is_none_or(|(v, t)| *v != r || now.duration_since(*t) >= RESEND);
             if again {
                 send(ws, &clock.config_cmd(r.clone()))?;
@@ -1405,17 +1429,22 @@ mod tests {
 
     /// A fake fah-client: sends the state, applies fold/pause, reports commands.
     fn fake_client(paused: bool) -> (SocketAddr, mpsc::Receiver<Value>) {
+        let mut state = initial();
+        state["groups"][""]["config"]["paused"] = json!(paused);
+
+        fake_client_in(state)
+    }
+
+    fn fake_client_in(state: Value) -> (SocketAddr, mpsc::Receiver<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
-                let tx = tx.clone();
+                let (tx, state) = (tx.clone(), state.clone());
                 std::thread::spawn(move || {
                     let mut ws = tungstenite::accept(stream).unwrap();
-                    let mut state = initial();
-                    state["groups"][""]["config"]["paused"] = json!(paused);
                     ws.send(tungstenite::Message::Text(state.to_string().into())).unwrap();
                     while let Ok(msg) = ws.read() {
                         let Ok(t) = msg.to_text() else { continue };
@@ -1466,6 +1495,36 @@ mod tests {
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
         w.stop();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
+    }
+
+    /// A client just installed folds on nothing yet: Science sets that up, so
+    /// it must be possible to turn it on.
+    #[test]
+    fn a_client_with_nothing_set_can_be_turned_on() {
+        let mut fresh = initial();
+        fresh["groups"][""]["config"] = json!({ "paused": true, "cpus": 0, "gpus": {} });
+        let (addr, rx) = fake_client_in(fresh);
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        assert_eq!(w.heats(), &[DeviceKind::Cpu, DeviceKind::Gpu], "what it will heat");
+        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        let config = rx.iter().find(|c| c["cmd"] == "config" && !c["config"]["groups"].is_null()).unwrap();
+        assert_eq!(config["config"]["groups"][""]["cpus"], 15);
+    }
+
+    #[test]
+    fn needs_only_the_temperature_of_what_will_fold() {
+        let mut s = initial();
+        let choice = |s: &Value, d: FoldDevices| planned_resources(s, resource_config(s, d).as_ref());
+        s["groups"][""]["config"]["paused"] = json!(true);
+        assert_eq!(choice(&s, FoldDevices::Cpu), Resources { cpus: true, gpus: false });
+        assert_eq!(choice(&s, FoldDevices::Gpu), Resources { cpus: false, gpus: true });
+        // Folding already: both, until the client has switched over.
+        s["groups"][""]["config"]["paused"] = json!(false);
+        assert_eq!(choice(&s, FoldDevices::Cpu), Resources { cpus: true, gpus: true });
+        // The client's own choice stays what it is.
+        s["groups"][""]["config"]["cpus"] = json!(0);
+        assert_eq!(choice(&s, FoldDevices::Client), Resources { cpus: false, gpus: true });
     }
 
     #[test]
