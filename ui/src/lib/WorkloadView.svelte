@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError, getConfig, getToken, setWorkload, startProvider, updateConfig, type CoreConfig } from './api'
+  import { ApiError, getConfig, getToken, setWorkload, startProvider, patchConfig, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
   import ScienceSetup from './ScienceSetup.svelte'
@@ -153,7 +153,7 @@
     if (!core?.workload) return
     message = ''
     try {
-      core = await updateConfig((c) => ({ ...c, workload: { ...c.workload!, on_start: v } }))
+      core = await patchConfig({ workload: { on_start: v } })
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
     }
@@ -164,8 +164,7 @@
     saved = ''
     message = ''
     try {
-      const g = { ...limits }
-      core = await updateConfig((c) => ({ ...c, workload: { ...(c.workload ?? { intensity_pct: 30, cpu_threads: null }), guard: g } }))
+      core = await patchConfig({ workload: { guard: limits } })
       saved = 'Saved.'
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)

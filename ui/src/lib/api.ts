@@ -241,11 +241,9 @@ export const putMining = async (m: MiningConfig): Promise<MiningConfig> =>
   (await call('PUT', '/api/workload/mining', m)).json()
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
-export const putConfig = async (c: CoreConfig): Promise<CoreConfig> => (await call('PUT', '/api/config', c)).json()
-/** Change one part of the config on top of the core's current one, so an
- * older copy held by a page never writes back the room or other settings. */
-export const updateConfig = async (change: (c: CoreConfig) => CoreConfig): Promise<CoreConfig> =>
-  putConfig(change(await getConfig()))
+/** Change only the fields named, e.g. `{ workload: { on_start: 'resume' } }`;
+ * the core keeps everything else as it is now. A list is one value. */
+export const patchConfig = async (change: unknown): Promise<CoreConfig> => (await call('PATCH', '/api/config', change)).json()
 export interface FleetStatus {
   enabled: boolean
   listening: string[]

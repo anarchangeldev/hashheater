@@ -1,4 +1,4 @@
-// Three-way merge of plain JSON, for saving a page that may show old values.
+// Comparing plain JSON, for saving only what a page edited.
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -11,19 +11,16 @@ export function same(a: unknown, b: unknown): boolean {
 }
 
 /**
- * `now` with only what was edited: the differences between `loaded` (what the
- * page started from) and `edited`. Whatever changed elsewhere meanwhile
- * stays. A list (the walls) counts as one value.
+ * What `edited` changes in `loaded` (what the page started from): only the
+ * fields that differ, nested like the original; `undefined` when nothing
+ * does. A list (the walls) counts as one value.
  */
-export function mergeEdits<T>(loaded: T, edited: T, now: T): T {
-  if (isObject(loaded) && isObject(edited) && isObject(now)) {
-    const out: Record<string, unknown> = { ...now }
-    for (const k of new Set([...Object.keys(loaded), ...Object.keys(edited)])) {
-      const v = mergeEdits<unknown>(loaded[k], edited[k], now[k])
-      if (v === undefined) delete out[k]
-      else out[k] = v
-    }
-    return out as T
+export function edits(loaded: unknown, edited: unknown): unknown {
+  if (!isObject(loaded) || !isObject(edited)) return same(loaded, edited) ? undefined : edited
+  const out: Record<string, unknown> = {}
+  for (const k of Object.keys(edited)) {
+    const v = edits(loaded[k], edited[k])
+    if (v !== undefined) out[k] = v
   }
-  return same(loaded, edited) ? now : edited
+  return Object.keys(out).length ? out : undefined
 }

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, updateConfig, getWeather, patchRoom, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
+  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, patchConfig, setToken, toCore, tokenFromApp, getWeather, patchRoom, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Settings, type Side } from './settings.svelte'
-  import { mergeEdits, same } from './merge'
+  import { edits, same } from './merge'
 
   import RoomBox from './RoomBox.svelte'
   import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
@@ -256,18 +256,32 @@
   async function saveWeather(w: WeatherConfig) {
     placeMsg = ''
     try {
-      core = await updateConfig((c) => ({ ...c, weather: w }))
+      core = await patchConfig({ weather: w })
       setTimeout(loadWeather, 3000)
     } catch (e) {
       placeMsg = e instanceof Error ? e.message : String(e)
     }
   }
 
+  // The settings this page started from; only what differs from them is saved.
+  let loaded: Settings | null = null
+  /** Show the core's settings. A field typed in since `sent` stays as typed. */
+  function adopt(fresh: CoreConfig, sent?: Settings) {
+    const asSaved = (s: Settings) => fromCore(toCore(s, fresh))
+    const now = asSaved($state.snapshot(settings) as Settings)
+    const was = sent && asSaved(sent)
+    core = fresh
+    loaded = fromCore(fresh)
+    for (const k of Object.keys(loaded) as (keyof Settings)[]) {
+      if (was && !same(now[k], was[k])) continue
+      if (!same(now[k], loaded[k])) Object.assign(settings, { [k]: loaded[k] })
+    }
+    saveSettings()
+  }
+
   async function loadFromCore() {
     try {
-      core = await getConfig()
-      Object.assign(settings, fromCore(core))
-      saveSettings()
+      adopt(await getConfig())
     } catch {
       core = null
     }
@@ -282,11 +296,7 @@
     if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return
     try {
       const fresh = await getConfig()
-      if (JSON.stringify(fresh) !== JSON.stringify(core)) {
-        core = fresh
-        Object.assign(settings, fromCore(fresh))
-        saveSettings()
-      }
+      if (!same(fresh, core)) adopt(fresh)
     } catch {
       // offline for a moment: keep what's shown
     }
@@ -312,19 +322,8 @@
     if (live && !core) loadFromCore()
   })
 
-  /** Show what changed elsewhere; what's being typed right now stays. */
-  function showSaved(edited: CoreConfig, saved: CoreConfig) {
-    const typed = toCore($state.snapshot(settings) as Settings, saved)
-    const shown = fromCore(typed)
-    const next = fromCore(mergeEdits(edited, typed, saved))
-    for (const k of Object.keys(next) as (keyof Settings)[]) {
-      if (!same(shown[k], next[k])) Object.assign(settings, { [k]: next[k] })
-    }
-    saveSettings()
-  }
-
   async function push() {
-    if (!live || !core) {
+    if (!live || !core || !loaded) {
       saveState = 'local'
       return
     }
@@ -334,13 +333,15 @@
     }
     saveState = 'saving'
     try {
-      // Send only what was edited here, on top of the core's latest: another
-      // window or another machine may have changed the rest meanwhile.
-      const edited = toCore($state.snapshot(settings) as Settings, core)
-      const fresh = await getConfig().catch(() => core!)
-      const saved = await putConfig(mergeEdits(toCore(fromCore(core), core), edited, fresh))
-      core = saved
-      showSaved(edited, saved)
+      // Only what was edited here: the core keeps the rest as it is now,
+      // whatever another window or machine changed meanwhile.
+      const sent = $state.snapshot(settings) as Settings
+      const change = edits(toCore(loaded, core), toCore(sent, core))
+      if (change === undefined) {
+        saveState = 'idle'
+        return
+      }
+      adopt(await patchConfig(change), sent)
       saveState = 'saved'
       clearTimeout(flash)
       flash = setTimeout(() => (saveState = 'idle'), 1500)
@@ -354,11 +355,15 @@
     }
   }
 
-  function changed() {
+  function changed(e?: Event) {
     lastEdit = Date.now()
     saveSettings()
     clearTimeout(timer)
-    timer = setTimeout(push, 400)
+    // A number is saved once it is typed whole (Enter, or leaving the
+    // field): "3" on the way to "3.6" would be a different room, and what
+    // the room learned would start over.
+    const halfTyped = e?.type === 'input' && e.target instanceof HTMLInputElement && e.target.type === 'number'
+    if (!halfTyped) timer = setTimeout(push, 400)
   }
 
   function saveToken() {

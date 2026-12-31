@@ -5,7 +5,7 @@
     getConfig,
     getScienceStatus,
     getToken,
-    updateConfig,
+    patchConfig,
     startProvider,
     type CoreConfig,
     type FoldingDetails,
@@ -138,7 +138,7 @@
       return
     }
     try {
-      core = await updateConfig((c) => ({ ...c, workload: { ...c.workload!, folding: { ...(c.workload?.folding ?? form), devices: d } } }))
+      core = await patchConfig({ workload: { folding: { devices: d } } })
       devMsg = d === 'client' ? 'Saved.' : 'Saved — the client follows within a few seconds while Science is on.'
     } catch (e) {
       devMsg = e instanceof ApiError ? e.message : String(e)
@@ -160,10 +160,9 @@
     }
     busy = true
     try {
-      core = await updateConfig((c) => ({
-        ...c,
-        workload: { ...c.workload!, folding: { ...form, user: form.user.trim(), passkey: form.passkey.trim(), team } },
-      }))
+      // Who folds; what folds has its own switch above.
+      const { devices: _, ...who } = form
+      core = await patchConfig({ workload: { folding: { ...who, user: form.user.trim(), passkey: form.passkey.trim(), team } } })
       if (core.workload?.folding) form = { ...core.workload.folding }
       saved = 'Saved.'
     } catch (e) {
