@@ -36,6 +36,9 @@ export class ApiError extends Error {
 /** What went wrong, in words. */
 export const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+/** Saves wait for each other, so one without an answer must not hold up the rest. */
+const TIME_LIMIT_MS = 20_000
+
 async function call(method: string, path: string, body?: unknown, needsToken = method !== 'GET'): Promise<Response> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
@@ -44,7 +47,15 @@ async function call(method: string, path: string, body?: unknown, needsToken = m
     if (!token) throw new ApiError(401, 'Add the API token in Settings first.')
     headers.authorization = `Bearer ${token}`
   }
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    keepalive: method !== 'GET', // a change is sent even if the page closes now
+    signal: AbortSignal.timeout(TIME_LIMIT_MS),
+  }).catch((e) => {
+    throw e?.name === 'TimeoutError' ? new Error("HashHeater didn't answer in time.") : e
+  })
   if (res.status === 401) throw new ApiError(401, "That isn't this machine's API token. Paste the right one in Settings.")
   if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText)
   return res

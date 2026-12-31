@@ -67,7 +67,8 @@
   $effect(() => form.follow(live, demo))
 </script>
 
-<svelte:window onhashchange={onHash} />
+<svelte:document onvisibilitychange={() => document.hidden && form.flush()} />
+<svelte:window onhashchange={onHash} onpagehide={form.flush} />
 
 <main>
   <header>

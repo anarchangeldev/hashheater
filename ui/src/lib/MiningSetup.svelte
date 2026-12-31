@@ -44,7 +44,8 @@
   let said = $state<{ by: 'table' | 'profiles' | 'options'; ok: boolean; text: string } | null>(null)
   let open = $state<string | null>(null)
   /** Open on another machine: the core takes a mining setup only from its own. */
-  let remote = $state(false)
+  let remote = $state(true)
+  let remoteKnown = false
 
   // The setup as the core has it; only what differs from it is saved.
   let loaded = $state.raw<MiningConfig | null>(null)
@@ -56,14 +57,26 @@
   const waiting = $derived(cfg !== null && loaded !== null && unsaved($state.snapshot(cfg) as MiningConfig, loaded))
 
   let loadError = $state('')
+  let loading = false
   async function load() {
+    if (loading) return
+    loading = true
     try {
-      const [c, fleet] = await Promise.all([getMining(), getFleet()])
-      remote = !fleet.can_change
+      const c = await getMining()
       adopt(c)
       loadError = ''
     } catch (e) {
       loadError = why(e)
+    } finally {
+      loading = false
+    }
+  }
+  async function findOutWhose() {
+    try {
+      remote = !(await getFleet()).can_change
+      remoteKnown = true
+    } catch {
+      // asked again; until then it counts as another machine's
     }
   }
   async function refresh() {
@@ -78,6 +91,7 @@
     return poll(() => {
       // Until it came: later it must not replace what is being edited.
       if (!cfg) load()
+      if (!remoteKnown) findOutWhose()
       refresh()
     }, 5000)
   })

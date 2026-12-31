@@ -145,6 +145,7 @@
 {/snippet}
 
 <div class="fleet">
+  {#if live && failed && view}<p class="err small" role="alert">The fleet couldn't be refreshed: {failed}. Trying again…</p>{/if}
   {#if !live}
     <section class="card empty">
       <h3>🌐 Fleet</h3>

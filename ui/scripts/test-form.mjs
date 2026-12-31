@@ -93,6 +93,17 @@ await test('the page shows what the core holds', () => {
   assert.deepEqual(settings.pc, core.heat, 'also in a browser that never saw this machine')
 })
 
+await test('what is typed in a field that is never left is saved when the page goes away', async () => {
+  settings.target_c = 22 // typed, but no `change` yet
+  settings.space_heater_w = null // and one just emptied
+  await form.flush()
+  assert.deepEqual(sent, [{ room: { target_c: 22 } }])
+  assert.equal(settings.space_heater_w, 2000)
+  await form.flush()
+  assert.equal(sent.length, 1, 'nothing new, nothing sent')
+  sent = []
+})
+
 await test('only what was edited is sent', async () => {
   settings.target_c = 23
   await form.push()
