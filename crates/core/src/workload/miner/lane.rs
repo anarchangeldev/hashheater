@@ -31,6 +31,32 @@ pub(super) fn strip_ansi(s: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// Read what a miner prints into the tail, secrets masked, until it ends.
+pub(super) fn read_output(r: impl Read, shared: &Mutex<Shared>, secrets: &[String]) {
+    let mut r = std::io::BufReader::new(r);
+    let mut buf = Vec::new();
+    // Miners redraw lines with \r; split on both.
+    loop {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&buf);
+        for part in text.split('\r') {
+            let line = mask(part, secrets);
+            if line.is_empty() {
+                continue;
+            }
+            let mut s = lock(shared);
+            if s.tail.len() >= TAIL_LINES {
+                s.tail.pop_front();
+            }
+            s.tail.push_back(line);
+        }
+    }
+}
+
 pub(super) const TAIL_LINES: usize = 40;
 pub(super) const API_EVERY: Duration = Duration::from_secs(2);
 pub(super) const API_TIMEOUT: Duration = Duration::from_millis(800);
@@ -360,30 +386,9 @@ impl MinerWorkload {
         for r in readers.into_iter().flatten() {
             let shared = Arc::clone(&self.shared);
             let secrets = secrets.clone();
-            let _ = std::thread::Builder::new().name("miner-output".into()).spawn(move || {
-                let mut r = std::io::BufReader::new(r);
-                let mut buf = Vec::new();
-                // Miners redraw lines with \r; split on both.
-                loop {
-                    buf.clear();
-                    match r.read_until(b'\n', &mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(_) => {}
-                    }
-                    let text = String::from_utf8_lossy(&buf);
-                    for part in text.split('\r') {
-                        let line = mask(part, &secrets);
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let mut s = lock(&shared);
-                        if s.tail.len() >= TAIL_LINES {
-                            s.tail.pop_front();
-                        }
-                        s.tail.push_back(line);
-                    }
-                }
-            });
+            let _ = std::thread::Builder::new()
+                .name("miner-output".into())
+                .spawn(move || read_output(r, &shared, &secrets));
         }
     }
 
