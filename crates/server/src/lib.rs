@@ -34,6 +34,7 @@ mod embedded;
 pub mod engine;
 pub mod fleet;
 pub mod lan;
+pub mod link;
 pub mod security;
 
 /// Where the dashboard files come from.

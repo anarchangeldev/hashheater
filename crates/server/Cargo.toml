@@ -19,6 +19,8 @@ if-addrs = "0.13"
 mdns-sd = "0.13"
 ureq = { version = "3", default-features = false, features = ["json"] }
 anyhow = "1"
+argon2 = "0.6"
+snow = "0.10.3"
 axum = { version = "0.8", features = ["ws"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
