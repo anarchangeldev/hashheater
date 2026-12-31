@@ -9,7 +9,7 @@
 
   let { live }: { live: boolean } = $props()
   // Another fixed temperature would make the room forget what it learned.
-  const byWeather = $derived(form.core?.weather?.enabled ?? false)
+  const byWeather = $derived(form.core?.weather.enabled ?? false)
 
   // Room scan import (RoomPlan JSON). Parsed here in the page; nothing is uploaded.
   let scan = $state<ScanResult | null>(null)

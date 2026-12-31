@@ -58,8 +58,6 @@
     try {
       const [c, fleet] = await Promise.all([getMining(), getFleet()])
       remote = !fleet.can_change
-      c.gaming ??= { enabled: true, detect_libraries: true, programs: [], ignore: [], resume_after_s: 60 }
-      c.prices.account_stats ??= false
       adopt(c)
       loadError = ''
     } catch (e) {
@@ -412,30 +410,28 @@
             <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
           </div>
         </fieldset>
-        {#if cfg.gaming}
-          <fieldset>
-            <legend>Gaming</legend>
-            <label class="row"><input type="checkbox" bind:checked={cfg.gaming.enabled} /> Pause mining while a game runs</label>
-            {#if cfg.gaming.enabled}
-              <label class="row"><input type="checkbox" bind:checked={cfg.gaming.detect_libraries} /> Recognise games from Steam, Epic, GOG, Xbox, EA, Ubisoft and Riot by where they are installed</label>
-              <label class="form tall-label">
-                <span>Also these programs<br /><small class="muted">one name per line, e.g. cs2.exe</small></span>
-                <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.programs = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
-              </label>
-              <label class="form tall-label">
-                <span>Never these<br /><small class="muted">a launcher that sits in a games folder</small></span>
-                <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.ignore = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
-              </label>
-              <div class="form small-form">
-                <label><span>Resume after the game closes</span><input type="number" min="0" max="3600" bind:value={cfg.gaming.resume_after_s} /> <span class="muted">s</span></label>
-              </div>
-            {/if}
-            <p class="muted small">
-              HashHeater only looks at program names and paths every few seconds and only stops its own miner — nothing on
-              your system, your graphics card or your games is changed.
-            </p>
-          </fieldset>
-        {/if}
+        <fieldset>
+          <legend>Gaming</legend>
+          <label class="row"><input type="checkbox" bind:checked={cfg.gaming.enabled} /> Pause mining while a game runs</label>
+          {#if cfg.gaming.enabled}
+            <label class="row"><input type="checkbox" bind:checked={cfg.gaming.detect_libraries} /> Recognise games from Steam, Epic, GOG, Xbox, EA, Ubisoft and Riot by where they are installed</label>
+            <label class="form tall-label">
+              <span>Also these programs<br /><small class="muted">one name per line, e.g. cs2.exe</small></span>
+              <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg) cfg.gaming.programs = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
+            </label>
+            <label class="form tall-label">
+              <span>Never these<br /><small class="muted">a launcher that sits in a games folder</small></span>
+              <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg) cfg.gaming.ignore = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
+            </label>
+            <div class="form small-form">
+              <label><span>Resume after the game closes</span><input type="number" min="0" max="3600" bind:value={cfg.gaming.resume_after_s} /> <span class="muted">s</span></label>
+            </div>
+          {/if}
+          <p class="muted small">
+            HashHeater only looks at program names and paths every few seconds and only stops its own miner — nothing on
+            your system, your graphics card or your games is changed.
+          </p>
+        </fieldset>
       </div>
 
       <button class="primary" onclick={() => save()} disabled={busy}>Save mining setup</button> <span class="ok small">{saved}</span>

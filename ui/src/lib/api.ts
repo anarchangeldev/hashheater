@@ -53,21 +53,22 @@ async function call(method: string, path: string, body?: unknown, needsToken = m
 // Mirrors crates/core/src/config.rs.
 export interface CoreConfig {
   room: {
-    name?: string
+    name: string
+    /** Left out when it isn't. */
     away?: boolean
     geometry: { width_m: number; length_m: number; height_m: number }
     insulation: Insulation
     construction: Construction
     base_c: number
     target_c: number
-    boundaries?: Boundary[]
-    surroundings?: Surroundings
-    space_heater_w?: number
+    boundaries: Boundary[]
+    surroundings: Surroundings
+    space_heater_w: number
   }
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
-  weather?: WeatherConfig
-  room_sensor?: { sensor_id: string | null; offset_c?: number; calibrations?: number }
+  weather: WeatherConfig
+  room_sensor: { sensor_id: string | null }
   workload?: {
     intensity_pct: number
     cpu_threads: number | null
@@ -131,11 +132,11 @@ export interface MiningConfig {
   switching: 'manual' | 'auto'
   selected: string | null
   auto: { min_minutes: number; min_gain_pct: number; subtract_power: boolean }
-  prices: { enabled: boolean; refresh_min: number; account_stats?: boolean }
+  prices: { enabled: boolean; refresh_min: number; account_stats: boolean }
   /** A second miner on the processor (CPU-only profiles). */
   cpu_lane: { enabled: boolean; switching: 'manual' | 'auto'; selected: string | null }
   /** Pause while a game runs. */
-  gaming?: GamePause
+  gaming: GamePause
 }
 export interface GamePause {
   enabled: boolean
@@ -414,7 +415,7 @@ export const observeRoom = async (temp_c: number): Promise<void> => {
 export function fromCore(c: CoreConfig): Settings {
   return {
     room: { ...c.room.geometry },
-    room_name: c.room.name ?? '',
+    room_name: c.room.name,
     room_away: c.room.away ?? false,
     insulation: c.room.insulation,
     construction: c.room.construction,
@@ -422,10 +423,10 @@ export function fromCore(c: CoreConfig): Settings {
     target_c: c.room.target_c,
     price_per_kwh: c.electricity.price_per_kwh,
     currency: c.electricity.currency,
-    boundaries: (c.room.boundaries ?? []).map((b) => ({ ...b })),
-    surroundings: { outdoor_c: 5, unheated_c: 10, heated_c: 20, air_changes_per_h: 0.5, ...c.room.surroundings },
-    space_heater_w: c.room.space_heater_w ?? 2000,
-    room_sensor_id: c.room_sensor?.sensor_id ?? null,
+    boundaries: c.room.boundaries.map((b) => ({ ...b })),
+    surroundings: { ...c.room.surroundings },
+    space_heater_w: c.room.space_heater_w,
+    room_sensor_id: c.room_sensor.sensor_id,
     pc: { ...c.heat },
   }
 }
@@ -449,6 +450,6 @@ export function toCore(s: Settings, base: CoreConfig): CoreConfig {
     },
     heat: s.pc ? { ...s.pc } : base.heat,
     electricity: { price_per_kwh: s.price_per_kwh, currency: s.currency.toUpperCase() },
-    room_sensor: { ...(base.room_sensor ?? {}), sensor_id: s.room_sensor_id },
+    room_sensor: { ...base.room_sensor, sensor_id: s.room_sensor_id },
   }
 }

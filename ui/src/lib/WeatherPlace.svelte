@@ -6,7 +6,7 @@
   let { live }: { live: boolean } = $props()
 
   // Weather: a place picked by the user; off until then.
-  const weatherCfg = $derived<WeatherConfig | null>(form.core ? (form.core.weather ?? { enabled: false, label: '', latitude: 0, longitude: 0 }) : null)
+  const weatherCfg = $derived(form.core?.weather)
   // A place that came from another machine has no name here.
   const placeName = $derived(weatherCfg ? weatherCfg.label || (weatherCfg.latitude || weatherCfg.longitude ? "Your fleet's place" : '') : '')
   let weather = $state<WeatherStatus | null>(null)
