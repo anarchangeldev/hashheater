@@ -611,7 +611,7 @@ impl Workload for MinerWorkload {
         self.cfg.heats()
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, _now: Instant) -> anyhow::Result<()> {
         let binary = self.cfg.binary.clone().unwrap_or_default();
         // Look at the binary afresh, not as it was at the last poll.
         self.binary_ok.retain(|(p, _, _)| *p != binary);
@@ -631,7 +631,7 @@ impl Workload for MinerWorkload {
 
     fn set_intensity(&mut self, _intensity: f64) {}
 
-    fn renew(&mut self, until: Instant) {
+    fn renew(&mut self, until: Instant, _now: Instant) {
         let mut s = lock(&self.shared);
         if s.child.is_some() {
             s.lease = Some(until);
@@ -672,7 +672,7 @@ impl Workload for MinerWorkload {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, _now: Instant) {
         self.ctx = (self.source)();
         let now = Instant::now();
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());

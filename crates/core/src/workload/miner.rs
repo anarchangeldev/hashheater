@@ -187,9 +187,9 @@ mod tests {
     fn missing_binary_is_reported_after_poll() {
         let c = MinerProfile { binary: Some(PathBuf::from("/definitely/not/here/miner")), ..cfg(MinerKind::SrbMiner) };
         let mut w = single(c);
-        w.poll();
+        w.poll(Instant::now());
         assert!(matches!(w.availability(), Availability::Unavailable { reason, .. } if reason.contains("not found")));
-        assert!(w.start(1.0, Instant::now() + Duration::from_secs(5)).is_err());
+        assert!(w.start(1.0, Instant::now() + Duration::from_secs(5), Instant::now()).is_err());
         assert!(!w.started());
     }
 
@@ -334,7 +334,7 @@ mod tests {
         let ctx = Arc::new(Mutex::new(two_profiles(20.0, 30.0, Switching::Auto)));
         let src = Arc::clone(&ctx);
         let mut w = MinerWorkload::new(Box::new(move || src.lock().unwrap().clone()));
-        w.poll();
+        w.poll(Instant::now());
         let st = w.handle().lock().unwrap().clone();
         assert_eq!(st.active.as_deref(), Some("b"));
         let b = st.profiles.iter().find(|p| p.id == "b").unwrap();
@@ -343,11 +343,11 @@ mod tests {
         assert!(w.take_events().is_empty(), "first pick is not a switch");
         // a becomes much better, but the 30 minutes haven't passed.
         ctx.lock().unwrap().mining.profiles[0].revenue = Revenue::Fixed { per_day: 60.0 };
-        w.poll();
+        w.poll(Instant::now());
         assert_eq!(w.handle().lock().unwrap().active.as_deref(), Some("b"));
         // Manual override: a at once, with a logged switch.
         ctx.lock().unwrap().mining.switching = Switching::Manual;
-        w.poll();
+        w.poll(Instant::now());
         assert_eq!(w.handle().lock().unwrap().active.as_deref(), Some("a"));
         let ev = w.take_events();
         assert_eq!(ev.len(), 1);
@@ -420,16 +420,16 @@ mod tests {
     #[test]
     fn a_miner_that_quits_is_started_again_not_failed() {
         let mut w = shell_mining("exit 3", no_games());
-        w.poll();
+        w.poll(Instant::now());
         let lease = Instant::now() + Duration::from_secs(60);
-        w.start(1.0, lease).unwrap();
+        w.start(1.0, lease, Instant::now()).unwrap();
         let t = Instant::now();
         while w.lanes()[0].started() {
             assert!(t.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(50));
         }
-        w.renew(Instant::now() + Duration::from_secs(60));
-        w.poll();
+        w.renew(Instant::now() + Duration::from_secs(60), Instant::now());
+        w.poll(Instant::now());
         assert!(w.started(), "mining stays on");
         assert!(!w.running());
         let ev = w.take_events();
@@ -441,7 +441,7 @@ mod tests {
         // Off clears it all.
         w.stop();
         assert!(!w.started());
-        w.poll();
+        w.poll(Instant::now());
         assert!(w.handle().lock().unwrap().restart.is_none());
     }
 
@@ -457,9 +457,9 @@ mod tests {
     #[test]
     fn a_miner_that_keeps_quitting_is_tried_again_after_30_60_and_120_seconds() {
         let mut w = shell_mining("exit 3", no_games());
-        w.poll();
+        w.poll(Instant::now());
         let mut now = Instant::now();
-        w.start(1.0, now + Duration::from_secs(3600)).unwrap();
+        w.start(1.0, now + Duration::from_secs(3600), Instant::now()).unwrap();
 
         for (attempt, wait_s) in [(1, 30), (2, 60), (3, 120)] {
             until_ended(&w);
@@ -488,16 +488,16 @@ mod tests {
         ctx.mining.profiles[0].binary = Some(bin);
         ctx.mining.profiles[0].extra_args = vec!["--run".into()];
         let mut w = MiningWorkload::new(Box::new(move || ctx.clone()));
-        w.poll();
+        w.poll(Instant::now());
 
         let now = Instant::now();
-        w.start(1.0, now + Duration::from_secs(3600)).expect("on: the lane waits for its next try");
+        w.start(1.0, now + Duration::from_secs(3600), Instant::now()).expect("on: the lane waits for its next try");
 
         assert!(w.started(), "the manager renews instead of calling start again");
         assert_eq!(w.attempts[0], 1);
         let wait = w.retry_at[0].expect("a retry is planned").saturating_duration_since(now);
         assert!((29..=30).contains(&wait.as_secs()), "{wait:?}");
-        w.renew(now + Duration::from_secs(3600));
+        w.renew(now + Duration::from_secs(3600), Instant::now());
         assert_eq!(w.attempts[0], 1, "not tried again before its time");
         w.stop();
         let _ = std::fs::remove_dir_all(dir);
@@ -506,16 +506,16 @@ mod tests {
     #[test]
     fn polling_starts_no_miner_before_the_guard_has_looked() {
         let mut w = shell_mining("exit 3", no_games());
-        w.poll();
-        w.start(1.0, Instant::now() + Duration::from_secs(3600)).unwrap();
+        w.poll(Instant::now());
+        w.start(1.0, Instant::now() + Duration::from_secs(3600), Instant::now()).unwrap();
         until_ended(&w);
         w.supervise(Instant::now(), false);
         w.retry_at[0] = Some(Instant::now()); // due now
 
-        w.poll(); // what the manager does before the guard check
+        w.poll(Instant::now()); // what the manager does before the guard check
 
         assert!(!w.lanes()[0].started() && w.retry_at[0].is_some(), "waits for renew, after the guard");
-        w.renew(Instant::now() + Duration::from_secs(3600));
+        w.renew(Instant::now() + Duration::from_secs(3600), Instant::now());
         assert!(w.retry_at[0].is_none(), "started once the guard said yes");
         w.stop();
     }
@@ -529,21 +529,21 @@ mod tests {
         let setup = Arc::new(Mutex::new(shell_context(long, no_games())));
         let source = setup.clone();
         let mut w = MiningWorkload::new(Box::new(move || source.lock().unwrap().clone()));
-        w.poll();
-        w.start(1.0, Instant::now() + Duration::from_secs(3600)).unwrap();
+        w.poll(Instant::now());
+        w.start(1.0, Instant::now() + Duration::from_secs(3600), Instant::now()).unwrap();
         let restarts =
             |w: &mut MiningWorkload| w.take_events().iter().filter(|e| e.kind == "workload.mining.restart").count();
 
         // A new name starts nothing: the same miner goes on.
         setup.lock().unwrap().mining.profiles[0].name = "Renamed".into();
-        w.poll();
+        w.poll(Instant::now());
         assert!(w.lanes()[0].started());
         assert_eq!((w.attempts[0], w.retry_at[0], restarts(&mut w)), (0, None, 0));
 
         // Other arguments need another process: at once, and not as a failed try.
         setup.lock().unwrap().mining.profiles[0].extra_args.push("# changed".into());
-        w.poll();
-        w.renew(Instant::now() + Duration::from_secs(3600)); // the same tick, after the guard
+        w.poll(Instant::now());
+        w.renew(Instant::now() + Duration::from_secs(3600), Instant::now()); // the same tick, after the guard
         assert!(w.lanes()[0].started(), "started again in the same tick");
         assert_eq!((w.attempts[0], w.retry_at[0], restarts(&mut w)), (0, None, 0));
         w.stop();
@@ -554,16 +554,16 @@ mod tests {
         let setup = Arc::new(Mutex::new(shell_context("exit 3", no_games())));
         let source = setup.clone();
         let mut w = MiningWorkload::new(Box::new(move || source.lock().unwrap().clone()));
-        w.poll();
+        w.poll(Instant::now());
         let now = Instant::now();
-        w.start(1.0, now + Duration::from_secs(3600)).unwrap();
+        w.start(1.0, now + Duration::from_secs(3600), Instant::now()).unwrap();
         until_ended(&w);
         w.supervise(now, true);
         assert_eq!((w.attempts[0], w.retry_at[0].is_some()), (1, true), "the wrong setup waits for its retry");
 
         // A new name is not a correction.
         setup.lock().unwrap().mining.profiles[0].name = "Renamed".into();
-        w.poll();
+        w.poll(Instant::now());
         assert_eq!((w.attempts[0], w.lanes()[0].started()), (1, false));
 
         // Other arguments are: no waiting out the old setup's retry.
@@ -572,8 +572,8 @@ mod tests {
         #[cfg(unix)]
         let long = "sleep 30";
         *setup.lock().unwrap().mining.profiles[0].extra_args.last_mut().unwrap() = long.into();
-        w.poll();
-        w.renew(Instant::now() + Duration::from_secs(3600));
+        w.poll(Instant::now());
+        w.renew(Instant::now() + Duration::from_secs(3600), Instant::now());
 
         assert!(w.lanes()[0].started());
         assert_eq!((w.attempts[0], w.retry_at[0]), (0, None));
@@ -588,12 +588,12 @@ mod tests {
         #[cfg(unix)]
         let fails = "echo cannot open /home/someone/miner/config.json; exit 3";
         let mut w = shell_mining(fails, no_games());
-        w.poll();
+        w.poll(Instant::now());
         let now = Instant::now();
-        w.start(1.0, now + Duration::from_secs(3600)).unwrap();
+        w.start(1.0, now + Duration::from_secs(3600), Instant::now()).unwrap();
         until_ended(&w);
         std::thread::sleep(Duration::from_millis(200));
-        w.poll();
+        w.poll(Instant::now());
 
         let here = w.handle().lock().unwrap().clone();
         let mut elsewhere = here.clone();
@@ -642,18 +642,18 @@ mod tests {
         #[cfg(unix)]
         let long = "sleep 30";
         let mut w = shell_mining(long, gaming.clone());
-        w.poll();
+        w.poll(Instant::now());
         // The game already runs: Mining turns on, but no miner starts.
-        w.start(1.0, Instant::now() + Duration::from_secs(60)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(60), Instant::now()).unwrap();
         assert!(!w.lanes()[0].started(), "no miner during a game");
-        w.renew(Instant::now() + Duration::from_secs(60));
-        w.poll();
+        w.renew(Instant::now() + Duration::from_secs(60), Instant::now());
+        w.poll(Instant::now());
         assert!(w.started() && !w.running(), "on, waiting for the game");
         let st = w.handle().lock().unwrap().clone();
         assert_eq!(st.paused.unwrap().game.as_deref(), Some(name.as_str()));
         assert!(w.take_events().iter().any(|e| e.kind == "workload.mining.pause"));
         // While paused, (re)starting mining starts no miner.
-        w.start(1.0, Instant::now() + Duration::from_secs(60)).unwrap();
+        w.start(1.0, Instant::now() + Duration::from_secs(60), Instant::now()).unwrap();
         assert!(!w.lanes()[0].started());
         // The "game" leaves the list: mining resumes by itself.
         let base = w.ctx.lock().unwrap().mining.clone();
@@ -662,8 +662,8 @@ mod tests {
         while !w.lanes()[0].started() {
             assert!(t.elapsed() < Duration::from_secs(10), "not resumed");
             std::thread::sleep(Duration::from_millis(100));
-            w.renew(Instant::now() + Duration::from_secs(60));
-            w.poll();
+            w.renew(Instant::now() + Duration::from_secs(60), Instant::now());
+            w.poll(Instant::now());
         }
         assert!(w.take_events().iter().any(|e| e.kind == "workload.mining.resume"));
         w.stop();
@@ -698,11 +698,11 @@ mod tests {
         let bin = dir.join("miner.exe");
         std::fs::write(&bin, b"x").unwrap();
         let mut w = single(MinerProfile { binary: Some(bin.clone()), ..cfg(MinerKind::SrbMiner) });
-        w.poll();
+        w.poll(Instant::now());
         assert!(w.availability().is_available());
         std::fs::remove_file(&bin).unwrap();
         w.binary_ok.clear();
-        w.poll();
+        w.poll(Instant::now());
         match w.availability() {
             Availability::Unavailable { reason, hint } => {
                 assert!(reason.contains("quarantined"), "{reason}");
@@ -839,7 +839,7 @@ mod tests {
         w.launch(long_running(), Instant::now() + Duration::from_millis(2000), 1, "/", MinerKind::Xmrig).unwrap();
         assert!(w.running());
         std::thread::sleep(Duration::from_millis(300));
-        w.renew(Instant::now() + Duration::from_millis(2500));
+        w.renew(Instant::now() + Duration::from_millis(2500), Instant::now());
         std::thread::sleep(Duration::from_millis(300));
         let why = {
             let s = lock(&w.shared);
@@ -1011,9 +1011,9 @@ mod tests {
             c
         };
         let mut w = single(cfg(MinerKind::Xmrig));
-        w.poll();
+        w.poll(Instant::now());
         w.launch(quits, Instant::now() + Duration::from_secs(60), port, "/1/summary", MinerKind::Xmrig).unwrap();
-        w.poll();
+        w.poll(Instant::now());
         assert_eq!(w.handle().lock().unwrap().running.as_deref(), Some("p1"));
         let t = Instant::now();
         while w.stats().is_empty() {
@@ -1026,7 +1026,7 @@ mod tests {
         }
 
         assert!(w.take_exit().is_some_and(|e| e.contains("miner quit")));
-        w.poll();
+        w.poll(Instant::now());
 
         assert!(w.stats().is_empty(), "no numbers of a miner that is gone");
         assert_eq!(w.handle().lock().unwrap().running, None);
@@ -1049,7 +1049,7 @@ mod tests {
         };
 
         let mut w = MinerWorkload::new(Box::new(move || ctx.clone()));
-        w.poll();
+        w.poll(Instant::now());
 
         assert!(w.handle().lock().unwrap().profiles.len() == 1);
     }
@@ -1063,7 +1063,7 @@ mod tests {
         let running = ctx.lock().unwrap().mining.profiles[0].clone();
         w.measured.push((running, lane::Measured { hashrate_hs: Some(135e12), power_w: Some(206.0) }));
         let estimate = |w: &mut MinerWorkload| {
-            w.poll();
+            w.poll(Instant::now());
             let e = w.handle().lock().unwrap().profiles[0].estimate.clone();
             (e.hashrate_hs, e.power_w, e.hashrate_measured)
         };

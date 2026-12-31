@@ -126,7 +126,7 @@ impl MiningWorkload {
     }
 
     fn start_lane(&mut self, i: usize, lease: Instant, now: Instant) -> anyhow::Result<()> {
-        let r = self.lane_mut(i).start(1.0, lease);
+        let r = self.lane_mut(i).start(1.0, lease, now);
         match &r {
             Ok(()) => {
                 self.retry_at[i] = None;
@@ -278,7 +278,7 @@ impl Workload for MiningWorkload {
         }
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, _now: Instant) -> anyhow::Result<()> {
         self.lease = Some(lease);
         // The watcher only runs while Mining is on: look once now, so no
         // miner starts during a game.
@@ -305,10 +305,10 @@ impl Workload for MiningWorkload {
 
     fn set_intensity(&mut self, _intensity: f64) {}
 
-    fn renew(&mut self, until: Instant) {
+    fn renew(&mut self, until: Instant, now: Instant) {
         self.lease = Some(until);
-        self.main.renew(until);
-        self.cpu.renew(until);
+        self.main.renew(until, now);
+        self.cpu.renew(until, now);
         // Called after the guard said yes: lanes that are due may start now.
         self.supervise(Instant::now(), true);
     }
@@ -345,10 +345,10 @@ impl Workload for MiningWorkload {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, now: Instant) {
         *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = (self.source)();
-        self.main.poll();
-        self.cpu.poll();
+        self.main.poll(now);
+        self.cpu.poll(now);
         // Mining is on: start a lane that became ready, whose profile
         // changed, or whose miner quit (with growing waits); pause for games.
         self.supervise(Instant::now(), false);

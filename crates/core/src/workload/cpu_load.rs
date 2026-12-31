@@ -76,10 +76,10 @@ impl Workload for CpuHeatLoad {
         &[DeviceKind::Cpu]
     }
 
-    fn start(&mut self, intensity: f64, lease: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()> {
         if self.shared.is_some() {
             self.set_intensity(intensity);
-            self.renew(lease);
+            self.renew(lease, now);
             return Ok(());
         }
         let base = Instant::now();
@@ -115,7 +115,7 @@ impl Workload for CpuHeatLoad {
         }
     }
 
-    fn renew(&mut self, until: Instant) {
+    fn renew(&mut self, until: Instant, _now: Instant) {
         if let Some(s) = &self.shared {
             s.lease_ms.store(until.saturating_duration_since(s.base).as_millis() as u64, Ordering::Relaxed);
         }
@@ -225,7 +225,7 @@ mod tests {
     fn starts_ramps_and_stops() {
         let mut w = CpuHeatLoad::new(Some(1));
         let lease = Instant::now() + Duration::from_secs(5);
-        w.start(0.1, lease).unwrap();
+        w.start(0.1, lease, Instant::now()).unwrap();
         assert!(w.running());
         std::thread::sleep(Duration::from_millis(300));
         let d = w.duty();
@@ -238,11 +238,11 @@ mod tests {
     #[test]
     fn expired_lease_idles_the_workers() {
         let mut w = CpuHeatLoad::new(Some(1));
-        w.start(0.1, Instant::now() + Duration::from_millis(100)).unwrap();
+        w.start(0.1, Instant::now() + Duration::from_millis(100), Instant::now()).unwrap();
         std::thread::sleep(Duration::from_millis(400));
         assert!(!w.running(), "lease expired");
         assert_eq!(w.duty(), 0.0);
-        w.renew(Instant::now() + Duration::from_secs(5));
+        w.renew(Instant::now() + Duration::from_secs(5), Instant::now());
         assert!(w.running());
         w.stop();
     }
