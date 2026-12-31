@@ -7,6 +7,7 @@
 //! | `GET /api/ws` | – | snapshot every second |
 //! | `GET /api/config` | – | current config |
 //! | `PUT /api/config` | token | replace config |
+//! | `PATCH /api/config` | token | change only the fields named |
 //! | `GET /api/history?series=heat_w&from=&to=` | – | stored points |
 //! | `GET /api/events?limit=` | – | event log |
 //! | `GET /api/workload` | – | workload + guard status |
@@ -86,8 +87,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use engine::{ActivityHandle, LatestSnapshot, RoomObservation, SharedConfig};
-use hashheater_core::config::Config;
+use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
+use hashheater_core::config::{Config, RoomDescription};
+use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::storage::Store;
 use security::Guard;
 use serde::Deserialize;
@@ -98,8 +100,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct AppState {
     pub latest: LatestSnapshot,
-    pub config: SharedConfig,
-    pub config_path: Option<PathBuf>,
+    pub settings: Settings,
     /// Read connection to the history database (the engine has its own writer).
     pub store: Option<Arc<Mutex<Store>>>,
     pub guard: Arc<Guard>,
@@ -130,7 +131,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
     let api = Router::new()
         .route("/api/snapshot", get(snapshot))
         .route("/api/ws", get(ws))
-        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/config", get(get_config).put(put_config).patch(patch_config))
         .route("/api/room", get(room_description).patch(patch_room))
         .route("/api/fleet/room/{name}", get(fleet_room))
         .route("/api/room/observe", post(observe_room))
@@ -220,8 +221,7 @@ async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot, loc
 }
 
 async fn get_config(State(st): State<AppState>, peer: Peer) -> Response {
-    let Ok(c) = st.config.read().map(|c| c.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    Json(config_for(&c, &peer)).into_response()
+    Json(config_for(&st.settings.get(), &peer)).into_response()
 }
 
 /// Secrets stay on this machine: the Folding@home passkey, the miner's
@@ -256,65 +256,111 @@ fn full_config_json(c: &Config) -> serde_json::Value {
     v
 }
 
-async fn put_config(
+/// Why a change of settings didn't go through.
+fn refused(e: ChangeError) -> Response {
+    let status = match e {
+        ChangeError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        ChangeError::NotSaved(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+
+    (status, e.to_string()).into_response()
+}
+
+/// What a saved settings page may change: `new`, with everything that has
+/// a route of its own or is learned kept from `current`.
+fn page_settings(current: &Config, mut new: Config, local: bool) -> Config {
+    // The fleet setting only changes through /api/fleet (local + token).
+    new.fleet = current.fleet.clone();
+    // The heat load intensity is set through /api/workload.
+    new.workload.intensity_pct = current.workload.intensity_pct;
+    new.workload.last_mode = current.workload.last_mode;
+    // Mining (wallet, miner binary) changes only through /api/workload/mining.
+    new.workload.mining = current.workload.mining.clone();
+    // Other machines don't see who folds, who is home or where this
+    // machine is, so they can't change it.
+    if !local {
+        new.workload.folding = current.workload.folding.clone();
+        new.room.presence = current.room.presence;
+        new.weather = current.weather.clone();
+    }
+    // What the room learned changes only by learning (reset: PATCH
+    // /api/room), unless the room is now described differently enough
+    // that it was learned against something else.
+    new.room.learned =
+        if current.room.description_changed(&new.room) { Default::default() } else { current.room.learned };
+    // Choosing a room sensor is a setting; its learned offset is not.
+    if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
+        new.room_sensor = current.room_sensor.clone();
+    } else {
+        new.room_sensor.offset_c = 0.0;
+        new.room_sensor.calibrations = 0;
+    }
+
+    new
+}
+
+/// Save what a settings page sent: `page` makes the settings it means from
+/// the current ones.
+fn save_page(st: &AppState, peer: &Peer, page: impl FnOnce(&Config) -> Result<Config, String>) -> Response {
+    let saved = st.settings.change(|c| {
+        let new = page_settings(c, page(c)?, is_local(peer));
+        let described = c.room.description_changed(&new.room);
+        *c = new;
+
+        Ok((c.clone(), described))
+    });
+
+    match saved {
+        Ok((new, described)) => {
+            if described {
+                log_described(st);
+            }
+
+            Json(config_for(&new, peer)).into_response()
+        }
+        Err(e) => refused(e),
+    }
+}
+
+async fn put_config(State(st): State<AppState>, peer: Peer, headers: HeaderMap, Json(new): Json<Config>) -> Response {
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+
+    save_page(&st, &peer, |_| Ok(new))
+}
+
+/// `change` laid over `onto`: objects field by field, anything else whole.
+fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value) {
+    match (onto, change) {
+        (serde_json::Value::Object(onto), serde_json::Value::Object(change)) => {
+            for (k, v) in change {
+                merge_json(onto.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (onto, change) => *onto = change,
+    }
+}
+
+/// Change only the settings named in the body, e.g.
+/// `{"room": {"target_c": 22.5}, "electricity": {"currency": "EUR"}}`;
+/// everything else stays as it is now. A list (the walls) is one value.
+async fn patch_config(
     State(st): State<AppState>,
     peer: Peer,
     headers: HeaderMap,
-    Json(mut new): Json<Config>,
+    Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
-    // The fleet setting only changes through /api/fleet (local + token), never
-    // as a side effect of saving other settings.
-    if let Ok(current) = st.config.read() {
-        new.fleet = current.fleet.clone();
-        // The heat load intensity is set through /api/workload.
-        new.workload.intensity_pct = current.workload.intensity_pct;
-        new.workload.last_mode = current.workload.last_mode;
-        // Other machines don't see who folds, so they can't change it.
-        if !is_local(&peer) {
-            new.workload.folding = current.workload.folding.clone();
-        }
-        // Other machines see nobody home, so they can't change who is,
-        // nor what the room learned (it carries unentered people's heat).
-        if !is_local(&peer) {
-            new.room.presence = current.room.presence;
-            new.room.learned = current.room.learned;
-            new.weather = current.weather.clone();
-        }
-        // What the room learned changes only by learning (reset: PATCH
-        // /api/room), unless the room is now described differently enough
-        // that it was learned against something else.
-        new.room.learned = if current.room.description_changed(&new.room) {
-            log_described(&st);
-            Default::default()
-        } else {
-            current.room.learned
-        };
-        // Mining (wallet, miner binary) changes only through /api/workload/mining.
-        new.workload.mining = current.workload.mining.clone();
-        // Choosing a room sensor is a setting; its learned offset is not.
-        if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
-            new.room_sensor = current.room_sensor.clone();
-        } else {
-            new.room_sensor.offset_c = 0.0;
-            new.room_sensor.calibrations = 0;
-        }
-    }
-    if let Err(msg) = new.validate() {
-        return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
-    }
-    if let Some(path) = &st.config_path {
-        if let Err(e) = new.save(path) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("saving config failed: {e}")).into_response();
-        }
-    }
-    match st.config.write() {
-        Ok(mut c) => *c = new.clone(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-    Json(config_for(&new, &peer)).into_response()
+
+    save_page(&st, &peer, |current| {
+        let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
+        merge_json(&mut json, change.into());
+
+        serde_json::from_value(json).map_err(|e| e.to_string())
+    })
 }
 
 /// Change only the room fields named in the body, e.g.
@@ -330,43 +376,46 @@ async fn patch_room(
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
-    let Ok(current) = st.config.read().map(|c| c.clone()) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let mut room = serde_json::to_value(&current.room).unwrap_or_default();
-    let resets_learned = change.contains_key("learned");
-    for (k, v) in change {
-        if !is_local(&peer) && (k == "presence" || k == "learned") {
-            continue;
+
+    let local = is_local(&peer);
+    let saved = st.settings.change(|c| {
+        let mut room = serde_json::to_value(&c.room).map_err(|e| e.to_string())?;
+        // Left out of the file while false, a field all the same.
+        room["away"] = c.room.away.into();
+        let mut sets_learned = false;
+        for (k, v) in change {
+            let private = k == "presence" || k == "learned";
+            if private && !local {
+                continue;
+            }
+            if room.get(&k).is_none() {
+                return Err(format!("unknown room field: {k}"));
+            }
+            sets_learned |= k == "learned";
+            room[k] = v;
         }
-        if room.get(&k).is_none() {
-            return (StatusCode::UNPROCESSABLE_ENTITY, format!("unknown room field: {k}")).into_response();
+        let new: hashheater_core::config::RoomConfig =
+            serde_json::from_value(room).map_err(|e| format!("room: {e}"))?;
+        // Learned against the old description: start over after a real change.
+        let described = !sets_learned && c.room.description_changed(&new);
+        c.room = new;
+        if described {
+            c.room.learned = Default::default();
         }
-        room[k] = v;
-    }
-    let mut new = current.clone();
-    new.room = match serde_json::from_value(room) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, format!("room: {e}")).into_response(),
-    };
-    // Learned against the old description: start over after a real change.
-    if !resets_learned && current.room.description_changed(&new.room) {
-        new.room.learned = Default::default();
-        log_described(&st);
-    }
-    if let Err(msg) = new.validate() {
-        return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
-    }
-    if let Some(path) = &st.config_path {
-        if let Err(e) = new.save(path) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("saving config failed: {e}")).into_response();
+
+        Ok((RoomDescription::of(&c.room), described))
+    });
+
+    match saved {
+        Ok((room, described)) => {
+            if described {
+                log_described(&st);
+            }
+
+            Json(room).into_response()
         }
+        Err(e) => refused(e),
     }
-    match st.config.write() {
-        Ok(mut c) => c.room = new.room.clone(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-    Json(hashheater_core::config::RoomDescription::of(&new.room)).into_response()
 }
 
 /// The room is described differently now: corrections from before don't
@@ -499,16 +548,10 @@ async fn set_fleet(
     let result = tokio::task::spawn_blocking(move || control.set_enabled(sw.enabled, approve)).await;
     match result {
         Ok(status) => {
-            // Remember the choice and the approved networks for the next start.
-            if let Ok(mut cfg) = st.config.write() {
-                cfg.fleet.enabled = sw.enabled;
-                cfg.fleet.networks = status.approved_networks.clone();
-                if let Some(p) = &st.config_path {
-                    if let Err(e) = cfg.save(p) {
-                        tracing::warn!("saving fleet setting failed: {e}");
-                    }
-                }
-            }
+            remember(&st.settings, "the fleet choice and its networks", |c| {
+                c.fleet.enabled = sw.enabled;
+                c.fleet.networks = status.approved_networks.clone();
+            });
             Json(status).into_response()
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -518,8 +561,7 @@ async fn set_fleet(
 /// This machine's room description, without who is in it. Readable by the
 /// fleet, so machines in the same room can copy it.
 async fn room_description(State(st): State<AppState>) -> Response {
-    let Ok(c) = st.config.read() else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    Json(hashheater_core::config::RoomDescription::of(&c.room)).into_response()
+    Json(st.settings.read(|c| RoomDescription::of(&c.room))).into_response()
 }
 
 /// Another fleet machine's room description, fetched by this machine (for
@@ -858,16 +900,9 @@ async fn set_activity(State(st): State<AppState>, headers: HeaderMap, Json(c): J
         }
     });
     if c.people.is_some() || c.cat.is_some() {
-        // Remember presence across restarts (local config only).
-        if let Ok(mut cfg) = st.config.write() {
-            cfg.room.presence.people = now.people;
-            cfg.room.presence.cat = now.cat;
-            if let Some(p) = &st.config_path {
-                if let Err(e) = cfg.save(p) {
-                    tracing::warn!("saving presence failed: {e}");
-                }
-            }
-        }
+        remember(&st.settings, "who is in the room", |c| {
+            c.room.presence = hashheater_core::config::Presence { people: now.people, cat: now.cat };
+        });
     }
     Json(now).into_response()
 }
@@ -894,9 +929,7 @@ async fn mining_status(State(st): State<AppState>, peer: Peer) -> Response {
 }
 
 async fn get_mining(State(st): State<AppState>, peer: Peer) -> Response {
-    let Ok(m) = st.config.read().map(|c| c.workload.mining.clone()) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    let m = st.settings.read(|c| c.workload.mining.clone());
     Json(if is_local(&peer) { m } else { m.redacted() }).into_response()
 }
 
@@ -963,17 +996,15 @@ async fn put_mining(
     if let Err(msg) = new.validate() {
         return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
     }
-    let Ok(mut cfg) = st.config.write() else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    new.keep_secrets_from(&cfg.workload.mining);
-    let mut next = cfg.clone();
-    next.workload.mining = new.clone();
-    if let Some(path) = &st.config_path {
-        if let Err(e) = next.save(path) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("saving config failed: {e}")).into_response();
-        }
-    }
-    *cfg = next;
-    Json(new).into_response()
+
+    let saved = st.settings.change(|c| {
+        new.keep_secrets_from(&c.workload.mining);
+        c.workload.mining = new;
+
+        Ok(c.workload.mining.clone())
+    });
+
+    saved.map_or_else(refused, |mining| Json(mining).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1005,19 +1036,11 @@ async fn set_workload(State(st): State<AppState>, headers: HeaderMap, Json(c): J
         },
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    // Remember intensity and mode (the mode is only used with "resume on start").
-    if let Ok(mut cfg) = st.config.write() {
-        let before = (cfg.workload.intensity_pct, cfg.workload.last_mode);
-        cfg.workload.intensity_pct = status.intensity_pct;
-        cfg.workload.last_mode = status.mode;
-        if before != (cfg.workload.intensity_pct, cfg.workload.last_mode) {
-            if let Some(path) = &st.config_path {
-                if let Err(e) = cfg.save(path) {
-                    tracing::warn!("saving workload setting failed: {e}");
-                }
-            }
-        }
-    }
+    // The mode is only used with "resume on start".
+    remember(&st.settings, "the heat load's intensity and mode", |c| {
+        c.workload.intensity_pct = status.intensity_pct;
+        c.workload.last_mode = status.mode;
+    });
     Json(status).into_response()
 }
 
@@ -1055,7 +1078,7 @@ async fn weather_status(State(st): State<AppState>, peer: Peer) -> Response {
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let Ok(w) = st.weather.lock().map(|w| w.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    let cfg = st.config.read().map(|c| c.weather.clone()).unwrap_or_default();
+    let cfg = st.settings.read(|c| c.weather.clone());
     Json(serde_json::json!({
         "enabled": cfg.enabled,
         "label": cfg.label,
@@ -1176,11 +1199,9 @@ mod tests {
     use axum::http::Request as HttpRequest;
     use hashheater_core::sensors::SensorHub;
     use http_body_util::BodyExt;
-    use std::sync::RwLock;
     use tower::ServiceExt;
 
     fn state_with_snapshot() -> AppState {
-        let config = Arc::new(RwLock::new(Config::default()));
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
         let snap = hashheater_core::snapshot::Snapshot::build(
@@ -1198,8 +1219,7 @@ mod tests {
         let guard = Arc::new(Guard::new(vec![], "x".repeat(48)));
         AppState {
             latest: rx,
-            config,
-            config_path: None,
+            settings: Settings::default(),
             store: None,
             guard: guard.clone(),
             observation: RoomObservation::default(),
@@ -1229,8 +1249,8 @@ mod tests {
     #[tokio::test]
     async fn saving_settings_never_changes_the_fleet_choice() {
         let state = state_with_snapshot();
-        state.config.write().unwrap().fleet.enabled = true;
-        state.config.write().unwrap().fleet.networks = vec!["192.168.1.0/24".into()];
+        state.settings.set(|c| c.fleet.enabled = true).unwrap();
+        state.settings.set(|c| c.fleet.networks = vec!["192.168.1.0/24".into()]).unwrap();
         let app = router(state.clone(), UiSource::None);
         // A client that sends fleet off (or leaves it out) must not change it.
         let mut cfg = Config::default();
@@ -1243,7 +1263,7 @@ mod tests {
             .body(Body::from(serde_json::to_string(&cfg).unwrap()))
             .unwrap();
         assert_eq!(call(app, req).await.0, StatusCode::OK);
-        let saved = state.config.read().unwrap().clone();
+        let saved = state.settings.get();
         assert_eq!(saved.room.target_c, 21.0);
         assert!(saved.fleet.enabled);
         assert_eq!(saved.fleet.networks, vec!["192.168.1.0/24".to_string()]);
@@ -1254,11 +1274,11 @@ mod tests {
         use axum::extract::ConnectInfo;
         let key = "0123456789abcdef0123456789abcdef";
         let state = state_with_snapshot();
-        state.config.write().unwrap().workload.folding.passkey = key.into();
-        state.config.write().unwrap().workload.folding.user = "folder-me".into();
-        state.config.write().unwrap().workload.folding.team = Some(5);
-        state.config.write().unwrap().room.presence.people = 2;
-        state.config.write().unwrap().room.presence.cat = true;
+        state.settings.set(|c| c.workload.folding.passkey = key.into()).unwrap();
+        state.settings.set(|c| c.workload.folding.user = "folder-me".into()).unwrap();
+        state.settings.set(|c| c.workload.folding.team = Some(5)).unwrap();
+        state.settings.set(|c| c.room.presence.people = 2).unwrap();
+        state.settings.set(|c| c.room.presence.cat = true).unwrap();
         let app = router(state.clone(), UiSource::None);
         let with_peer = |mut r: HttpRequest<Body>, from: &str| {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
@@ -1277,7 +1297,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["room"]["presence"]["people"], 2);
         // A LAN peer saves settings back with who folds blanked: it is kept.
-        let mut cfg = state.config.read().unwrap().clone();
+        let mut cfg = state.settings.get();
         cfg.workload.folding.passkey.clear();
         cfg.room.presence = Default::default();
         cfg.workload.folding.user = "someone".into();
@@ -1290,9 +1310,9 @@ mod tests {
         let (st, body) = call(app, with_peer(put, "192.168.1.30:50000")).await;
         assert_eq!(st, StatusCode::OK);
         assert!(!body.contains(key));
-        let saved = state.config.read().unwrap().workload.folding.clone();
+        let saved = state.settings.read(|c| c.workload.folding.clone());
         assert_eq!((saved.user.as_str(), saved.team, saved.passkey.as_str()), ("folder-me", Some(5), key));
-        let p = state.config.read().unwrap().room.presence;
+        let p = state.settings.read(|c| c.room.presence);
         assert_eq!((p.people, p.cat), (2, true), "a LAN save doesn't clear who is home");
     }
 
@@ -1341,13 +1361,18 @@ mod tests {
         use axum::extract::ConnectInfo;
         use hashheater_core::workload::miner::{MinerKind, MinerProfile, REDACTED};
         let state = state_with_snapshot();
-        state.config.write().unwrap().workload.mining.profiles = vec![MinerProfile {
-            id: "p1".into(),
-            miner: MinerKind::SrbMiner,
-            wallet: "WALLETADDR123".into(),
-            binary: Some("miner-binary".into()),
-            ..Default::default()
-        }];
+        state
+            .settings
+            .set(|c| {
+                c.workload.mining.profiles = vec![MinerProfile {
+                    id: "p1".into(),
+                    miner: MinerKind::SrbMiner,
+                    wallet: "WALLETADDR123".into(),
+                    binary: Some("miner-binary".into()),
+                    ..Default::default()
+                }]
+            })
+            .unwrap();
         let app = router(state.clone(), UiSource::None);
         let from = |mut r: HttpRequest<Body>, peer: &str| {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(peer.parse().unwrap()));
@@ -1376,11 +1401,11 @@ mod tests {
             )
         };
         // Saving other settings never changes mining, not even locally.
-        let mut cfg = state.config.read().unwrap().clone();
+        let mut cfg = state.settings.get();
         cfg.workload.mining.profiles[0].wallet = "ATTACKER".into();
         let (st, _) = call(app.clone(), put("/api/config", serde_json::to_string(&cfg).unwrap(), HERE)).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(state.config.read().unwrap().workload.mining.profiles[0].wallet, "WALLETADDR123");
+        assert_eq!(state.settings.get().workload.mining.profiles[0].wallet, "WALLETADDR123");
         // The mining endpoint: refused from the LAN; locally a redacted copy
         // sent back keeps the real wallet.
         let mut m = cfg.workload.mining.redacted();
@@ -1388,7 +1413,7 @@ mod tests {
         let body = serde_json::to_string(&m).unwrap();
         assert_eq!(call(app.clone(), put("/api/workload/mining", body.clone(), LAN)).await.0, StatusCode::FORBIDDEN);
         assert_eq!(call(app.clone(), put("/api/workload/mining", body, HERE)).await.0, StatusCode::OK);
-        let saved = state.config.read().unwrap().workload.mining.profiles[0].clone();
+        let saved = state.settings.read(|c| c.workload.mining.profiles[0].clone());
         assert_eq!((saved.wallet.as_str(), saved.worker.as_str()), ("WALLETADDR123", "rig2"));
         assert_eq!(saved.binary.as_deref(), Some(std::path::Path::new("miner-binary")));
         m.profiles[0].worker = "bad name".into();
@@ -1433,7 +1458,7 @@ mod tests {
         let (st, body) = call(app.clone(), req(true, r#"{"mode":"heat","intensity":15}"#)).await;
         assert_eq!(st, StatusCode::OK);
         assert!(body.contains("\"mode\":\"heat\"") && body.contains("\"intensity_pct\":15"), "{body}");
-        assert_eq!(state.config.read().unwrap().workload.intensity_pct, 15.0, "intensity remembered");
+        assert_eq!(state.settings.read(|c| c.workload.intensity_pct), 15.0, "intensity remembered");
         let (_, body) =
             call(app, HttpRequest::get("/api/workload").header("host", "localhost").body(Body::empty()).unwrap()).await;
         assert!(body.contains("\"guard\""));
@@ -1451,8 +1476,7 @@ mod tests {
     async fn lan_peers_see_nothing_private_anywhere() {
         use axum::extract::ConnectInfo;
         let mut state = state_with_snapshot();
-        {
-            let mut c = state.config.write().unwrap();
+        let private = |c: &mut Config| {
             c.workload.folding.user = "folder-me".into();
             c.workload.folding.passkey = "0123456789abcdef0123456789abcdef".into();
             c.workload.folding.team = Some(424242);
@@ -1468,7 +1492,8 @@ mod tests {
                 latitude: 12.3456,
                 longitude: 65.4321,
             };
-        }
+        };
+        state.settings.set(private).unwrap();
         {
             let mut m = state.mining.lock().unwrap();
             m.paused = Some(hashheater_core::workload::miner::GamePaused {
@@ -1598,7 +1623,7 @@ mod tests {
     async fn patch_room_changes_only_what_it_names() {
         let state = state_with_snapshot();
         let token = state.guard.token().to_string();
-        state.config.write().unwrap().room.presence.people = 2;
+        state.settings.set(|c| c.room.presence.people = 2).unwrap();
         let app = router(state.clone(), UiSource::None);
         let patch = |body: &str| {
             HttpRequest::builder()
@@ -1612,10 +1637,126 @@ mod tests {
         };
         let (st, _) = call(app.clone(), patch(r#"{"target_c": 21.5, "name": "Office"}"#)).await;
         assert_eq!(st, StatusCode::OK);
-        let c = state.config.read().unwrap().clone();
+        let c = state.settings.get();
         assert_eq!((c.room.target_c, c.room.name.as_str(), c.room.presence.people), (21.5, "Office", 2));
         assert_eq!(call(app.clone(), patch(r#"{"nope": 1}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(call(app, patch(r#"{"target_c": 99}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    fn with_token(method: &str, uri: &str, body: serde_json::Value) -> HttpRequest<Body> {
+        HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", "x".repeat(48)))
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_changes_at_once_both_count() {
+        let state = state_with_snapshot();
+        let app = router(state.clone(), UiSource::None);
+
+        for round in 0..2000u32 {
+            let people = (round % 3 + 1) as u8;
+            let target = 20.0 + f64::from(round % 10);
+            let room = with_token("PATCH", "/api/room", serde_json::json!({ "target_c": target }));
+            let who = with_token("POST", "/api/room/activity", serde_json::json!({ "people": people }));
+
+            let (room, who) = tokio::join!(tokio::spawn(call(app.clone(), room)), tokio::spawn(call(app.clone(), who)));
+
+            assert_eq!((room.unwrap().0, who.unwrap().0), (StatusCode::OK, StatusCode::OK));
+            let saved = state.settings.read(|c| (c.room.target_c, c.room.presence.people));
+            assert_eq!(saved, (target, people), "round {round}");
+        }
+    }
+
+    #[tokio::test]
+    async fn another_machine_cannot_keep_what_the_room_learned_across_a_new_description() {
+        use axum::extract::ConnectInfo;
+        let state = state_with_snapshot();
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.5, corrections: 3 };
+        state.settings.set(|c| c.room.learned = learned).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        // Naming "learned" must not switch the reset off for a caller who may not set it.
+        let mut patch = with_token("PATCH", "/api/room", serde_json::json!({ "learned": learned, "base_c": 26.0 }));
+        patch.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
+
+        let (status, _) = call(app, patch).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.settings.read(|c| c.room.learned), Default::default());
+    }
+
+    #[tokio::test]
+    async fn a_refused_description_is_not_logged_as_changed() {
+        let mut state = state_with_snapshot();
+        let db = std::env::temp_dir().join(format!("hh-refused-{}.db", rand::random::<u32>()));
+        state.store = Some(Arc::new(Mutex::new(Store::open(&db).unwrap())));
+        let app = router(state.clone(), UiSource::None);
+        let described = || {
+            let store = state.store.as_ref().unwrap().lock().unwrap();
+            store.events_of(hashheater_core::room::learning::DESCRIBED, 0).unwrap().len()
+        };
+        // A different description (base 26 °C), refused for the currency.
+        let mut refused = Config::default();
+        refused.room.base_c = 26.0;
+        refused.electricity.currency = "€".into();
+
+        let put = with_token("PUT", "/api/config", serde_json::to_value(&refused).unwrap());
+        assert_eq!(call(app.clone(), put).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(described(), 0);
+        let patch = with_token("PATCH", "/api/room", serde_json::json!({ "base_c": 26.0, "target_c": 99 }));
+        assert_eq!(call(app.clone(), patch).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(described(), 0);
+
+        let accepted = with_token("PATCH", "/api/room", serde_json::json!({ "base_c": 26.0 }));
+        assert_eq!(call(app, accepted).await.0, StatusCode::OK);
+        assert_eq!(described(), 1);
+        let _ = std::fs::remove_file(db);
+    }
+
+    #[tokio::test]
+    async fn patch_config_changes_only_what_it_names() {
+        let state = state_with_snapshot();
+        state
+            .settings
+            .set(|c| (c.fleet.enabled, c.workload.intensity_pct, c.room.name) = (true, 40.0, "Office".into()))
+            .unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let patch = |body: serde_json::Value| call(app.clone(), with_token("PATCH", "/api/config", body));
+
+        let change = serde_json::json!({
+            "room": { "target_c": 21.5, "geometry": { "width_m": 4.0 } },
+            "electricity": { "currency": "EUR" },
+            "room_sensor": { "sensor_id": null },
+            // Not a page's to change.
+            "fleet": { "enabled": false },
+            "workload": { "intensity_pct": 90.0 },
+        });
+        let (status, body) = patch(change).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let c = state.settings.get();
+        assert_eq!((c.room.target_c, c.room.geometry.width_m, c.electricity.currency.as_str()), (21.5, 4.0, "EUR"));
+        assert_eq!((c.room.name.as_str(), c.room.geometry.length_m, c.electricity.price_per_kwh), ("Office", 5.0, 5.5));
+        assert_eq!((c.fleet.enabled, c.workload.intensity_pct), (true, 40.0));
+        assert_eq!(patch(serde_json::json!({ "room": { "target_c": 99 } })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(patch(serde_json::json!({ "room": "a string" })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(state.settings.get(), c);
+    }
+
+    #[tokio::test]
+    async fn a_room_patch_can_say_the_machine_is_away() {
+        let state = state_with_snapshot();
+        let app = router(state.clone(), UiSource::None);
+
+        let (status, body) = call(app, with_token("PATCH", "/api/room", serde_json::json!({ "away": true }))).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(state.settings.read(|c| c.room.away));
     }
 
     #[tokio::test]
@@ -1687,6 +1828,6 @@ mod tests {
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         let (st, _) = call(app, req(Some(&format!("Bearer {}", "x".repeat(48))))).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(state.config.read().unwrap().room.target_c, 21.0);
+        assert_eq!(state.settings.read(|c| c.room.target_c), 21.0);
     }
 }

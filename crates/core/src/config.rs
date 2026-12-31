@@ -5,7 +5,7 @@ use crate::physics::{self, Boundary, Construction, Insulation, RoomGeometry, Roo
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomConfig {
     /// What the room is called ("Office"). Shown to the fleet, which groups
@@ -313,7 +313,7 @@ impl RoomConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ElectricityConfig {
     pub price_per_kwh: f64,
@@ -353,7 +353,7 @@ impl RoomSensorConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FleetConfig {
     /// Join the home fleet on start (turned on from the dashboard).
@@ -363,7 +363,7 @@ pub struct FleetConfig {
     pub networks: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub room: RoomConfig,

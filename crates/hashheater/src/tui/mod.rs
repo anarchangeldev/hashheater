@@ -6,8 +6,9 @@ mod settings;
 
 use crate::{fmt, fmt_duration};
 use fire::Fire;
-use hashheater_core::config::Config;
+use hashheater_core::config::Presence;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
+use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
 use hashheater_server::app;
@@ -19,8 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Gauge, Padding, Paragraph, Row, Sparkline, Table, Tabs, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const EMBER: Color = Color::Rgb(255, 122, 47);
@@ -71,7 +71,7 @@ fn refused(change: Change, app_running: bool, shared: bool) -> Option<&'static s
     }
 }
 
-pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(hub: SensorHub, sim: bool, settings: Settings) -> anyhow::Result<()> {
     // Record history too (and resume the room estimate); same DB as the server.
     // Not next to a running app: it records the same machine already.
     let db = (!app::already_running(DEFAULT_PORT))
@@ -79,23 +79,16 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
         .flatten()
         .map(|p| if sim { p.with_file_name("hashheater-sim.db") } else { p })
         .and_then(|p| hashheater_core::storage::Store::open(&p).ok());
-    let (engine, latest) = Engine::new(hub, sim, config.clone(), db);
-    let engine = engine.with_config_path(config_path.clone());
+    let (engine, latest) = Engine::new(hub, sim, settings.clone(), db);
     let observation = engine.observation();
     let activity = engine.activity();
-    if let Ok(cfg) = config.read() {
-        let p = cfg.room.presence;
-        activity.update(|a| {
-            a.people = p.people;
-            a.cat = p.cat;
-        });
-    }
+    let here = settings.read(|c| c.room.presence);
+    activity.update(|a| (a.people, a.cat) = (here.people, here.cat));
     let workload = engine.workload();
     engine.spawn();
     let mut app = App {
         latest,
-        config,
-        config_path,
+        settings,
         snap: None,
         history: VecDeque::with_capacity(HISTORY_LEN),
         fire: Fire::new(),
@@ -117,8 +110,7 @@ pub fn run(hub: SensorHub, sim: bool, config: Arc<RwLock<Config>>, config_path: 
 
 struct App {
     latest: LatestSnapshot,
-    config: Arc<RwLock<Config>>,
-    config_path: Option<PathBuf>,
+    settings: Settings,
     snap: Option<Arc<Snapshot>>,
     history: VecDeque<u64>,
     fire: Fire,
@@ -251,34 +243,28 @@ impl App {
 
     /// Who's in the room survives a restart; local config only.
     fn save_presence(&self, people: u8, cat: bool) {
-        let Ok(mut cfg) = self.config.write() else { return };
-        cfg.room.presence.people = people;
-        cfg.room.presence.cat = cat;
-        if let Some(p) = &self.config_path {
-            let _ = cfg.save(p);
-        }
+        let _ = self.settings.set(|c| c.room.presence = Presence { people, cat });
+    }
+
+    /// What to say about a change of settings: what it is now, or why not.
+    fn changed(&mut self, change: Result<String, ChangeError>) {
+        let msg = match change {
+            Ok(now) if self.settings.path().is_some() => format!("{now} — saved"),
+            Ok(now) => now,
+            Err(e) => e.to_string(),
+        };
+        self.status = Some((msg, Instant::now()));
     }
 
     fn change_setting(&mut self, dir: i8) {
         let Some(i) = self.selected else { return };
         let field = settings::fields(self.shared)[i];
-        let Ok(mut cfg) = self.config.write() else { return };
-        let mut next = cfg.clone();
-        field.adjust(&mut next, dir);
-        let msg = match next.validate() {
-            Err(e) => e,
-            Ok(()) => {
-                *cfg = next;
-                match &self.config_path {
-                    Some(p) => match cfg.save(p) {
-                        Ok(()) => format!("{} {} — saved", field.label(), field.value(&cfg)),
-                        Err(e) => format!("not saved: {e}"),
-                    },
-                    None => format!("{} {}", field.label(), field.value(&cfg)),
-                }
-            }
-        };
-        self.status = Some((msg, Instant::now()));
+        let change = self.settings.change(|c| {
+            field.adjust(c, dir);
+
+            Ok(format!("{} {}", field.label(), field.value(c)))
+        });
+        self.changed(change);
     }
 
     fn set_tab(&mut self, tab: usize) {
@@ -307,12 +293,8 @@ impl App {
         let on = self.workload.lock().map(|w| w.mode() == Mode::Heat).unwrap_or(false);
         let mode = if on { Mode::Off } else { Mode::Heat };
         let msg = self.workload_set(Some(mode), None);
-        if let Ok(mut cfg) = self.config.write() {
-            cfg.workload.last_mode = self.workload.lock().map(|w| w.mode()).unwrap_or(Mode::Off);
-            if let Some(path) = &self.config_path {
-                let _ = cfg.save(path);
-            }
-        }
+        let now = self.workload.lock().map(|w| w.mode()).unwrap_or(Mode::Off);
+        let _ = self.settings.set(|c| c.workload.last_mode = now);
         self.status = msg.map(|m| (m, Instant::now()));
     }
 
@@ -322,26 +304,17 @@ impl App {
         let p = ((now + delta) / 10.0).round() * 10.0;
         let p = p.clamp(0.0, 100.0);
         let msg = self.workload_set(None, Some(p));
-        if let Ok(mut cfg) = self.config.write() {
-            cfg.workload.intensity_pct = p;
-            if let Some(path) = &self.config_path {
-                let _ = cfg.save(path);
-            }
-        }
+        let _ = self.settings.set(|c| c.workload.intensity_pct = p);
         self.status = msg.map(|m| (m, Instant::now()));
     }
 
     fn nudge_target(&mut self, delta: f64) {
-        let Ok(mut cfg) = self.config.write() else { return };
-        cfg.room.target_c = (cfg.room.target_c + delta).clamp(5.0, 35.0);
-        let msg = match &self.config_path {
-            Some(p) => match cfg.save(p) {
-                Ok(()) => format!("Target {:.1} °C — saved", cfg.room.target_c),
-                Err(e) => format!("Target {:.1} °C — not saved: {e}", cfg.room.target_c),
-            },
-            None => format!("Target {:.1} °C", cfg.room.target_c),
-        };
-        self.status = Some((msg, Instant::now()));
+        let change = self.settings.change(|c| {
+            c.room.target_c = (c.room.target_c + delta).clamp(5.0, 35.0);
+
+            Ok(format!("Target {:.1} °C", c.room.target_c))
+        });
+        self.changed(change);
     }
 
     fn draw(&mut self, f: &mut Frame) {
@@ -441,7 +414,7 @@ impl App {
     }
 
     fn draw_settings(&self, f: &mut Frame, area: Rect) {
-        let Ok(cfg) = self.config.read() else { return };
+        let cfg = self.settings.get();
         let [list, help] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
         let mut rows = Vec::new();
         let mut group = "";
@@ -487,7 +460,7 @@ impl App {
         };
         let field = settings::fields(self.shared)[sel];
         let mut text = vec![Line::from(field.label()).bold(), Line::from(""), Line::from(field.help()).fg(MUTED)];
-        if let Some(p) = &self.config_path {
+        if let Some(p) = self.settings.path() {
             text.push(Line::from(""));
             text.push(Line::from(format!("Saved to {}", p.display())).fg(LINE));
         }
@@ -565,7 +538,7 @@ impl App {
             ]),
             now_line,
         );
-        let base = self.config.read().map(|c| c.room.base_c).unwrap_or(20.0);
+        let base = self.settings.read(|c| c.room.base_c);
         let span = s.room.target_c - base;
         let ratio = if span <= 0.0 { 1.0 } else { ((s.room.current_c - base) / span).clamp(0.0, 1.0) };
         f.render_widget(Gauge::default().ratio(ratio).label("").gauge_style(Style::new().fg(EMBER).bg(LINE)), gauge);
@@ -747,11 +720,11 @@ fn draw_sensors(f: &mut Frame, area: Rect, s: &Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hashheater_core::config::Config;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
     fn app() -> App {
-        let config = Arc::new(RwLock::new(Config::default()));
         let mut hub = SensorHub::simulated();
         hub.poll();
         let devices = hub.poll();
@@ -760,8 +733,7 @@ mod tests {
         let (_tx, latest) = tokio::sync::watch::channel(None);
         App {
             latest,
-            config,
-            config_path: None,
+            settings: Settings::default(),
             snap: Some(Arc::new(snap)),
             history: (0..120).map(|i| 100 + i * 2).collect(),
             fire: Fire::new(),

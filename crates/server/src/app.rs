@@ -4,11 +4,12 @@
 use crate::engine::Engine;
 use crate::{security, AppState, UiSource};
 use axum::Router;
-use hashheater_core::config::{self, Config};
+use hashheater_core::config;
 use hashheater_core::sensors::SensorHub;
+use hashheater_core::settings::Settings;
 use hashheater_core::storage::Store;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 pub struct Options {
     pub sim: bool,
@@ -48,13 +49,8 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         Some(h) => (Some(h.join("config")), Some(h.join("data"))),
         None => (config::config_dir(), config::data_dir()),
     };
-    let config_path = config_dir.as_ref().map(|d| d.join("config.json"));
-    let cfg = match &config_path {
-        Some(p) => Config::load(p)?,
-        None => Config::default(),
-    };
-    let saved_fleet = cfg.fleet.clone();
-    let shared = Arc::new(RwLock::new(cfg));
+    let settings = Settings::load(config_dir.as_ref().map(|d| d.join("config.json")))?;
+    let saved_fleet = settings.read(|c| c.fleet.clone());
 
     // Simulated runs get their own database so fake data never mixes with real history.
     let db_path = if opts.history {
@@ -81,21 +77,14 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     ));
 
     let hub = if opts.sim { SensorHub::simulated() } else { SensorHub::with_default_providers() };
-    let (engine, latest) = Engine::new(hub, opts.sim, shared.clone(), writer);
+    let (engine, latest) = Engine::new(hub, opts.sim, settings.clone(), writer);
     let members = fleet.clone();
-    let engine = engine
-        .with_config_path(config_path.clone())
-        .with_members(Box::new(move || members.fleet().map(|f| f.members()).unwrap_or_default()));
+    let engine = engine.with_members(Box::new(move || members.fleet().map(|f| f.members()).unwrap_or_default()));
     let observation = engine.observation();
     let activity = engine.activity();
     // Who's in the room survives a restart (airing and the heater don't).
-    if let Ok(cfg) = shared.read() {
-        let p = cfg.room.presence;
-        activity.update(|a| {
-            a.people = p.people;
-            a.cat = p.cat;
-        });
-    }
+    let here = settings.read(|c| c.room.presence);
+    activity.update(|a| (a.people, a.cat) = (here.people, here.cat));
     let workload = engine.workload();
     let mining = engine.mining();
     let weather = engine.weather();
@@ -130,8 +119,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
 
     let state = AppState {
         latest,
-        config: shared,
-        config_path,
+        settings,
         store: reader,
         guard,
         observation,

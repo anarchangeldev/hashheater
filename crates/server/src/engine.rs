@@ -5,16 +5,16 @@
 
 use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::sensors::SensorHub;
+use hashheater_core::settings::Settings;
 use hashheater_core::snapshot::{RoomPeer, Snapshot};
 use hashheater_core::storage::{Level, Store};
 use hashheater_core::workload::folding::{FoldingAtHome, FoldingHandle};
 use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
-pub type SharedConfig = Arc<RwLock<Config>>;
 pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
 
 /// "It's actually 21.3 °C in here": a one-off correction of the room
@@ -58,14 +58,20 @@ const DOWNSAMPLE_EVERY: Duration = Duration::from_secs(3600);
 
 /// Mining settings and electricity price as they are now (changes apply
 /// without a restart).
-fn mining_context(c: &SharedConfig) -> MiningContext {
-    c.read()
-        .map(|c| MiningContext {
-            mining: c.workload.mining.clone(),
-            price_per_kwh: c.electricity.price_per_kwh,
-            currency: c.electricity.currency.clone(),
-        })
-        .unwrap_or_default()
+fn mining_context(c: &Config) -> MiningContext {
+    MiningContext {
+        mining: c.workload.mining.clone(),
+        price_per_kwh: c.electricity.price_per_kwh,
+        currency: c.electricity.currency.clone(),
+    }
+}
+
+/// Keep something for the next start. What it records is in effect
+/// already, so a failure is only logged.
+pub(crate) fn remember(settings: &Settings, what: &str, edit: impl FnOnce(&mut Config)) {
+    if let Err(e) = settings.set(edit) {
+        tracing::warn!("{what} not remembered: {e}");
+    }
 }
 
 fn unix_now() -> f64 {
@@ -75,12 +81,11 @@ fn unix_now() -> f64 {
 pub struct Engine {
     hub: SensorHub,
     demo: bool,
-    config: SharedConfig,
+    settings: Settings,
     store: Option<Store>,
     tx: watch::Sender<Option<Arc<Snapshot>>>,
     observation: RoomObservation,
     activity: ActivityHandle,
-    config_path: Option<std::path::PathBuf>,
     workload: SharedWorkload,
     mining: MiningHandle,
     science: Option<FoldingHandle>,
@@ -243,15 +248,15 @@ fn new_correction_id() -> String {
 }
 
 impl Engine {
-    pub fn new(hub: SensorHub, demo: bool, config: SharedConfig, store: Option<Store>) -> (Self, LatestSnapshot) {
+    pub fn new(hub: SensorHub, demo: bool, settings: Settings, store: Option<Store>) -> (Self, LatestSnapshot) {
         let (tx, rx) = watch::channel(None);
-        let mut workload_cfg = config.read().map(|c| c.workload.clone()).unwrap_or_default();
+        let mut workload_cfg = settings.read(|c| c.workload.clone());
         // Restarted by an update: carry on with what ran before (guard still checks first).
         if !demo && hashheater_core::config::take_update_restart() {
             workload_cfg.on_start = hashheater_core::workload::OnStart::Resume;
         }
-        let mining_cfg = config.clone();
-        let miner = MiningWorkload::new(Box::new(move || mining_context(&mining_cfg)));
+        let mining_cfg = settings.clone();
+        let miner = MiningWorkload::new(Box::new(move || mining_cfg.read(mining_context)));
         let mining = miner.handle();
         let mut manager = WorkloadManager::for_hub(&hub, &workload_cfg).with_workload(Mode::Mining, Box::new(miner));
         let mut science = None;
@@ -263,22 +268,18 @@ impl Engine {
         let workload = manager.shared();
         let weather = hashheater_core::weather::WeatherHandle::default();
         if !demo {
-            let cfg = config.clone();
-            hashheater_core::weather::spawn_fetcher(
-                move || cfg.read().map(|c| c.weather.clone()).unwrap_or_default(),
-                weather.clone(),
-            );
+            let cfg = settings.clone();
+            hashheater_core::weather::spawn_fetcher(move || cfg.read(|c| c.weather.clone()), weather.clone());
         }
         (
             Self {
                 hub,
                 demo,
-                config,
+                settings,
                 store,
                 tx,
                 observation: RoomObservation::default(),
                 activity: ActivityHandle::default(),
-                config_path: None,
                 workload,
                 mining,
                 science,
@@ -302,7 +303,6 @@ impl Engine {
         )
     }
 
-    /// Where to save learned values (room sensor calibration).
     /// Share the room with the fleet through the encrypted links.
     pub fn with_sync(mut self, sync: std::sync::Arc<crate::room_sync::RoomSync>) -> Self {
         self.sync = Some(sync);
@@ -313,11 +313,6 @@ impl Engine {
     /// each other's heat.
     pub fn with_members(mut self, members: MembersFn) -> Self {
         self.members = Some(members);
-        self
-    }
-
-    pub fn with_config_path(mut self, path: Option<std::path::PathBuf>) -> Self {
-        self.config_path = path;
         self
     }
 
@@ -332,12 +327,12 @@ impl Engine {
         self.workload.clone()
     }
 
-    /// Mining profitability and switching state, for the API.
     /// What the weather fetcher knows.
     pub fn weather(&self) -> hashheater_core::weather::WeatherHandle {
         self.weather.clone()
     }
 
+    /// Mining profitability and switching state, for the API.
     pub fn mining(&self) -> MiningHandle {
         self.mining.clone()
     }
@@ -388,7 +383,7 @@ impl Engine {
 
             let devices = self.hub.poll();
             let providers = self.hub.statuses();
-            let mut config = self.config.read().map(|c| c.clone()).unwrap_or_default();
+            let mut config = self.settings.get();
             // Outdoors: the weather when it's on and fresh, else the setting.
             let outdoor = if config.weather.enabled {
                 self.weather.lock().ok().and_then(|w| w.outdoor_c(unix_now()))
@@ -410,38 +405,27 @@ impl Engine {
                 if step.applied {
                     // Only the groups that came in, onto the live room and
                     // switches: an edit made here meanwhile stays.
-                    if let Ok(mut c) = self.config.write() {
-                        let live = &mut *c;
-                        let applied = self.activity.update(|a| {
+                    let before = activity;
+                    remember(&self.settings, "the shared room", |live| {
+                        activity = self.activity.update(|a| {
                             for (g, v) in &step.incoming {
                                 let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
                             }
                         });
-                        if let Some(p) = &self.config_path {
-                            if let Err(e) = live.save(p) {
-                                tracing::warn!("saving the shared room failed: {e}");
-                            }
-                        }
                         config.room = live.room.clone();
-                        // Switches flipped elsewhere are logged there, not here.
-                        if applied != activity {
-                            last_activity = applied;
-                        }
-                        activity = applied;
+                    });
+                    // Switches flipped elsewhere are logged there, not here.
+                    if activity != before {
+                        last_activity = activity;
                     }
                 }
                 if let Some(new) = sync.weather(&config.weather) {
-                    if let Ok(mut c) = self.config.write() {
+                    remember(&self.settings, "the fleet's weather place", |c| {
                         // Unless it was edited here this very moment.
                         if c.weather == config.weather {
                             c.weather = new;
-                            if let Some(p) = &self.config_path {
-                                if let Err(e) = c.save(p) {
-                                    tracing::warn!("saving the fleet's weather place failed: {e}");
-                                }
-                            }
                         }
-                    }
+                    });
                 }
                 if step.new_room {
                     sync.bring_history(self.room_history());
@@ -700,7 +684,7 @@ impl Engine {
         // Newest first: everything before the last correction is newer than it.
         let since = &events[..last.unwrap_or(events.len())];
         self.disturbed = since.iter().any(|e| e.kind == "room.airing.start" || e.kind == "room.heater.on");
-        let Ok(cfg) = self.config.read().map(|c| c.clone()) else { return };
+        let cfg = self.settings.get();
         let mut l = cfg.room.learned;
         let model = cfg.room.thermal(RoomActivity::default()).model;
         match self.last_correction_ts {
@@ -746,8 +730,7 @@ impl Engine {
         if gap > 7.0 * 86_400.0 {
             return None; // too old to mean anything
         }
-        let config = self.config.read().ok()?.clone();
-        let th = config.room.thermal(RoomActivity::default());
+        let th = self.settings.read(|c| c.room.thermal(RoomActivity::default()));
         Some(th.model.temperature_after(last.value, th.base_c, 0.0, gap))
     }
 
@@ -758,26 +741,16 @@ impl Engine {
         learned.learn(error_c, self.disturbed);
         self.disturbed = false;
         self.learn_weight = Some(learned.weight);
-        let Ok(mut cfg) = self.config.write() else { return };
-        cfg.room.learned = learned;
-        if let Some(p) = &self.config_path {
-            if let Err(e) = cfg.save(p) {
-                tracing::warn!("saving what the room learned failed: {e}");
-            }
-        }
+        remember(&self.settings, "what the room learned", |c| c.room.learned = learned);
     }
 
     /// A correction also teaches the room sensor (if one is chosen) its offset.
     fn calibrate_room_sensor(&mut self, devices: &[hashheater_core::sensors::DeviceSample], observed: f64) {
-        let Ok(mut cfg) = self.config.write() else { return };
-        let Some(id) = cfg.room_sensor.sensor_id.clone() else { return };
-        let Some((_, sensor_c)) = hashheater_core::snapshot::find_temperature(devices, &id) else { return };
-        cfg.room_sensor.calibrate(sensor_c, observed);
-        if let Some(p) = &self.config_path {
-            if let Err(e) = cfg.save(p) {
-                tracing::warn!("saving room sensor calibration failed: {e}");
-            }
-        }
+        remember(&self.settings, "room sensor calibration", |c| {
+            let Some(id) = c.room_sensor.sensor_id.clone() else { return };
+            let Some((_, sensor_c)) = hashheater_core::snapshot::find_temperature(devices, &id) else { return };
+            c.room_sensor.calibrate(sensor_c, observed);
+        });
     }
 
     /// Airing / space heater changes go to the event log, so calibration can
@@ -967,7 +940,7 @@ mod tests {
     #[test]
     fn learning_survives_a_restart() {
         use hashheater_core::storage::{Level, Store};
-        let cfg: SharedConfig = std::sync::Arc::new(std::sync::RwLock::new(hashheater_core::config::Config::default()));
+        let cfg = Settings::default();
         let now = 1_000_000.0;
         let engine = |store: Option<Store>| {
             Engine::new(hashheater_core::sensors::SensorHub::simulated(), true, cfg.clone(), store).0
@@ -1001,7 +974,7 @@ mod tests {
 
     #[test]
     fn the_history_for_the_fleet_has_no_people_or_cat() {
-        let cfg = std::sync::Arc::new(std::sync::RwLock::new(hashheater_core::config::Config::default()));
+        let cfg = Settings::default();
         let store = Store::open_in_memory().unwrap();
         let mut e = Engine::new(hashheater_core::sensors::SensorHub::simulated(), true, cfg, Some(store)).0;
         let now = unix_now() as i64;

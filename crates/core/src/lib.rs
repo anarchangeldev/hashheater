@@ -11,6 +11,7 @@ pub mod heat;
 pub mod physics;
 pub mod room;
 pub mod sensors;
+pub mod settings;
 pub mod snapshot;
 pub mod storage;
 pub mod weather;

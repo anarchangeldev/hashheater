@@ -2,8 +2,8 @@ use clap::{Parser, Subcommand};
 use hashheater_core::heat::{self, HeatAssumptions};
 use hashheater_core::physics::{Construction, Insulation, RoomGeometry, RoomModel};
 use hashheater_core::sensors::{Availability, Quality, Reading, SensorHub};
+use hashheater_core::settings::Settings;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -280,22 +280,12 @@ fn serve(
     Ok(())
 }
 
-fn load_config() -> anyhow::Result<(Arc<RwLock<hashheater_core::config::Config>>, Option<PathBuf>)> {
-    use hashheater_core::config;
-    let path = config::default_config_path();
-    let cfg = match &path {
-        Some(p) => config::Config::load(p)?,
-        None => config::Config::default(),
-    };
-    Ok((Arc::new(RwLock::new(cfg)), path))
-}
-
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Tui) {
         Command::Tui => {
-            let (config, path) = load_config()?;
-            tui::run(hub(cli.sim), cli.sim, config, path)?
+            let settings = Settings::load(hashheater_core::config::default_config_path())?;
+            tui::run(hub(cli.sim), cli.sim, settings)?
         }
         Command::Detect => detect(cli.sim),
         Command::Token => println!("{}", hashheater_server::app::token()?),

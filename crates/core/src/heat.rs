@@ -5,7 +5,7 @@ use crate::sensors::{DeviceSample, Quality, Reading};
 use serde::Serialize;
 
 /// Assumptions used where nothing is measured. All user-overridable.
-#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct HeatAssumptions {
     // Values equal to the detected default are not written to the config
