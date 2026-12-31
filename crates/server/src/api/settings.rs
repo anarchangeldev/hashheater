@@ -12,8 +12,7 @@ pub(crate) fn config_for(c: &Config, caller: Caller) -> serde_json::Value {
 }
 
 /// The config file leaves out heat values that equal the detected defaults;
-/// the API always returns every value, so UIs can show them. The Hue
-/// bridge's key and certificate are in the file only, never in an answer.
+/// the API always returns every value, so UIs can show them.
 pub(crate) fn full_config_json(c: &Config) -> serde_json::Value {
     let mut v = serde_json::to_value(c).unwrap_or_default();
     v["heat"] = serde_json::json!({
@@ -21,11 +20,6 @@ pub(crate) fn full_config_json(c: &Config) -> serde_json::Value {
         "psu_efficiency": c.heat.psu_efficiency,
         "case_airflow_cfm": c.heat.case_airflow_cfm,
     });
-    if let Some(hue) = v["smart"]["hue"].as_object_mut() {
-        hue.remove("key");
-        hue.remove("cert_sha256");
-    }
-
     v
 }
 

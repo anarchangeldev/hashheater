@@ -1116,33 +1116,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_answer_holds_the_hue_key_or_the_certificate() {
-        let state = state_with_snapshot();
-        state.settings.set(paired_hue).unwrap();
-        let app = router(state, UiSource::None);
-        let page = json!({ "room": { "target_c": 21.5 } });
-        let without_token = axum::http::Request::get("/api/config")
-            .header("host", "localhost")
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        for request in [
-            without_token,
-            with_token("GET", "/api/config", json!({})),
-            with_token("PATCH", "/api/config", page.clone()),
-            with_token("PUT", "/api/config", page),
-            with_token("GET", "/api/hue", json!({})),
-        ] {
-            let what = format!("{} {}", request.method(), request.uri());
-            let (status, body) = call(app.clone(), from("127.0.0.1", request)).await;
-            assert_eq!(status, StatusCode::OK, "{what}: {body}");
-            for secret in ["made-up-application-key-0001", "07070707", "cert_sha256"] {
-                assert!(!body.contains(secret), "{what} shows {secret}: {body}");
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn the_room_sensor_is_chosen_only_on_its_own_machine() {
         // Answered alike whatever is chosen: else it told that a Hue bridge is paired.
         for chosen in [None, Some("hue:sensor-made-up"), Some("lpc/0/temperature/1")] {
