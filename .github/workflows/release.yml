@@ -87,14 +87,12 @@ jobs:
           b=target/${{ matrix.target }}/release/bundle
           find "$b" -maxdepth 2 -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*-setup.exe.sig' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} out/ \;
           cp dist-cli/* out/
-          echo "${{ matrix.platform }}" > out/.platform-${{ matrix.target }}
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
           name: hashheater-${{ matrix.target }}
           path: out/*
-          include-hidden-files: true
 
   release:
     needs: build
@@ -141,7 +139,10 @@ jobs:
           }
           json.dump(doc, open("out/latest.json", "w"), indent=2)
           print(json.dumps(doc, indent=2)[:2000])
+      # A draft: the Mac build and its signature come later, and
+      # sign-and-publish.ps1 publishes it once everything is in.
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
           generate_release_notes: true
+          draft: true

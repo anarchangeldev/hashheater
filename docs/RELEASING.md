@@ -29,7 +29,8 @@ directory, user name, repository path) is still in them.
    do not patch it.
 2. Tag and push: `git tag -a vX.Y.Z -m "HashHeater X.Y.Z" && git push origin vX.Y.Z`.
 3. The Release workflow builds Linux and Windows, signs their updater
-   bundles and publishes the release with `latest.json`. Linux is
+   bundles and creates the release as a draft with `latest.json`
+   (`sign-and-publish.ps1` publishes it in step 6, once the Mac build is in). Linux is
    required; if Windows fails, the release still goes out (see step 5).
    There is no macOS job: GitHub's macOS runners are often out of
    capacity, and a job waiting for one would hold the release back.

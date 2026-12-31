@@ -164,4 +164,6 @@ Write-Step "Publish to $Tag"
 if ($newSigs.Count) { Invoke-Native gh (@('release', 'upload', $Tag, '--repo', $GitHubRepo) + $newSigs) }
 Invoke-Native gh @('release', 'upload', $Tag, '--repo', $GitHubRepo, '--clobber', $latest)
 if ($NotesFile) { Invoke-Native gh @('release', 'edit', $Tag, '--repo', $GitHubRepo, '--notes-file', (Resolve-Path $NotesFile).Path) }
+# CI leaves the release as a draft until everything is signed: publish it now.
+if ($release.isDraft) { Invoke-Native gh @('release', 'edit', $Tag, '--repo', $GitHubRepo, '--draft=false', '--latest') }
 Write-Host "Done: $($release.url)"
