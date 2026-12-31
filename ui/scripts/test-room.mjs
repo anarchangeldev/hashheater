@@ -42,6 +42,30 @@ test('an L-shaped room is not a box', () => {
   assert.equal(r.walls.length, 5)
 })
 
+test('a scan of a room that is no box counts no wall twice', () => {
+  const b = box()
+  b.walls.push(wall('in', 1, 1, 0, 0, 0))
+  b.windows = [{ category: { window: {} }, dimensions: [1.2, 1, 0], identifier: 'w', parentIdentifier: 'zm', transform: T(-1, 0, 0, -1.5) }]
+  const old = [
+    { name: 'Outer wall', kind: 'outdoor', area_m2: 0, u_value: 1, face: 'wall', side: 'back', auto_area: true },
+    { name: 'Floor', kind: 'unheated', area_m2: 0, u_value: 1, face: 'floor', auto_area: true },
+    { name: 'Window', kind: 'outdoor', area_m2: 2, u_value: 3, face: 'wall', side: 'back', opening: true },
+  ]
+  const r = room.parseRoomPlan(JSON.stringify(b))
+  const all = room.withScan(r, old)
+  const walls = all.reduce((s, x) => (room.faceOf(x) === 'wall' ? s + x.area_m2 : s), 0)
+  assert.ok(Math.abs(walls - (4 + 4 + 3 + 3 + 1) * 2.5) < 0.01, `${walls} m² with the window`)
+  assert.deepEqual(all.filter((x) => x.auto_area).map((x) => x.name), ['Floor'])
+  // Scanned again as a box: the walls listed one by one go.
+  const again = room.withScan(room.parseRoomPlan(JSON.stringify(box())), all)
+  assert.deepEqual(again.map((x) => x.name), ['Floor', 'Window (from scan)'])
+})
+
+test('a box scan keeps what is behind the walls', () => {
+  const old = [{ name: 'Outer wall', kind: 'outdoor', area_m2: 0, u_value: 1, face: 'wall', side: 'back', auto_area: true }]
+  assert.deepEqual(room.withScan(room.parseRoomPlan(JSON.stringify(box())), old), old)
+})
+
 test('bad files are refused with a message', () => {
   assert.throws(() => room.parseRoomPlan('nope'), /JSON/)
   assert.throws(() => room.parseRoomPlan('{"walls":[]}'), /at least 3/)

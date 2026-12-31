@@ -2,7 +2,7 @@
   // What is around the room: walls, windows, floors, and how warm it is behind them.
   import { form } from './form.svelte'
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
+  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
   import WeatherPlace from './WeatherPlace.svelte'
 
@@ -28,20 +28,17 @@
       scanError = err instanceof Error ? err.message : String(err)
     }
   }
+  /** What the scan takes the place of, in words. */
+  const replaced = $derived.by(() => {
+    if (!scan) return ''
+    const { windows, doors, openings } = scan.counts
+    const parts = [scan.box ? '' : 'walls', windows ? 'windows' : '', doors + openings ? 'doors' : '']
+    return new Intl.ListFormat('en').format(parts.filter(Boolean))
+  })
   function useScan() {
     if (!scan) return
     settings.room = { ...scan.geometry }
-    // The scan's windows replace the old windows only if it found any (scans
-    // miss windows), likewise doors; what's behind each wall stays.
-    // A door says so in its name; any other opening counts as a window.
-    const isWindow = (b: Boundary) => !/door|dveř|dvere|opening|průchod/i.test(b.name)
-    const hasWindows = scan.counts.windows > 0
-    const hasDoors = scan.counts.doors + scan.counts.openings > 0
-    const keep = settings.boundaries.filter((b: Boundary) => {
-      if (isOpening(b)) return isWindow(b) ? !hasWindows : !hasDoors
-      return !(scan!.walls.length && faceOf(b) === 'wall' && !b.auto_area)
-    })
-    settings.boundaries = [...keep, ...scan.walls, ...scan.openings]
+    settings.boundaries = withScan(scan, settings.boundaries)
     irregular = !scan.box
     scan = null
     form.changed()
@@ -108,7 +105,7 @@
       <span class="muted small">
         {scan.counts.walls} walls{scan.box ? ' (a simple box)' : ' (not a simple box: walls are listed one by one)'} · {scan.counts.windows} window{scan.counts.windows === 1 ? '' : 's'} · {scan.counts.doors} door{scan.counts.doors === 1 ? '' : 's'}{scan.counts.openings ? ` · ${scan.counts.openings} opening${scan.counts.openings === 1 ? '' : 's'}` : ''}
       </span>
-      <span class="muted small">Using it sets the room size{scan.counts.windows ? ' and replaces the windows' : ''}{scan.counts.doors + scan.counts.openings ? `${scan.counts.windows ? ' and' : ' and replaces the'} doors` : ''}. Then check the height, add windows the scan missed and pick what's behind each wall.</span>
+      <span class="muted small">Using it sets the room size{replaced ? ` and replaces the ${replaced}` : ''}. Then check the height, add windows the scan missed and pick what's behind each wall.</span>
       <div><button onclick={useScan}>Use this scan</button> <button class="ghost" onclick={() => (scan = null)}>Cancel</button></div>
     </div>
   {/if}

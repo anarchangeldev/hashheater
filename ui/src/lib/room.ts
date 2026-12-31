@@ -171,6 +171,26 @@ export interface ScanResult {
   counts: { walls: number; doors: number; windows: number; openings: number }
 }
 
+const FROM_SCAN = '(from scan)'
+
+/**
+ * The surfaces after taking in a scan. Its windows replace the old windows
+ * only if it found any (scans miss windows), likewise doors. A box keeps its
+ * walls and what's behind them; otherwise the scan's walls replace them.
+ */
+export function withScan(scan: ScanResult, old: Boundary[]): Boundary[] {
+  // A door says so in its name; any other opening counts as a window.
+  const isWindow = (b: Boundary) => !/door|dveř|dvere|opening|průchod/i.test(b.name)
+  const hasDoors = scan.counts.doors + scan.counts.openings > 0
+  const keep = old.filter((b) => {
+    if (isOpening(b)) return isWindow(b) ? scan.counts.windows === 0 : !hasDoors
+    if (faceOf(b) !== 'wall') return true
+    return scan.box && !b.name.endsWith(FROM_SCAN)
+  })
+
+  return [...keep, ...scan.walls, ...scan.openings]
+}
+
 export const SCAN_MAX_BYTES = 30 * 1024 * 1024
 
 type V2 = [number, number]
@@ -298,14 +318,16 @@ export function parseRoomPlan(text: string): ScanResult {
     ...doors.map((p) => opening(p, 'Door (from scan)', 'heated', 2.0)),
     ...holes.map((p) => opening(p, 'Opening without a door (from scan)', 'heated', 3.0)),
   ]
+  /** What the windows and doors take of a wall. */
+  const holesIn = (i: number) => [...windows, ...doors, ...holes].reduce((s, p) => (wallOf(p) === i ? s + p.w * p.h : s), 0)
   const wallSurfaces: Boundary[] = box
     ? []
     : walls.map((w, i) => ({
-        name: `Wall ${i + 1} (from scan)`,
+        name: `Wall ${i + 1} ${FROM_SCAN}`,
         kind: 'heated',
         face: 'wall',
         side: sides[i],
-        area_m2: round(w.w * w.h, 0.1),
+        area_m2: round(Math.max(0, w.w * w.h - holesIn(i)), 0.1),
         u_value: 1.5,
       }))
   // Look at the room from its door: the first door's wall becomes the front
