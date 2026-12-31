@@ -60,6 +60,13 @@ pub struct Fleet {
     peers: Arc<RwLock<HashMap<String, Peer>>>,
 }
 
+impl Member {
+    /// Where to reach it, `address:port` (fleet machines have IPv4 addresses only).
+    pub fn host_port(&self) -> String {
+        format!("{}:{}", self.address, self.port)
+    }
+}
+
 impl Fleet {
     pub fn members(&self) -> Vec<Member> {
         let Ok(peers) = self.peers.read() else { return Vec::new() };
@@ -94,10 +101,7 @@ impl Fleet {
             let p = peers.get(name).ok_or_else(|| anyhow::anyhow!("no machine called {name} in the fleet"))?;
             (*p.addrs.first().ok_or_else(|| anyhow::anyhow!("{name} has no address yet"))?, p.port)
         };
-        let host = match ip {
-            IpAddr::V4(v4) => format!("{v4}:{port}"),
-            IpAddr::V6(v6) => format!("[{v6}]:{port}"),
-        };
+        let host = std::net::SocketAddr::new(ip, port);
         let agent = lan_agent(Duration::from_secs(4));
         let body = agent
             .get(format!("http://{host}/api/room"))
@@ -340,10 +344,7 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
 }
 
 fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_json::Value> {
-    let host = match ip {
-        IpAddr::V4(v4) => format!("{v4}:{port}"),
-        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
-    };
+    let host = std::net::SocketAddr::new(ip, port);
     let body = agent
         .get(format!("http://{host}/api/snapshot"))
         .call()?

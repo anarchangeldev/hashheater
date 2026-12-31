@@ -244,11 +244,7 @@ pub(crate) async fn start_joining(
     else {
         return (StatusCode::NOT_FOUND, "that machine isn't online in the fleet").into_response();
     };
-    let addr = if m.address.contains(':') {
-        format!("[{}]:{}", m.address, m.port)
-    } else {
-        format!("{}:{}", m.address, m.port)
-    };
+    let addr = m.host_port();
     tokio::spawn(fleet_join::ask(hub, st.joining.clone(), m.name, addr));
     StatusCode::ACCEPTED.into_response()
 }

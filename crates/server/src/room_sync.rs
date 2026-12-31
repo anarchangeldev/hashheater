@@ -105,9 +105,14 @@ fn new_log_id(path: &std::path::Path) -> String {
     id
 }
 
+/// The room machine `id` is in, once it has one in the fleet.
+fn room_of(r: &Replica, id: &str) -> Option<String> {
+    r.machines().into_iter().find(|(machine, _)| machine == id).and_then(|(_, m)| m.room)
+}
+
 /// All group keys of the room `me` is in.
 fn my_room_keys(r: &Replica, me: &str) -> std::collections::BTreeSet<String> {
-    let Some(room) = r.machines().into_iter().find(|(id, _)| id == me).and_then(|(_, m)| m.room) else {
+    let Some(room) = room_of(r, me) else {
         return Default::default();
     };
     let prefix = format!("room/{room}/");
@@ -218,7 +223,7 @@ impl RoomSync {
     /// The room this machine is in, once it has one in the fleet.
     pub fn my_room(&self) -> Option<String> {
         let i = self.inner.lock().ok()?;
-        i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room)
+        room_of(&i.r, self.hub.id())
     }
 
     /// One engine tick: publish what changed here, take in what came from
@@ -297,7 +302,7 @@ impl RoomSync {
     pub fn room_events(&self) -> Vec<(f64, String)> {
         let Ok(i) = self.inner.lock() else { return Vec::new() };
         let me = self.hub.id().to_string();
-        let Some(room) = i.r.machines().into_iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room) else {
+        let Some(room) = room_of(&i.r, &me) else {
             return Vec::new();
         };
         i.r.history()
@@ -416,12 +421,11 @@ impl RoomSync {
         let Ok(mut i) = self.inner.lock() else { return false };
         let now = Self::now(&mut i);
         let me = self.hub.id().to_string();
-        let Some(from) = i.r.machines().into_iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room) else {
+        let Some(from) = room_of(&i.r, &me) else {
             return false;
         };
         let out = i.r.merge_room(&from, into, now);
-        let moved =
-            i.r.machines().into_iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room).as_deref() == Some(into);
+        let moved = room_of(&i.r, &me).as_deref() == Some(into);
         // Take the new room's groups in whole on the next step.
         let prefix = format!("room/{into}/");
         let keys: Vec<String> = i.r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
@@ -437,7 +441,7 @@ impl RoomSync {
         let Ok(mut i) = self.inner.lock() else { return };
         let now = Self::now(&mut i);
         i.r.corrected(now);
-        let room = i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room);
+        let room = room_of(&i.r, self.hub.id());
         let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
         let out = i.r.log("room.observed", room.as_deref(), data, now);
         self.save(&i);
@@ -467,7 +471,7 @@ impl RoomSync {
     pub fn log(&self, kind: &str) {
         let Ok(mut i) = self.inner.lock() else { return };
         let now = Self::now(&mut i);
-        let room = i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room);
+        let room = room_of(&i.r, self.hub.id());
         let out = i.r.log(kind, room.as_deref(), serde_json::Value::Null, now);
         drop(i);
         self.send(out);
