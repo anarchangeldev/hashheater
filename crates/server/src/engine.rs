@@ -660,6 +660,182 @@ mod tests {
         serde_json::json!({ "demo": demo, "room": room, "heat": { "heat_w": { "value": heat } } })
     }
 
+    /// An engine on simulated hardware, stepped by hand, a second a step.
+    struct Stepped {
+        engine: Engine,
+        latest: LatestSnapshot,
+        carried: Carried,
+        now: Instant,
+        ts: f64,
+    }
+
+    impl Stepped {
+        fn new(settings: Settings, setup: impl FnOnce(Engine) -> Engine) -> Self {
+            let store = Store::open_in_memory().unwrap();
+            let (engine, latest) =
+                Engine::new(hashheater_core::sensors::SensorHub::simulated(), true, settings, Some(store));
+            let mut engine = setup(engine);
+            let (now, ts) = (Instant::now(), 1_000_000.0);
+            let carried = engine.begin(now, ts);
+
+            Self { engine, latest, carried, now, ts }
+        }
+
+        fn step(&mut self) -> Arc<Snapshot> {
+            self.now += TICK;
+            self.ts += 1.0;
+            self.engine.step(&mut self.carried, self.now, self.ts);
+
+            self.latest.borrow().clone().expect("a step publishes a snapshot")
+        }
+
+        /// Kinds in the event log, oldest first.
+        fn events(&self) -> Vec<String> {
+            let mut events = self.engine.store.as_ref().unwrap().recent_events(100).unwrap();
+            events.reverse();
+
+            events.into_iter().map(|e| e.kind).collect()
+        }
+    }
+
+    fn in_office() -> Settings {
+        let settings = Settings::default();
+        settings.set(|c| c.room.name = "Office".into()).unwrap();
+
+        settings
+    }
+
+    #[test]
+    fn a_step_with_the_load_off_publishes_the_room_moving_by_the_pc_alone() {
+        let mut run = Stepped::new(Settings::default(), |e| e);
+
+        let first = run.step();
+        let later = (0..60).map(|_| run.step()).last().unwrap();
+
+        assert_eq!((first.ts, later.ts), (1_000_001.0, 1_000_061.0));
+        assert_eq!((later.workload.state, later.workload.running), (hashheater_core::workload::RunState::Off, false));
+        assert!(first.heat.heat_w.value > 0.0, "an idle PC heats too");
+        assert!(later.room.current_c > first.room.current_c && later.room.current_c < 20.5, "{}", later.room.current_c);
+        assert_eq!(later.room.correction, None);
+        assert_eq!(run.events(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_step_with_the_load_on_starts_it_after_the_guard_check() {
+        let settings = Settings::default();
+        let mut run = Stepped::new(settings.clone(), |e| e);
+        run.step();
+
+        set_workload(&run.engine.workload(), &settings, Some(Mode::Heat), Some(50.0)).unwrap();
+        let on = run.step();
+        let idle_w = on.heat.heat_w.value;
+        let warm = (0..30).map(|_| run.step()).last().unwrap();
+
+        assert_eq!((on.workload.state, on.workload.running), (hashheater_core::workload::RunState::Running, true));
+        assert!(warm.heat.heat_w.value > idle_w, "{} W after {idle_w} W", warm.heat.heat_w.value);
+        assert_eq!(run.events(), ["workload.intensity", "workload.mode", "workload.start"]);
+        assert_eq!(settings.read(|c| (c.workload.intensity_pct, c.workload.last_mode)), (50.0, Mode::Heat));
+    }
+
+    #[test]
+    fn a_step_after_airing_starts_says_so_and_stops_learning_from_it() {
+        let mut run = Stepped::new(Settings::default(), |e| e);
+        run.step();
+
+        run.engine.activity().update(|a| a.airing = true);
+        let airing = run.step();
+        run.step();
+
+        assert!(airing.room.activity.airing);
+        assert!(run.engine.disturbed);
+        assert_eq!(run.events(), ["room.airing.start"], "logged once, not every step");
+    }
+
+    #[test]
+    fn a_correction_typed_here_sets_the_room_and_is_offered_to_the_others() {
+        let mut run = Stepped::new(Settings::default(), |e| e);
+        run.step();
+
+        run.engine.observation().set(21.3);
+        let corrected = run.step();
+        let after = run.step();
+
+        let shared = corrected.room.correction.clone().expect("offered to the room's other machines");
+        assert_eq!((corrected.room.current_c, shared.temp_c, shared.origin), (21.3, 21.3, None));
+        assert!((after.room.current_c - 21.3).abs() < 0.01, "goes on from there: {}", after.room.current_c);
+        assert_eq!(after.room.correction.as_ref().map(|c| &c.id), Some(&shared.id), "the same one until the next");
+        assert_eq!(run.engine.last_correction_ts, Some(corrected.ts));
+        assert_eq!(run.events(), ["room.observed"]);
+    }
+
+    #[test]
+    fn a_correction_on_another_machine_in_the_room_is_taken_once() {
+        let members = Arc::new(Mutex::new(Vec::new()));
+        let seen = members.clone();
+        let mut run = Stepped::new(in_office(), |e| e.with_members(Box::new(move || seen.lock().unwrap().clone())));
+        (0..10).for_each(|_| drop(run.step()));
+
+        // Corrected there two seconds ago (one from before this start would not count).
+        let correction = serde_json::json!({ "id": "c1", "temp_c": 22.4, "age_s": 2.0 });
+        let theirs = serde_json::json!({ "name": "office", "correction": correction });
+        members.lock().unwrap().push(member("other", true, snap(theirs, 30.0, true)));
+        let taken = run.step();
+        let after = run.step();
+
+        let shared = taken.room.correction.clone().unwrap();
+        assert_eq!((taken.room.current_c, shared.id.as_str(), shared.origin.as_deref()), (22.4, "c1", Some("other")));
+        assert!((after.room.current_c - 22.4).abs() < 0.01, "not taken again: {}", after.room.current_c);
+        assert_eq!(run.events(), ["room.observed"]);
+    }
+
+    #[tokio::test]
+    async fn a_shared_room_brings_its_changes_and_its_leading_temperature() {
+        use crate::link::Password;
+        use crate::room_sync::tests::{hub, serve, until};
+        use crate::room_sync::RoomSync;
+        let password = Password::generate();
+        let ((ha, da), (hb, db)) = (hub("lead", &password), hub("here", &password));
+        let lead = RoomSync::new(ha.clone(), da, "lead", "Lead".into());
+        let here = RoomSync::new(hb.clone(), db, "here", "Here".into());
+        let addr = serve(ha.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(hb.clone(), addr));
+        assert!(until(|| ha.is_linked("here") && hb.is_linked("lead")).await);
+        let settings = Settings::default();
+        let mut run = Stepped::new(settings.clone(), |e| e.with_sync(here.clone()));
+        let (mut room, mut switches) =
+            (RoomConfig { name: "Office".into(), ..Default::default() }, RoomActivity::default());
+        let lead_step = |room: &mut RoomConfig, switches: &mut RoomActivity| {
+            lead.step(room, switches, 24.5, 100.0, true);
+        };
+        // Corrected, so its temperature is one to go by from the start.
+        lead_step(&mut room, &mut switches);
+        lead.corrected(24.4, 24.5);
+        run.step();
+        assert!(until(|| here.rooms().len() == 2).await);
+        let office = here.rooms().into_iter().find(|(_, name)| name == "Office").unwrap().0;
+        assert!(here.join_room(&office) && lead.set_main(&office, "lead"));
+
+        // The lead changes the target and opens the window.
+        room.target_c = 22.5;
+        switches.airing = true;
+        let mut followed = None;
+        for _ in 0..200 {
+            lead_step(&mut room, &mut switches);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let snap = run.step();
+            if snap.room.current_c == 24.5 && snap.room.activity.airing && snap.room.target_c == 22.5 {
+                followed = Some(snap);
+                break;
+            }
+        }
+
+        let followed = followed.expect("the room and the lead's temperature arrive");
+        assert_eq!(followed.room.name, "Office");
+        assert_eq!(settings.read(|c| (c.room.name.clone(), c.room.target_c)), ("Office".to_string(), 22.5));
+        assert_eq!(followed.room.correction, None, "following is not a correction");
+        assert!(!run.events().contains(&"room.airing.start".to_string()), "flipped there, logged there");
+    }
+
     #[test]
     fn machines_in_the_same_room_count_each_other() {
         let room = RoomConfig { name: "Office".into(), ..Default::default() };

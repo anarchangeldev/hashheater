@@ -475,12 +475,12 @@ impl RoomSync {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::link::Password;
     use std::time::Duration;
 
-    fn hub(id: &str, p: &Password) -> (Arc<Hub>, PathBuf) {
+    pub(crate) fn hub(id: &str, p: &Password) -> (Arc<Hub>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("hh-room-sync-{id}-{}", rand::random::<u32>()));
         let h = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
         h.use_password(p).unwrap();
@@ -539,7 +539,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    async fn serve(hub: Arc<Hub>) -> String {
+    pub(crate) async fn serve(hub: Arc<Hub>) -> String {
         use axum::extract::{State, WebSocketUpgrade};
         let app = axum::Router::new()
             .route(
@@ -555,7 +555,7 @@ mod tests {
         addr
     }
 
-    async fn until(mut f: impl FnMut() -> bool) -> bool {
+    pub(crate) async fn until(mut f: impl FnMut() -> bool) -> bool {
         for _ in 0..200 {
             if f() {
                 return true;
