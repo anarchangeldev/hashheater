@@ -65,7 +65,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked -p hashheater-gui -- -D warnings
+      - run: cargo clippy --locked -p hashheater-gui --all-targets -- -D warnings
+      - run: cargo test --locked -p hashheater-gui
 
   ui:
     name: UI

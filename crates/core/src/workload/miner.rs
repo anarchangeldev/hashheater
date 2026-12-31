@@ -501,7 +501,11 @@ mod tests {
 
     #[test]
     fn what_a_miner_printed_stays_on_this_machine() {
-        let mut w = shell_mining("echo cannot open /home/someone/miner/config.json; exit 3", no_games());
+        #[cfg(windows)]
+        let fails = "echo cannot open /home/someone/miner/config.json& exit 3";
+        #[cfg(unix)]
+        let fails = "echo cannot open /home/someone/miner/config.json; exit 3";
+        let mut w = shell_mining(fails, no_games());
         w.poll();
         let now = Instant::now();
         w.start(1.0, now + Duration::from_secs(3600)).unwrap();
