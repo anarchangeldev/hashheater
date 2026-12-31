@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// No message for this long: the machine is gone.
 pub const SILENT_MS: i64 = 20_000;
@@ -30,7 +30,11 @@ pub const SLEEP_GAP_MS: i64 = 15_000;
 /// How long log entries are kept.
 pub const LOG_KEEP_MS: i64 = 90 * 86_400_000;
 
-const BATCH: usize = 500;
+/// Entries per message. With `MAX_DATA` this keeps a message under 1 MB.
+const BATCH: usize = 100;
+const MAX_DATA: usize = 8 * 1024;
+/// Groups per message, in bytes of their text (one more value may follow).
+const GROUPS_BYTES: usize = 512 * 1024;
 const MAX_KEY: usize = 200;
 const MAX_VALUE: usize = 64 * 1024;
 const MAX_GROUPS: usize = 5_000;
@@ -98,9 +102,14 @@ pub struct Beat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Msg {
-    /// First message on a link, both ways; also asks for missing entries.
+    /// Ends the greeting on a new link, both ways: the (last) groups, and
+    /// a request for missing entries.
     Sync {
         groups: Groups,
+        have: BTreeMap<String, u64>,
+    },
+    /// A request for missing entries only.
+    Have {
         have: BTreeMap<String, u64>,
     },
     Groups {
@@ -149,17 +158,63 @@ pub struct Machine {
     pub joined_ms: i64,
 }
 
+/// Version of [`Saved`].
+pub const SAVED_VERSION: u32 = 1;
+
 /// What survives a restart.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
+    pub version: u32,
     pub groups: Groups,
     pub logs: BTreeMap<String, Vec<Entry>>,
     /// Highest number seen per log; stays when old entries are dropped.
     pub have: BTreeMap<String, u64>,
-    /// Shape another machine's edit replaced here, per room. Not shared.
+    pub room: RoomState,
+}
+
+/// What this machine alone remembers about rooms. Not shared.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomState {
+    /// Shape another machine's edit replaced here, per room.
     pub previous: BTreeMap<String, Value>,
+    /// Newest correction the own estimate includes.
     pub correction: Stamp,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            version: SAVED_VERSION,
+            groups: Groups::new(),
+            logs: BTreeMap::new(),
+            have: BTreeMap::new(),
+            room: RoomState::default(),
+        }
+    }
+}
+
+impl Saved {
+    /// Refuses the file of a newer version instead of losing part of it.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let s: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if s.version > SAVED_VERSION {
+            return Err(format!("saved by a newer version (format {})", s.version));
+        }
+        Ok(s)
+    }
+}
+
+/// What changed since [`Replica::take_changes`] was last called, by an edit
+/// here or by a message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Changes {
+    /// Keys of the groups that changed.
+    pub groups: BTreeSet<String>,
+    pub entries: Vec<Entry>,
+    /// Anything in [`Saved`] changed.
+    pub save: bool,
 }
 
 /// Messages to send: (member, message).
@@ -185,7 +240,7 @@ pub struct Tick {
     pub silent: Vec<String>,
 }
 
-pub struct Fleet {
+pub struct Replica {
     me: String,
     /// Random per database: a restored or cloned one must not reuse numbers.
     log_id: String,
@@ -194,6 +249,7 @@ pub struct Fleet {
     settled: bool,
     awake_since: i64,
     last_tick: i64,
+    changes: Changes,
 }
 
 pub fn room_key(room: &str, group: &str) -> String {
@@ -209,7 +265,7 @@ fn split_room(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("room/")?.split_once('/')
 }
 
-impl Fleet {
+impl Replica {
     pub fn new(me: &str, log_id: &str, saved: Saved, now: Now) -> Self {
         Self {
             me: me.into(),
@@ -219,7 +275,13 @@ impl Fleet {
             settled: false,
             awake_since: now.mono_ms,
             last_tick: now.mono_ms,
+            changes: Changes::default(),
         }
+    }
+
+    /// Ask after every call, then apply, store and save what it says.
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
     }
 
     pub fn saved(&self) -> &Saved {
@@ -232,46 +294,57 @@ impl Fleet {
         self.s.groups.get(key).map(|g| &g.value)
     }
 
-    /// An edit made on this machine. Always accepted, always the newest.
+    /// An edit made on this machine, always the newest. Ignored when it is
+    /// larger than the others would accept.
     pub fn set(&mut self, key: &str, value: Value, now: Now) -> Out {
-        if self.get(key) == Some(&value) {
+        if self.get(key) == Some(&value) || !self.fits(key, &value) {
             return Vec::new();
         }
         let after = self.s.groups.get(key).map_or(0, |g| g.at.ms + 1);
         let group = Group { at: Stamp { ms: now.utc_ms.max(after), by: self.me.clone() }, value };
         self.s.groups.insert(key.into(), group.clone());
+        self.group_changed(key);
         self.to_all(Msg::Groups { groups: [(key.to_string(), group)].into() }, None)
+    }
+
+    fn fits(&self, key: &str, value: &Value) -> bool {
+        key.len() <= MAX_KEY
+            && value.to_string().len() <= MAX_VALUE
+            && (self.s.groups.contains_key(key) || self.s.groups.len() < MAX_GROUPS)
+    }
+
+    fn group_changed(&mut self, key: &str) {
+        self.changes.groups.insert(key.into());
+        self.changes.save = true;
     }
 
     /// Merge groups from another machine; returns what was news.
     fn merge(&mut self, groups: Groups) -> Groups {
         let mut news = Groups::new();
         for (key, g) in groups {
-            if key.len() > MAX_KEY || !g.at.valid() || g.value.to_string().len() > MAX_VALUE {
-                continue;
-            }
             let old = self.s.groups.get(&key);
-            if old.is_some_and(|o| o.at >= g.at) || (old.is_none() && self.s.groups.len() >= MAX_GROUPS) {
+            if !g.at.valid() || !self.fits(&key, &g.value) || old.is_some_and(|o| o.at >= g.at) {
                 continue;
             }
             if let (Some((room, "shape")), Some(old)) = (split_room(&key), old) {
                 // Only when the author changes: a second edit by the same
                 // machine must not push out the version worth restoring.
                 if old.at.by != g.at.by && old.value != g.value {
-                    self.s.previous.insert(room.into(), old.value.clone());
+                    self.s.room.previous.insert(room.into(), old.value.clone());
                 }
             }
             self.s.groups.insert(key.clone(), g.clone());
+            self.group_changed(&key);
             news.insert(key, g);
         }
         news
     }
 
     pub fn restore_previous(&mut self, room: &str, now: Now) -> Out {
-        let Some(old) = self.s.previous.remove(room) else { return Vec::new() };
+        let Some(old) = self.s.room.previous.remove(room) else { return Vec::new() };
         let key = room_key(room, "shape");
         if let Some(current) = self.get(&key).cloned() {
-            self.s.previous.insert(room.into(), current);
+            self.s.room.previous.insert(room.into(), current);
         }
         self.set(&key, old, now)
     }
@@ -331,7 +404,8 @@ impl Fleet {
             // Another room's temperature means nothing here.
             self.settled = false;
             self.awake_since = now.mono_ms;
-            self.s.correction = Stamp::default();
+            self.s.room.correction = Stamp::default();
+            self.changes.save = true;
         }
         let joined_ms = if old.joined_ms > 0 { old.joined_ms } else { now.utc_ms };
         let m = Machine { name: name.into(), room: room.map(Into::into), away, joined_ms };
@@ -369,12 +443,18 @@ impl Fleet {
 
     // ------------------------------------------------------------ log
 
-    /// Something happened on this machine.
+    /// Something happened on this machine. Ignored when `data` is larger than
+    /// the others would accept.
     pub fn log(&mut self, kind: &str, room: Option<&str>, data: Value, now: Now) -> Out {
+        if data.to_string().len() > MAX_DATA {
+            return Vec::new();
+        }
         let n = self.s.have.get(&self.log_id).copied().unwrap_or(0) + 1;
         let e = Entry { n, ms: now.utc_ms, by: self.me.clone(), room: room.map(Into::into), kind: kind.into(), data };
         self.s.have.insert(self.log_id.clone(), n);
         self.s.logs.entry(self.log_id.clone()).or_default().push(e.clone());
+        self.changes.entries.push(e.clone());
+        self.changes.save = true;
         self.to_all(
             Msg::Log { batch: Batch { log: self.log_id.clone(), after: n - 1, upto: n, entries: vec![e] } },
             None,
@@ -417,7 +497,7 @@ impl Fleet {
             return Vec::new();
         }
         self.peers.entry(peer.into()).or_default().here = true;
-        vec![(peer.into(), self.sync())]
+        self.greeting().into_iter().map(|m| (peer.into(), m)).collect()
     }
 
     pub fn disconnected(&mut self, peer: &str) {
@@ -430,8 +510,24 @@ impl Fleet {
         self.to_all(Msg::Bye { updating }, None)
     }
 
-    fn sync(&self) -> Msg {
-        Msg::Sync { groups: self.s.groups.clone(), have: self.s.have.clone() }
+    /// All groups in messages of a bounded size; the last one also asks for
+    /// missing entries.
+    fn greeting(&self) -> Vec<Msg> {
+        let (mut out, mut groups, mut bytes) = (Vec::new(), Groups::new(), 0);
+        for (key, g) in &self.s.groups {
+            if bytes >= GROUPS_BYTES {
+                out.push(Msg::Groups { groups: std::mem::take(&mut groups) });
+                bytes = 0;
+            }
+            bytes += key.len() + g.value.to_string().len() + 150; // stamp and punctuation
+            groups.insert(key.clone(), g.clone());
+        }
+        out.push(Msg::Sync { groups, have: self.s.have.clone() });
+        out
+    }
+
+    fn entries_for(&self, peer: &str, theirs: &BTreeMap<String, u64>) -> Out {
+        self.missing_for(theirs).into_iter().map(|m| (peer.to_string(), m)).collect()
     }
 
     fn to_all(&self, msg: Msg, except: Option<&str>) -> Out {
@@ -449,9 +545,10 @@ impl Fleet {
         match msg {
             Msg::Sync { groups, have } => {
                 let mut out = self.take_groups(from, groups, now);
-                out.extend(self.missing_for(&have).into_iter().map(|m| (from.to_string(), m)));
+                out.extend(self.entries_for(from, &have));
                 out
             }
+            Msg::Have { have } => self.entries_for(from, &have),
             Msg::Groups { groups } => self.take_groups(from, groups, now),
             Msg::Log { batch } => self.take_batch(from, batch),
             Msg::Beat(b) => {
@@ -495,7 +592,7 @@ impl Fleet {
         }
         if b.after > have {
             // Something is missing in between: ask again from what we have.
-            return vec![(from.into(), self.sync())];
+            return vec![(from.into(), Msg::Have { have: self.s.have.clone() })];
         }
         b.entries.retain(|e| {
             e.n > have
@@ -504,13 +601,15 @@ impl Fleet {
                 && e.by.len() <= 64
                 && e.kind.len() <= 64
                 && e.room.as_ref().is_none_or(|r| r.len() <= 64)
-                && e.data.to_string().len() <= MAX_VALUE
+                && e.data.to_string().len() <= MAX_DATA
         });
         b.entries.sort_by_key(|e| e.n);
         b.entries.dedup_by_key(|e| e.n);
         b.after = have;
         self.s.have.insert(b.log.clone(), b.upto);
         self.s.logs.entry(b.log.clone()).or_default().extend(b.entries.iter().cloned());
+        self.changes.entries.extend(b.entries.iter().cloned());
+        self.changes.save = true;
         self.to_all(Msg::Log { batch: b }, Some(from))
     }
 
@@ -519,8 +618,9 @@ impl Fleet {
     /// The user typed the real temperature here; the own model was set to it.
     pub fn corrected(&mut self, now: Now) {
         let newest = self.peers.values().filter_map(|p| p.beat.as_ref()).map(|(b, _)| b.correction.ms);
-        let after = newest.chain([self.s.correction.ms]).max().unwrap_or(0) + 1;
-        self.s.correction = Stamp { ms: now.utc_ms.max(after), by: self.me.clone() };
+        let after = newest.chain([self.s.room.correction.ms]).max().unwrap_or(0) + 1;
+        self.s.room.correction = Stamp { ms: now.utc_ms.max(after), by: self.me.clone() };
+        self.changes.save = true;
         self.settled = true;
     }
 
@@ -556,7 +656,7 @@ impl Fleet {
             }
             let (settled, correction, temp) = match beat {
                 Some(b) => (b.settled, &b.correction, b.temp_c),
-                None => (self.settled, &self.s.correction, temp_c),
+                None => (self.settled, &self.s.room.correction, temp_c),
             };
             // Newest correction first, then the user's order.
             if settled && best.is_none_or(|(c, p, ..)| (correction, usize::MAX - place) > (c, usize::MAX - p)) {
@@ -575,7 +675,8 @@ impl Fleet {
             }
         }
         if let Some(c) = correction {
-            self.s.correction = c;
+            self.changes.save |= self.s.room.correction != c;
+            self.s.room.correction = c;
             self.settled = true;
         } else if now.mono_ms - self.awake_since >= SILENT_MS {
             // Nobody to learn from: the own estimate is the best there is.
@@ -586,7 +687,7 @@ impl Fleet {
         let beat = Beat {
             heat_w,
             temp_c: adopt_c.unwrap_or(temp_c),
-            correction: self.s.correction.clone(),
+            correction: self.s.room.correction.clone(),
             settled: self.settled,
         };
         Tick { out: self.to_all(Msg::Beat(beat), None), source, adopt_c, others_w, silent }
@@ -597,6 +698,7 @@ impl Fleet {
         for l in self.s.logs.values_mut() {
             if l.first().is_some_and(|e| e.ms < limit) {
                 l.retain(|e| e.ms >= limit);
+                self.changes.save = true;
             }
         }
     }
@@ -605,7 +707,7 @@ impl Fleet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{BTreeSet, VecDeque};
+    use std::collections::VecDeque;
 
     const T0: i64 = 1_800_000_000_000;
 
@@ -619,7 +721,7 @@ mod tests {
     }
 
     struct Node {
-        f: Fleet,
+        f: Replica,
         id: String,
         temp: f64,
         heat: f64,
@@ -642,7 +744,7 @@ mod tests {
             for i in 0..n {
                 let id = format!("m{i}");
                 let now = Now { mono_ms: 0, utc_ms: T0 + i as i64 };
-                let mut f = Fleet::new(&id, &format!("log-{id}"), Saved::default(), now);
+                let mut f = Replica::new(&id, &format!("log-{id}"), Saved::default(), now);
                 f.set_me(&format!("Machine {i}"), Some("r1"), false, now);
                 if i == 0 {
                     f.set(&room_key("r1", "name"), json!("Office"), now);
@@ -660,7 +762,9 @@ mod tests {
                 let j = self.nodes.iter().position(|n| n.id == to).unwrap();
                 if self.links.contains(&(from.min(j), from.max(j))) {
                     // Through text, as on a real link.
-                    let msg = Msg::parse(&serde_json::to_string(&msg).unwrap()).expect("round trip");
+                    let text = serde_json::to_string(&msg).unwrap();
+                    assert!(text.len() < 1_000_000, "a message of {} bytes", text.len());
+                    let msg = Msg::parse(&text).expect("round trip");
                     self.wire.entry((from, j)).or_default().push_back(msg);
                 }
             }
@@ -721,7 +825,7 @@ mod tests {
                 self.step(2000);
             }
         }
-        fn act<R>(&mut self, i: usize, f: impl FnOnce(&mut Fleet, Now) -> (Out, R)) -> R {
+        fn act<R>(&mut self, i: usize, f: impl FnOnce(&mut Replica, Now) -> (Out, R)) -> R {
             let now = self.now(i);
             let (out, r) = f(&mut self.nodes[i].f, now);
             self.send(i, out);
@@ -746,7 +850,7 @@ mod tests {
         fn start(&mut self, i: usize, saved: Saved, log: &str, temp: f64) {
             let now = self.now(i);
             let n = &mut self.nodes[i];
-            n.f = Fleet::new(&n.id, log, saved, now);
+            n.f = Replica::new(&n.id, log, saved, now);
             n.temp = temp;
             n.up = true;
         }
@@ -787,7 +891,7 @@ mod tests {
         net.set(1, &room_key("r1", "roles"), json!({"main": "m0", "stand_ins": ["m2", "m1"]}));
         net.run(4);
         net.stop(0);
-        net.run(30);
+        net.run(SILENT_MS / 1000 + 2);
         assert_eq!((net.source(1), net.source(2)), ("m2", "m2"));
         assert_eq!(net.nodes[1].last.as_ref().unwrap().silent, ["m0"]);
     }
@@ -926,7 +1030,7 @@ mod tests {
             net.set(1, "room/r1/shape", json!({ "w": w }));
             net.run(4);
         }
-        assert_eq!(net.nodes[0].f.s.previous["r1"], json!({"w": 3.2}));
+        assert_eq!(net.nodes[0].f.s.room.previous["r1"], json!({"w": 3.2}));
         net.act(0, |f, now| (f.restore_previous("r1", now), ()));
         net.run(4);
         assert_eq!(net.nodes[1].f.get("room/r1/shape"), Some(&json!({"w": 3.2})));
@@ -1110,6 +1214,132 @@ mod tests {
         assert_eq!(net.nodes[2].f.get("future/thing"), Some(&json!({"a": [1, 2]})));
     }
 
+    #[test]
+    fn a_machine_off_for_good_leaves_every_copy_but_returns_if_it_runs() {
+        let mut net = joined(3);
+        net.stop(2);
+        net.act(0, |f, now| (f.forget_machine("m2", now), ()));
+        net.run(4);
+        assert_eq!((net.nodes[0].f.machines().len(), net.nodes[1].f.machines().len()), (2, 2));
+        let saved = net.nodes[2].f.s.clone();
+        net.start(2, saved, "log-m2", 20.0);
+        net.link_all();
+        net.run(4);
+        for n in &net.nodes {
+            assert_eq!(n.f.machines().len(), 3, "{}", n.id);
+        }
+    }
+
+    #[test]
+    fn a_large_catalogue_arrives_in_small_messages() {
+        let mut net = Net::new(2);
+        for i in 0..40 {
+            net.set(0, &format!("room/x{i}/shape"), json!("x".repeat(60_000)));
+        }
+        let now = net.now(0);
+        for _ in 0..150 {
+            net.nodes[0].f.log("big", None, json!("y".repeat(8_000)), now);
+        }
+        net.link_all(); // `send` checks the size of every message
+        net.run(4);
+        net.assert_same();
+    }
+
+    #[test]
+    fn what_others_would_refuse_is_not_kept_here_either() {
+        let mut net = joined(2);
+        net.nodes[0].f.take_changes();
+        net.set(0, "room/r1/shape", json!("x".repeat(MAX_VALUE)));
+        net.act(0, |f, now| (f.log("big", None, json!("x".repeat(MAX_DATA)), now), ()));
+        assert_eq!(net.nodes[0].f.take_changes(), Changes::default());
+        net.run(4);
+        net.assert_same();
+    }
+
+    #[test]
+    fn changes_are_reported_once_here_and_there() {
+        let mut net = joined(2);
+        for n in &mut net.nodes {
+            n.f.take_changes();
+        }
+        net.run(20);
+        assert_eq!(net.nodes[0].f.take_changes(), Changes::default(), "nothing to save while nothing happens");
+        assert_eq!(net.nodes[1].f.take_changes(), Changes::default());
+        net.set(0, "room/r1/target", json!(22));
+        net.log(0, "airing");
+        net.deliver();
+        for n in &mut net.nodes {
+            let c = n.f.take_changes();
+            assert_eq!(c.groups.iter().collect::<Vec<_>>(), ["room/r1/target"], "{}", n.id);
+            assert_eq!(c.entries.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["airing"], "{}", n.id);
+            assert!(c.save);
+            assert_eq!(n.f.take_changes(), Changes::default());
+        }
+        net.correct(1, 24.0);
+        net.run(4);
+        for n in &mut net.nodes {
+            assert!(n.f.take_changes().save, "the correction is kept by {}", n.id);
+        }
+    }
+
+    /// Machines of different versions talk to each other and read each
+    /// other's files: these texts may gain fields but never change.
+    #[test]
+    fn the_saved_and_message_forms_stay_as_they_are() {
+        let at = Stamp { ms: 5, by: "m1".into() };
+        let groups: Groups = [("room/r1/target".to_string(), Group { at: at.clone(), value: json!(22) })].into();
+        let entry = Entry {
+            n: 1,
+            ms: 5,
+            by: "m1".into(),
+            room: Some("r1".into()),
+            kind: "airing".into(),
+            data: json!({"on": true}),
+        };
+        let bare = Entry { n: 2, ms: 6, by: "m1".into(), room: None, kind: "x".into(), data: Value::Null };
+        let have: BTreeMap<String, u64> = [("l1".to_string(), 2)].into();
+        const G: &str = r#"{"room/r1/target":{"at":{"ms":5,"by":"m1"},"value":22}}"#;
+        const E: &str = r#"[{"n":1,"ms":5,"by":"m1","room":"r1","kind":"airing","data":{"on":true}},{"n":2,"ms":6,"by":"m1","kind":"x"}]"#;
+        let entries = vec![entry, bare];
+        let batch = Batch { log: "l1".into(), after: 0, upto: 2, entries: entries.clone() };
+        let beat = Beat { heat_w: 100.0, temp_c: 21.5, correction: at.clone(), settled: true };
+        for (msg, text) in [
+            (
+                Msg::Sync { groups: groups.clone(), have: have.clone() },
+                format!(r#"{{"type":"sync","groups":{G},"have":{{"l1":2}}}}"#),
+            ),
+            (Msg::Have { have: have.clone() }, r#"{"type":"have","have":{"l1":2}}"#.into()),
+            (Msg::Groups { groups: groups.clone() }, format!(r#"{{"type":"groups","groups":{G}}}"#)),
+            (
+                Msg::Log { batch },
+                format!(r#"{{"type":"log","batch":{{"log":"l1","after":0,"upto":2,"entries":{E}}}}}"#),
+            ),
+            (
+                Msg::Beat(beat),
+                r#"{"type":"beat","heat_w":100.0,"temp_c":21.5,"correction":{"ms":5,"by":"m1"},"settled":true}"#.into(),
+            ),
+            (Msg::Bye { updating: true }, r#"{"type":"bye","updating":true}"#.into()),
+        ] {
+            assert_eq!(serde_json::to_string(&msg).unwrap(), text);
+            assert_eq!(Msg::parse(&text), Some(msg));
+        }
+        let saved = Saved {
+            version: 1,
+            groups,
+            logs: [("l1".to_string(), entries)].into(),
+            have,
+            room: RoomState { previous: [("r1".to_string(), json!({"w": 3}))].into(), correction: at },
+        };
+        let text = format!(
+            r#"{{"version":1,"groups":{G},"logs":{{"l1":{E}}},"have":{{"l1":2}},"room":{{"previous":{{"r1":{{"w":3}}}},"correction":{{"ms":5,"by":"m1"}}}}}}"#
+        );
+        assert_eq!(serde_json::to_string(&saved).unwrap(), text);
+        assert_eq!(Saved::parse(&text), Ok(saved));
+        assert_eq!(Saved::parse("{}"), Ok(Saved::default()));
+        assert!(Saved::parse(r#"{"version":2}"#).is_err());
+        assert!(Saved::parse("broken").is_err());
+    }
+
     /// Random edits, splits, restarts and wrong clocks; once everything is
     /// connected again, all copies must be equal and one machine must lead.
     #[test]
@@ -1153,8 +1383,9 @@ mod tests {
                 }
             }
             net.link_all();
-            net.run(60);
+            net.run(10);
             net.assert_same();
+            net.run(50);
             assert_eq!(net.nodes[0].f.history().len(), logged, "seed {seed}");
             for i in 0..n {
                 assert_eq!(net.source(i), "m0", "seed {seed}, machine {i}");
