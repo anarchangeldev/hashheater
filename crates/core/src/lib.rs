@@ -9,6 +9,7 @@ pub const VERSION: &str = env!("HASHHEATER_VERSION");
 pub mod config;
 pub mod heat;
 pub mod physics;
+pub mod room;
 pub mod sensors;
 pub mod snapshot;
 pub mod storage;

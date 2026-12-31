@@ -117,9 +117,9 @@ impl RoomDescription {
 
     /// Checked like a saved config (it may come from another machine).
     pub fn validate(&self) -> Result<(), String> {
-        let mut c = Config::default();
-        self.apply_to(&mut c.room);
-        c.validate()
+        let mut r = RoomConfig::default();
+        self.apply_to(&mut r);
+        r.validate()
     }
 
     pub fn apply_to(&self, r: &mut RoomConfig) {
@@ -208,6 +208,48 @@ impl Thermal {
 }
 
 impl RoomConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let g = &self.geometry;
+        check_ranges(&[
+            ("room width", g.width_m, 0.5, 100.0),
+            ("room length", g.length_m, 0.5, 100.0),
+            ("room height", g.height_m, 1.5, 20.0),
+            ("base temperature", self.base_c, -40.0, 40.0),
+            ("target temperature", self.target_c, 0.0, 40.0),
+            ("outdoor temperature", self.surroundings.outdoor_c, -50.0, 50.0),
+            ("unheated space temperature", self.surroundings.unheated_c, -50.0, 50.0),
+            ("neighbour temperature", self.surroundings.heated_c, -10.0, 40.0),
+            ("air changes", self.surroundings.air_changes_per_h, 0.0, 20.0),
+            ("space heater power", self.space_heater_w, 0.0, 10_000.0),
+            ("heat per person", self.person_w, 0.0, 300.0),
+            ("cat heat", self.cat_w, 0.0, 100.0),
+        ])?;
+        let n = &self.name;
+        if n.chars().count() > 40 || n.chars().any(char::is_control) {
+            return Err("the room name can be at most 40 characters, without control characters".into());
+        }
+        if self.boundaries.len() > 50 {
+            return Err("at most 50 boundaries".into());
+        }
+        for b in &self.boundaries {
+            if !(b.area_m2.is_finite() && (0.0..=500.0).contains(&b.area_m2)) {
+                return Err(format!("{}: area must be between 0 and 500 m²", b.name));
+            }
+            if !(b.u_value.is_finite() && (0.0..=10.0).contains(&b.u_value)) {
+                return Err(format!("{}: U-value must be between 0 and 10 W/(m²·K)", b.name));
+            }
+            if b.name.len() > 60 {
+                return Err("boundary names can be at most 60 characters".into());
+            }
+            if let Some(t) = b.behind_c {
+                if !(t.is_finite() && (-50.0..=60.0).contains(&t)) {
+                    return Err(format!("{}: the temperature behind it must be between -50 and 60 °C", b.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The model with no activity (no airing, no heater).
     pub fn model(&self) -> RoomModel {
         self.thermal(RoomActivity::default()).model
@@ -335,57 +377,28 @@ pub struct Config {
     pub weather: crate::weather::WeatherConfig,
 }
 
+/// (what it is, value, lowest, highest)
+fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
+    for &(name, v, lo, hi) in values {
+        if !(v.is_finite() && (lo..=hi).contains(&v)) {
+            return Err(format!("{name} must be between {lo} and {hi}"));
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     /// Basic sanity limits so a typo can't break the physics.
     pub fn validate(&self) -> Result<(), String> {
         self.workload.validate()?;
         self.weather.validate()?;
-        let g = &self.room.geometry;
-        for (name, v, lo, hi) in [
-            ("room width", g.width_m, 0.5, 100.0),
-            ("room length", g.length_m, 0.5, 100.0),
-            ("room height", g.height_m, 1.5, 20.0),
-            ("base temperature", self.room.base_c, -40.0, 40.0),
-            ("target temperature", self.room.target_c, 0.0, 40.0),
+        self.room.validate()?;
+        check_ranges(&[
             ("PSU efficiency", self.heat.psu_efficiency, 0.5, 1.0),
             ("case airflow", self.heat.case_airflow_cfm, 1.0, 2000.0),
             ("rest of system", self.heat.rest_of_system_w, 0.0, 1000.0),
             ("electricity price", self.electricity.price_per_kwh, 0.0, 10_000.0),
-            ("outdoor temperature", self.room.surroundings.outdoor_c, -50.0, 50.0),
-            ("unheated space temperature", self.room.surroundings.unheated_c, -50.0, 50.0),
-            ("neighbour temperature", self.room.surroundings.heated_c, -10.0, 40.0),
-            ("air changes", self.room.surroundings.air_changes_per_h, 0.0, 20.0),
-            ("space heater power", self.room.space_heater_w, 0.0, 10_000.0),
-            ("heat per person", self.room.person_w, 0.0, 300.0),
-            ("cat heat", self.room.cat_w, 0.0, 100.0),
-        ] {
-            if !(v.is_finite() && (lo..=hi).contains(&v)) {
-                return Err(format!("{name} must be between {lo} and {hi}"));
-            }
-        }
-        let n = &self.room.name;
-        if n.chars().count() > 40 || n.chars().any(char::is_control) {
-            return Err("the room name can be at most 40 characters, without control characters".into());
-        }
-        if self.room.boundaries.len() > 50 {
-            return Err("at most 50 boundaries".into());
-        }
-        for b in &self.room.boundaries {
-            if !(b.area_m2.is_finite() && (0.0..=500.0).contains(&b.area_m2)) {
-                return Err(format!("{}: area must be between 0 and 500 m²", b.name));
-            }
-            if !(b.u_value.is_finite() && (0.0..=10.0).contains(&b.u_value)) {
-                return Err(format!("{}: U-value must be between 0 and 10 W/(m²·K)", b.name));
-            }
-            if b.name.len() > 60 {
-                return Err("boundary names can be at most 60 characters".into());
-            }
-            if let Some(t) = b.behind_c {
-                if !(t.is_finite() && (-50.0..=60.0).contains(&t)) {
-                    return Err(format!("{}: the temperature behind it must be between -50 and 60 °C", b.name));
-                }
-            }
-        }
+        ])?;
         let c = &self.electricity.currency;
         if c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_alphabetic()) {
             return Err("currency must be a 3-letter code like EUR".into());
