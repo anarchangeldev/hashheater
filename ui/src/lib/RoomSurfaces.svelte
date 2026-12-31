@@ -2,7 +2,7 @@
   // What is around the room: walls, windows, floors, and how warm it is behind them.
   import { form } from './form.svelte'
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, withScan, type ScanResult } from './room'
+  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
   import WeatherPlace from './WeatherPlace.svelte'
 
@@ -151,7 +151,7 @@
               </select>
             </td>
             <td>
-              <select bind:value={b.kind}>
+              <select bind:value={() => b.kind, (k) => setKind(b, k)}>
                 <option value="outdoor">outdoors · {tempOf('outdoor')} °C</option>
                 <option value="unheated">unheated · {tempOf('unheated')} °C</option>
                 <option value="heated">heated · {tempOf('heated')} °C</option>

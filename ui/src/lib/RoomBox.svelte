@@ -2,7 +2,7 @@
   // The room as a box you can click: each wall, the floor and the ceiling
   // show what's behind them; windows and doors sit on their wall.
   import { settings, type Boundary, type BoundaryKind } from './settings.svelte'
-  import { KIND_LABEL, PRESETS, SPOTS, isOpening, onSpot, resolveAreas, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
+  import { KIND_LABEL, PRESETS, SPOTS, isOpening, onSpot, resolveAreas, setKind, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
 
   let { changed }: { changed: () => void } = $props()
 
@@ -117,7 +117,7 @@
     if (kind === '') {
       if (pickedMain) settings.boundaries = settings.boundaries.filter((_, j) => j !== pickedMain.i)
     } else if (pickedMain) {
-      pickedMain.b.kind = kind
+      setKind(pickedMain.b, kind)
       const p = bodyPresets.find((x) => x.kind === kind)
       if (p) {
         pickedMain.b.u_value = p.u
@@ -263,7 +263,7 @@
             <tr>
               <td><input class="name" maxlength="60" bind:value={b.name} /></td>
               <td>
-                <select bind:value={b.kind}>
+                <select bind:value={() => b.kind, (k) => setKind(b, k)}>
                   <option value="outdoor">outdoors</option>
                   <option value="unheated">unheated</option>
                   <option value="heated">heated</option>

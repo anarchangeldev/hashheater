@@ -110,3 +110,12 @@ test('turning the room moves walls and swaps width and length', () => {
   assert.deepEqual(room.turnRoom(g, bs, 4).geometry, g)
 })
 
+
+test("a wall's own temperature goes with what is behind it", () => {
+  const b = { name: 'Wall', kind: 'unheated', area_m2: 5, u_value: 1, behind_c: 12 }
+  room.setKind(b, 'unheated')
+  assert.equal(b.behind_c, 12)
+  room.setKind(b, 'outdoor')
+  assert.equal(b.kind, 'outdoor')
+  assert.equal(b.behind_c, null, 'outdoors is as warm as the weather says')
+})

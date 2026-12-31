@@ -96,6 +96,12 @@ export function describedShare(g: Geometry, bs: Boundary[]): number {
 /** The core uses the surfaces once they describe this much of the box. */
 export const MIN_DESCRIBED_SHARE = 0.5
 
+/** Something else is behind a surface now: a temperature typed for what was there before goes. */
+export function setKind(b: Boundary, kind: BoundaryKind) {
+  if (b.kind !== kind) b.behind_c = null
+  b.kind = kind
+}
+
 /** A window or door: the stored flag, or (older configs) its name. */
 export const isOpening = (b: Boundary) => b.opening === true || /window|door|okno|dveř|dvere/i.test(b.name)
 
