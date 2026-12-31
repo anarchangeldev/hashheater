@@ -17,14 +17,15 @@
 //! - The bridge's HTTPS certificate is signed by Philips' private root and
 //!   names no IP, so normal verification can't work. The plan is to pin it:
 //!   remember its SHA-256 at pairing and afterwards accept exactly that
-//!   certificate. Only the pin check ([`pin_matches`]) exists so far; the
-//!   TLS verifier that uses it is still to be built, so for now the caller
-//!   brings the HTTP agent.
+//!   certificate. [`Bridge::pinned`] builds the agent that does this (see
+//!   `hue_tls.rs`); a different certificate is [`ReadError::BridgeChanged`].
 //! - The application key is a secret: it is never logged and shows as
 //!   `<redacted>` in `Debug`.
 
 use serde_json::Value;
 use std::fmt;
+
+pub use super::hue_tls::TlsMode;
 
 /// Firmware from which a bridge speaks API v2.
 pub const MIN_V2_SWVERSION: u64 = 1_948_086_000;
@@ -92,6 +93,8 @@ pub enum ReadError {
     SkipRound,
     /// The bridge doesn't know the key any more: pair again.
     KeyRejected,
+    /// The bridge's certificate isn't the one pinned at pairing: pair again.
+    BridgeChanged,
     Other(String),
 }
 
@@ -100,6 +103,7 @@ impl fmt::Display for ReadError {
         match self {
             ReadError::SkipRound => f.write_str("the bridge is busy; skipping this round"),
             ReadError::KeyRejected => f.write_str("the bridge refused the key; pair again"),
+            ReadError::BridgeChanged => f.write_str("the bridge changed, pair again"),
             ReadError::Other(e) => write!(f, "reading the bridge failed: {e}"),
         }
     }
@@ -161,6 +165,12 @@ impl Bridge {
         Bridge { base: base_url.into().trim_end_matches('/').to_string(), agent }
     }
 
+    /// A bridge reached over HTTPS pinned to its certificate
+    /// ([`TlsMode::Pin`]), or remembering it while pairing ([`TlsMode::Remember`]).
+    pub fn pinned(base_url: impl Into<String>, mode: TlsMode) -> Result<Self, rustls::Error> {
+        Ok(Bridge::new(base_url, super::hue_tls::agent(mode)?))
+    }
+
     /// The bridge's id and firmware; [`PairError::TooOld`] without API v2.
     pub fn info(&self) -> Result<BridgeInfo, PairError> {
         let (status, body) =
@@ -177,7 +187,11 @@ impl Bridge {
             .agent
             .get(format!("{}/clip/v2/resource/{rtype}", self.base))
             .header("hue-application-key", key.expose());
-        let (status, body) = answer(req.call()).map_err(ReadError::Other)?;
+        let res = req.call();
+        if matches!(&res, Err(e) if super::hue_tls::is_bridge_changed(e)) {
+            return Err(ReadError::BridgeChanged);
+        }
+        let (status, body) = answer(res).map_err(ReadError::Other)?;
         match status {
             200..=299 => {}
             429 | 503 => return Err(ReadError::SkipRound),
@@ -766,7 +780,11 @@ mod tests {
         assert_eq!(parse_rfc3339("2026-01-15T12:00:00Z"), Some(NOW));
         assert_eq!(parse_rfc3339("2026-01-15T13:00:00.5+01:00"), Some(NOW));
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339("2026-01-15T07:30:00-04:30"), Some(NOW));
+        assert_eq!(parse_rfc3339("2026-01-15T12:00:00.123456Z"), Some(NOW));
         assert_eq!(parse_rfc3339("yesterday"), None);
+        assert_eq!(parse_rfc3339("2026-01-15T12:00:00.Z"), None);
+        assert_eq!(parse_rfc3339("2026-13-15T12:00:00Z"), None);
     }
 
     // --- reading over HTTP ---

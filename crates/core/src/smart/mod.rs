@@ -2,3 +2,4 @@
 //! (a little heat and a hint that somebody is home) and temperature sensors.
 
 pub mod hue;
+mod hue_tls;
