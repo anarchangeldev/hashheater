@@ -32,10 +32,18 @@ await test('a Hue thermometer is the room, not the board', () => {
 })
 
 await test('what the bridge sees, in one line', () => {
-  assert.equal(hue.seenLine({ lit: 2, temperature_c: 19.25, age_s: 12 }), '💡 2 lamps lit · 🌡️ 19.3 °C')
-  assert.equal(hue.seenLine({ lit: 1, temperature_c: null, age_s: 12 }), '💡 1 lamp lit')
-  assert.equal(hue.seenLine({ lit: 0, temperature_c: null, age_s: 12 }), 'No lamp lit')
-  assert.equal(hue.seenLine(null), 'Nothing read yet')
+  const line = (seen) => hue.seenLine({ room_id: 'room-made-up-1', rooms, seen })
+  assert.equal(line({ lit: 2, temperature_c: 19.25, age_s: 12 }), '💡 2 lamps lit · 🌡️ 19.3 °C')
+  assert.equal(line({ lit: 1, temperature_c: null, age_s: 12 }), '💡 1 lamp lit')
+  assert.equal(line({ lit: 0, temperature_c: null, age_s: 12 }), 'No lamp lit')
+  assert.equal(line(null), 'Nothing read yet')
+})
+
+await test('no lamp is said to be out before a room is chosen, or once the bridge lost it', () => {
+  const seen = { lit: 0, temperature_c: null, age_s: 12 }
+  for (const room_id of [null, 'room-gone']) {
+    assert.equal(hue.seenLine({ room_id, rooms, seen }), 'Choose its room to see the lamps there')
+  }
 })
 
 await test('rooms are waited for only while the bridge is asked', () => {

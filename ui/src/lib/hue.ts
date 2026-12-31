@@ -1,6 +1,6 @@
 // A Philips Hue bridge as the Room page shows it. Pure presentation.
 
-import type { HueSeen, HueStatus } from './api'
+import type { HueStatus } from './api'
 import type { DeviceSample } from './types'
 
 /** Mirrors DEVICE_PREFIX in crates/core/src/smart/hue.rs. */
@@ -35,8 +35,9 @@ export const roomsHint = (h: Pick<HueStatus, 'enabled' | 'rooms'>) =>
   h.rooms.length ? 'Choose the room' : h.enabled ? 'Reading the rooms…' : 'Turn the bridge on to see its rooms'
 
 /** What the bridge sees in the chosen room, in one line. */
-export function seenLine(seen: HueSeen | null): string {
+export function seenLine({ seen, room_id, rooms }: Pick<HueStatus, 'seen' | 'room_id' | 'rooms'>): string {
   if (!seen) return 'Nothing read yet'
+  if (!rooms.some((r) => r.id === room_id)) return 'Choose its room to see the lamps there'
   const parts = [seen.lit ? `💡 ${seen.lit} lamp${seen.lit === 1 ? '' : 's'} lit` : 'No lamp lit']
   if (seen.temperature_c != null) parts.push(`🌡️ ${seen.temperature_c.toFixed(1)} °C`)
   return parts.join(' · ')
