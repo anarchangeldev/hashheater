@@ -503,6 +503,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fleet_started_while_asking_is_kept() {
+        let (desk, jdesk, newbie, _) = comparing().await;
+        let own = Password::generate();
+        newbie.use_password(&own).unwrap();
+        let JoinState::Compare { digits, .. } = jdesk.state() else { panic!() };
+        assert!(jdesk.confirm(true));
+        assert!(desk.decide(Decision::Approve, &digits));
+
+        assert!(until(|| !jdesk.busy()).await);
+        assert_eq!(newbie.password(), Some(own));
+        assert!(matches!(jdesk.state(), JoinState::Failed { .. }), "{:?}", jdesk.state());
+    }
+
+    #[tokio::test]
     async fn a_refused_attempt_leaves_the_open_one_alone() {
         let (desk, jdesk, newbie, addr) = comparing().await;
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();

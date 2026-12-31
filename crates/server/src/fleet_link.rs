@@ -75,6 +75,8 @@ pub type OnLink = Arc<dyn Fn(&str, bool) + Send + Sync>;
 pub struct Hub {
     me: Hello,
     password_path: PathBuf,
+    /// Held while the password changes: joining and starting a fleet can meet.
+    changing: Mutex<()>,
     psk: RwLock<Option<[u8; 32]>>,
     links: Mutex<HashMap<String, Live>>,
     serial: std::sync::atomic::AtomicU64,
@@ -97,6 +99,7 @@ impl Hub {
         let hub = Arc::new(Self {
             me,
             password_path,
+            changing: Mutex::default(),
             psk: RwLock::new(None),
             links: Mutex::default(),
             serial: 0.into(),
@@ -145,11 +148,15 @@ impl Hub {
         Password::load(&self.password_path).ok().flatten()
     }
 
-    /// Start a fleet (new password) or join one (given password). Drops the
-    /// links made with the old one.
+    /// Start a fleet (new password) or join one (given password). A machine
+    /// in a fleet has to leave it first: the rooms, people and history of one
+    /// fleet must not follow into another.
     pub fn use_password(&self, p: &Password) -> anyhow::Result<()> {
+        let _changing = self.changing.lock().map_err(|_| anyhow::anyhow!("lock"))?;
+        anyhow::ensure!(!self.has_password(), "this machine is in a fleet already; leave it first");
+        let key = p.key()?;
         p.save(&self.password_path)?;
-        self.reset(Some(p.key()?));
+        self.reset(Some(key));
 
         Ok(())
     }
@@ -157,6 +164,7 @@ impl Hub {
     /// Leave: no password, no links. `farewell` runs in between, while the
     /// links can still carry it.
     pub fn forget_password(&self, farewell: impl FnOnce()) -> anyhow::Result<()> {
+        let _changing = self.changing.lock().map_err(|_| anyhow::anyhow!("lock"))?;
         match std::fs::remove_file(&self.password_path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -696,6 +704,7 @@ mod tests {
         let (init, first) = link::Initiator::start(&p.key().unwrap(), PROLOGUE).unwrap();
         raw.send(Message::Binary(first.into())).await.unwrap();
         let mut s = init.finish(&raw.next().await.unwrap().unwrap().into_data()).unwrap();
+        b.forget_password(|| {}).unwrap();
         b.use_password(&Password::generate()).unwrap();
         let hello = Hello { proto: 1, id: "a".into(), boot: "x".into(), name: "a".into(), version: "x".into() };
         for f in s.seal_message(&serde_json::to_vec(&hello).unwrap()).unwrap() {
