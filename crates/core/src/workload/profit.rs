@@ -5,7 +5,7 @@
 //! thread with long intervals and a cache, never on the engine tick, and
 //! sends nothing about this machine: plain GETs of public price lists.
 
-use super::miner::{AutoSwitch, MiningConfig};
+use super::miner::{num, AutoSwitch, MiningConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -240,10 +240,6 @@ fn fill<T>(now: &mut Vec<T>, last: Vec<T>, known: &BTreeMap<String, Instant>, so
         let s = source(l);
         known.contains_key(&s) && !has.contains(&s)
     }));
-}
-
-fn num(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|x| x.is_finite())
 }
 
 /// NiceHash `public/simplemultialgo/info`: per algorithm `paying`, where
