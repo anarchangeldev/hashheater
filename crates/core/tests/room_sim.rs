@@ -257,6 +257,45 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
     }
 }
 
+/// The computer whose temperature counted falls asleep, and another in the
+/// room carries on from the last one it heard: with what corrections taught
+/// (`offset`), and its own look at the weather, half an hour apart. The
+/// most the two differ over the next day had the first one stayed awake.
+fn drift_after_hand_over(room: &Room, offset: impl Fn(LearnedOffset) -> LearnedOffset) -> f64 {
+    let from = 10 * DAY;
+    let (main, learned) = estimate_and_learned(room, App { weather: true, learning: true });
+    let mut config = room.described.clone();
+    config.person_w = PERSON_W;
+    config.learned = offset(learned[from]);
+    let activity = RoomActivity { people: room.people, ..Default::default() };
+    let mut shown = main[from];
+    let mut most = 0.0_f64;
+    // Until somebody corrects it: from then on they are the same again.
+    for i in (from + 1..from + DAY).take_while(|&i| room.typed[i - 1].is_none()) {
+        config.surroundings.outdoor_c = room.outdoor[(i - 6) / 12 * 12 + 6];
+        let thermal = config.thermal(activity);
+        let heat = room.machine_w[i] + thermal.extra_heat_w;
+        shown = thermal.model.temperature_after(shown, thermal.base_c, heat, STEP_S);
+        most = most.max((shown - main[i]).abs());
+    }
+
+    most
+}
+
+#[test]
+fn another_machine_takes_over_without_a_jump() {
+    let rooms: Vec<Room> = (0..200).map(room).collect();
+    let run = |name: &str, offset: fn(LearnedOffset) -> LearnedOffset| {
+        let (typical, bad) = spread(rooms.iter().map(|r| drift_after_hand_over(r, offset)).collect());
+        println!("{name:22} typical {typical:.2} °C, worst tenth from {bad:.2} °C");
+        (typical, bad)
+    };
+    let shared = run("learning shared", |l| l);
+    let alone = run("learning not shared", |_| LearnedOffset::default());
+    assert!(shared.1 < 0.3, "{shared:?}");
+    assert!(alone.0 > 0.3, "without sharing there is a jump, so this test can fail: {alone:?}");
+}
+
 #[test]
 fn one_typo_is_forgotten() {
     // Somebody types 5 °C too much, once in the first week.

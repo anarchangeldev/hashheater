@@ -56,8 +56,6 @@ pub struct Step {
     pub new_room: bool,
     /// New history entries for this room arrived (recompute learning).
     pub room_entries: bool,
-    /// The learned offset came in from another machine (reset the weight).
-    pub learned_changed: bool,
     pub tick: Option<Tick>,
 }
 
@@ -272,11 +270,9 @@ impl RoomSync {
         for key in &keys {
             let Some(g) = key.strip_prefix(&prefix) else { continue };
             let Some(v) = i.r.get(key).cloned() else { continue };
-            let before = room.learned;
             match groups::apply(g, &v, room, act) {
                 Ok(true) => {
                     step.applied = true;
-                    step.learned_changed |= room.learned != before;
                     step.incoming.push((g.to_string(), v));
                 }
                 Ok(false) => {}
