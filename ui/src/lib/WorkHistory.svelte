@@ -1,6 +1,7 @@
 <script lang="ts">
   // Past work sessions of one mode: all-time totals, days and sessions.
   import { ApiError, getSessions, getSessionTotals, why } from './api'
+  import { duration, money, sats } from './format'
   import { poll } from './poll'
   import { currencyOf, type CurrencyTotals, perDay, type Session, totals } from './history'
 
@@ -24,35 +25,28 @@
     if (live) return poll(load, 60_000)
   })
 
-  const money = $derived(mode === 'mining')
+  const mining = $derived(mode === 'mining')
   const cur = $derived(currencyOf(sums))
   const total = $derived(totals(sums))
   const count = $derived(sums.reduce((n, s) => n + s.sessions, 0))
   const days = $derived(perDay(all))
   const date = (ts: number) => new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })
-  const dur = (s: number) => {
-    const m = Math.round(s / 60)
-    if (m < 60) return `${m} min`
-    const h = Math.floor(m / 60)
-    return h < 48 ? `${h} h ${m % 60} min` : `${Math.floor(h / 24)} d ${h % 24} h`
-  }
-  const amount = (v: number, currency = cur) => `${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
-  const sats = (v: number) => `${Math.round(v).toLocaleString()} sat`
+  const amount = (v: number, currency = cur) => money(v, currency, 2)
   const when = (ts: number) => new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
   const shown = $derived(showAll ? all : all.slice(0, 10))
 </script>
 
 <section class="hist">
-  <h4>History <span class="muted small">{money ? 'estimated from the pool figures while it ran' : 'time and extra energy'}</span></h4>
+  <h4>History <span class="muted small">{mining ? 'estimated from the pool figures while it ran' : 'time and extra energy'}</span></h4>
   {#if error}
     <p class="muted small">No history: {error}.</p>
   {:else if !all.length}
     <p class="muted small">Nothing yet. Every run is recorded from now on.</p>
   {:else}
     <div class="tot">
-      <div><span class="label">All time</span><b>{dur(total.seconds)}</b><small>{count} session{count === 1 ? '' : 's'}</small></div>
-      {#if money}
-        <div><span class="label">Earned</span><b>{amount(total.revenue)}</b><small>{sats(total.sat)}</small></div>
+      <div><span class="label">All time</span><b>{duration(total.seconds)}</b><small>{count} session{count === 1 ? '' : 's'}</small></div>
+      {#if mining}
+        <div><span class="label">Earned</span><b>{amount(total.revenue)}</b><small>{sats(total.sat / 1e8)}</small></div>
         <div><span class="label">Electricity</span><b>{amount(total.cost)}</b><small>{total.kwh.toFixed(1)} kWh extra</small></div>
         <div><span class="label">Profit</span><b class={{ neg: total.revenue - total.cost < 0 }}>{amount(total.revenue - total.cost)}</b><small>plus the heat</small></div>
       {:else}
@@ -61,14 +55,14 @@
     </div>
 
     <div class="wide"><table>
-      <thead><tr><th>Day</th><th>Time</th>{#if money}<th>Earned</th><th>Electricity</th><th>Profit</th><th>BTC</th>{:else}<th>Extra energy</th>{/if}</tr></thead>
+      <thead><tr><th>Day</th><th>Time</th>{#if mining}<th>Earned</th><th>Electricity</th><th>Profit</th><th>BTC</th>{:else}<th>Extra energy</th>{/if}</tr></thead>
       <tbody>
         {#each days.slice(0, 14) as d (d.day)}
           <tr>
             <td>{date(d.day)} <span class="muted small">{d.sessions > 1 ? `${d.sessions} sessions` : ''}</span></td>
-            <td>{dur(d.seconds)}</td>
-            {#if money}
-              <td>{amount(d.revenue)}</td><td>{amount(d.cost)}</td><td class={{ neg: d.revenue - d.cost < 0 }}>{amount(d.revenue - d.cost)}</td><td>{sats(d.sat)}</td>
+            <td>{duration(d.seconds)}</td>
+            {#if mining}
+              <td>{amount(d.revenue)}</td><td>{amount(d.cost)}</td><td class={{ neg: d.revenue - d.cost < 0 }}>{amount(d.revenue - d.cost)}</td><td>{sats(d.sat / 1e8)}</td>
             {:else}
               <td>{d.kwh.toFixed(2)} kWh</td>
             {/if}
@@ -77,21 +71,21 @@
       </tbody>
     </table></div>
 
-    {#if money && sums.some((s) => s.currency && s.currency !== cur)}
+    {#if mining && sums.some((s) => s.currency && s.currency !== cur)}
       <p class="muted small">Only money in {cur} is added up. What was estimated in another currency is in the sessions below.</p>
     {/if}
 
     <details>
       <summary>Sessions ({count})</summary>
       <div class="wide"><table>
-        <thead><tr><th>Started</th><th>Ran</th><th>What</th>{#if money}<th>Earned</th><th>BTC</th>{:else}<th>Extra energy</th>{/if}</tr></thead>
+        <thead><tr><th>Started</th><th>Ran</th><th>What</th>{#if mining}<th>Earned</th><th>BTC</th>{:else}<th>Extra energy</th>{/if}</tr></thead>
         <tbody>
           {#each shown as s (s.id)}
             <tr>
               <td>{when(s.start)}</td>
-              <td>{dur(s.seconds)}</td>
+              <td>{duration(s.seconds)}</td>
               <td class="label-cell">{s.label}</td>
-              {#if money}<td>{s.revenue != null ? amount(s.revenue, s.currency ?? cur) : '—'}</td><td>{s.btc != null ? sats(s.btc * 1e8) : '—'}</td>{:else}<td>{s.energy_kwh.toFixed(2)} kWh</td>{/if}
+              {#if mining}<td>{s.revenue != null ? amount(s.revenue, s.currency ?? cur) : '—'}</td><td>{sats(s.btc)}</td>{:else}<td>{s.energy_kwh.toFixed(2)} kWh</td>{/if}
             </tr>
           {/each}
         </tbody>

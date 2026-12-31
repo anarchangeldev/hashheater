@@ -5,7 +5,7 @@
   import { forgetMember, getFleet, getLinks, getRooms, HASHHEATER_TEAM, setFleet, why, type CatalogueRoom, type Fleet, type FleetMember as Member, type LinksView } from './api'
   import { poll } from './poll'
   import type { Snapshot } from './types'
-  import { fmtWorkStat } from './fun'
+  import { ago, fmtWorkStat } from './format'
 
   const MODE_LABEL: Record<string, string> = { heat: '🔥 Heat', science: '🧬 Science', mining: '⛏️ Mining' }
   /** What a member is working on, for its card (nothing when off). */
@@ -123,11 +123,6 @@
   /** Found on the network but not polled yet (just after a restart). */
   const connecting = (m: { online: boolean; last_seen: number | null; error?: string | null }) =>
     !m.online && m.last_seen == null && !m.error
-  const ago = (ts: number | null) => {
-    if (!ts) return 'never'
-    const s = Math.max(0, Date.now() / 1000 - ts)
-    return s < 10 ? 'just now' : s < 120 ? `${Math.round(s)} s ago` : `${Math.round(s / 60)} min ago`
-  }
   const fmtKw = (w: number) => (w >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`)
 </script>
 
@@ -278,7 +273,7 @@
             {#if m.snapshot.demo}<div class="small warn">simulated</div>{/if}
           {/if}
           <div class="muted small foot">
-            {#if connecting(m)}connecting…{:else if !m.online && linked(m)}linked · no details over this network right now{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{/if}{m.version ? ` · ${m.version}` : ''}{linked(m) && m.online ? ' · linked' : ''}
+            {#if connecting(m)}connecting…{:else if !m.online && linked(m)}linked · no details over this network right now{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {m.last_seen ? ago(m.last_seen) : 'never'}{/if}{m.version ? ` · ${m.version}` : ''}{linked(m) && m.online ? ' · linked' : ''}
             {#if !m.online && !connecting(m) && !linked(m) && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
           </div>
         </article>

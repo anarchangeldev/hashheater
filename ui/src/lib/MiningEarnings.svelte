@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { MiningConfig, MiningState } from './api'
+  import { ago, duration, money, roughly, sats } from './format'
   import { hashrate, UNITS } from './mining-presets'
   import type { WorkloadStatus } from './types'
 
@@ -24,27 +25,10 @@
     return () => clearInterval(t)
   })
 
-  const money = (v: number | null | undefined, digits = 1) =>
-    v == null ? '—' : `${v.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${cur}`
-  const sats = (btc: number | null | undefined) => (btc == null ? '—' : `${Math.round(btc * 1e8).toLocaleString()} sat`)
-  const ago = (ts: number | null) => {
-    if (ts == null) return '—'
-    const s = Math.max(0, now - ts)
-    return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${(s / 3600).toFixed(1)} h ago`
-  }
-  const dur = (s: number) =>
-    s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`
-
   const headline = $derived(e ? (countPower ? e.profit_day : e.revenue_day) : null)
   /** Earned since mining started this time (estimate × time). */
   const session = $derived(on && w?.since && e?.revenue_day != null ? (e.revenue_day * (now - w.since)) / 86400 : null)
-  const fmtDur = (s: number) => {
-    const m = Math.floor(s / 60)
-    if (m < 60) return `${m} min`
-    const h = Math.floor(m / 60)
-    return h < 48 ? `${h} h ${m % 60} min` : `${Math.floor(h / 24)} d ${h % 24} h`
-  }
-  const runFor = $derived(on && w?.since ? fmtDur(Math.max(0, now - w.since)) : null)
+  const runFor = $derived(on && w?.since ? duration(Math.max(0, now - w.since)) : null)
   const sessionBtc = $derived(on && w?.since && e?.revenue_btc_day != null ? (e.revenue_btc_day * (now - w.since)) / 86400 : null)
   /** Kryptex's Lightning withdrawal minimum. */
   const LIGHTNING_MIN_BTC = 0.00001
@@ -73,30 +57,30 @@
         <span class="icon">🎮</span>
         <div>
           <b>Paused for gaming</b>{#if ms.paused.game} — {ms.paused.game} is running{/if}.
-          {#if ms.paused.resume_in_s != null}Mining resumes in {dur(ms.paused.resume_in_s)}.{:else}Mining resumes a moment after the game closes.{/if}
+          {#if ms.paused.resume_in_s != null}Mining resumes in {roughly(ms.paused.resume_in_s)}.{:else}Mining resumes a moment after the game closes.{/if}
         </div>
       </div>
     {/if}
     {#if ms.restart && mining}
       <div class="banner restart" role="status">
         <span class="icon">↻</span>
-        <div><b>Restarting the miner</b> in {dur(ms.restart.in_s)} (try {ms.restart.attempt}) — {ms.restart.reason}</div>
+        <div><b>Restarting the miner</b> in {roughly(ms.restart.in_s)} (try {ms.restart.attempt}) — {ms.restart.reason}</div>
       </div>
     {/if}
 
     <div class="hero">
       <div class="main">
         <span class="label">{countPower ? 'Profit' : 'Earnings'} per day · {active.name}</span>
-        <span class={['big', { neg: (headline ?? 0) < 0 }]}>{money(headline)}</span>
+        <span class={['big', { neg: (headline ?? 0) < 0 }]}>{money(headline, cur, 1)}</span>
         <span class="sub">
-          {#if countPower}{money(e.revenue_day)} earned − {money(e.power_cost_day)} electricity{:else}electricity {money(e.power_cost_day)} not counted — the heat is wanted anyway{/if}
+          {#if countPower}{money(e.revenue_day, cur, 1)} earned − {money(e.power_cost_day, cur, 1)} electricity{:else}electricity {money(e.power_cost_day, cur, 1)} not counted — the heat is wanted anyway{/if}
         </span>
       </div>
       <div class="side">
         <div><span class="label">in BTC</span><b>{sats(e.revenue_btc_day)}</b><small>/ day</small></div>
         {#if e.coins_day != null}<div><span class="label">mined</span><b>{e.coins_day.toFixed(3)} {coin}</b><small>/ day</small></div>{/if}
         {#if runFor}<div><span class="label">mining for</span><b>{runFor}</b></div>{/if}
-        {#if session != null}<div><span class="label">this session</span><b>{money(session, 2)}</b><small>{sats(sessionBtc)}</small></div>{/if}
+        {#if session != null}<div><span class="label">this session</span><b>{money(session, cur, 2)}</b><small>{sats(sessionBtc)}</small></div>{/if}
       </div>
     </div>
 
@@ -109,7 +93,7 @@
       <div class="tile">
         <span class="label">Power</span>
         <b>{power != null ? `${Math.round(power)} W` : '—'}</b>
-        <small>{e.power_cost_day != null ? `${money(e.power_cost_day)} / day` : ''}</small>
+        <small>{e.power_cost_day != null ? `${money(e.power_cost_day, cur, 1)} / day` : ''}</small>
       </div>
       <div class="tile">
         <span class="label">Shares</span>
@@ -118,7 +102,7 @@
       </div>
       <div class="tile">
         <span class="label">Mining per Lightning payout</span>
-        <b>{toLightning != null ? dur(toLightning) : '—'}</b>
+        <b>{toLightning != null ? roughly(toLightning) : '—'}</b>
         <small>for the 0.00001 BTC minimum on Kryptex</small>
       </div>
       {#if account}
@@ -142,7 +126,7 @@
           <li>
             <span class={['dot', { on: wk.online }]}></span>
             <b>{wk.worker}</b>
-            <span class="muted">{wk.online ? 'online' : 'offline'} · {hashrate(wk.hashrate_30m)} · {wk.valid} valid{#if wk.stale} · {wk.stale} stale{/if}{#if wk.invalid} · {wk.invalid} invalid{/if} · last share {ago(wk.last_share)}</span>
+            <span class="muted">{wk.online ? 'online' : 'offline'} · {hashrate(wk.hashrate_30m)} · {wk.valid} valid{#if wk.stale} · {wk.stale} stale{/if}{#if wk.invalid} · {wk.invalid} invalid{/if} · last share {wk.last_share != null ? ago(wk.last_share, now) : '—'}</span>
           </li>
         {/each}
       </ul>

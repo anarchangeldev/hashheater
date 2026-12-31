@@ -11,6 +11,7 @@
     type MiningState,
     type Revenue,
   } from './api'
+  import { money, sats } from './format'
   import { edits } from './merge'
   import { poll } from './poll'
   import { withOptionsOf, wholeSetup } from './mining-form'
@@ -197,9 +198,6 @@
   const cpuOnly = (p: MinerProfile) => p.miner === 'xmrig' || (p.miner === 'custom' && p.custom_heats === 'cpu')
 
   const cur = $derived(ms?.currency ?? 'CZK')
-  const money = (v: number | null | undefined) =>
-    v == null ? '—' : `${Math.abs(v) < 10 ? v.toFixed(2) : v.toFixed(0)} ${cur}`
-  const btc = (v: number | null | undefined) => (v == null ? '' : `${(v * 1e8).toFixed(0)} sat`)
   const when = (ts: number) => new Date(ts * 1000).toLocaleString()
   const nameOf = (id: string | null) => rows.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
@@ -234,9 +232,9 @@
                 </td>
                 <td class="num">{hashrate(p.estimate.hashrate_hs)}{#if p.estimate.hashrate_measured}<span class="est">measured</span>{/if}</td>
                 <td class="num">{p.estimate.power_w != null ? `${Math.round(p.estimate.power_w)} W` : '—'}</td>
-                <td class="num">{money(p.estimate.revenue_day)} <span class="muted small">{btc(p.estimate.revenue_btc_day)}</span></td>
-                <td class="num">{money(p.estimate.power_cost_day)}</td>
-                <td class={['num', { ok: (p.estimate.profit_day ?? 0) > 0, warn: (p.estimate.profit_day ?? 0) < 0 }]}>{money(p.estimate.profit_day)}</td>
+                <td class="num">{money(p.estimate.revenue_day, cur)} <span class="muted small">{p.estimate.revenue_btc_day != null ? sats(p.estimate.revenue_btc_day) : ''}</span></td>
+                <td class="num">{money(p.estimate.power_cost_day, cur)}</td>
+                <td class={['num', { ok: (p.estimate.profit_day ?? 0) > 0, warn: (p.estimate.profit_day ?? 0) < 0 }]}>{money(p.estimate.profit_day, cur)}</td>
                 <td>
                   {#if !remote && !(p.lms.switching === 'manual' && p.id === p.lms.active)}
                     <button class="ghost small" disabled={busy} onclick={() => runThis(p.id, p.lane)}>Run this</button>

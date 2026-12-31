@@ -12,7 +12,7 @@
   } from './api'
   import { form } from './form.svelte'
   import type { Snapshot } from './types'
-  import { fmtWorkStat } from './fun'
+  import { big, duration, fmtWorkStat } from './format'
   import { poll } from './poll'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
@@ -44,14 +44,6 @@
     if (live && shown) return poll(refresh, 5000)
   })
 
-  const dur = (s: number | null) => {
-    if (s == null) return '—'
-    const m = Math.round(s / 60)
-    if (m < 60) return `${m} min`
-    const h = Math.floor(m / 60)
-    return h < 48 ? `${h} h ${m % 60} min` : `${Math.round(h / 24)} d`
-  }
-  const big = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(2)} M` : v >= 1e4 ? `${(v / 1e3).toFixed(1)} k` : v.toFixed(0))
   const STATE: Record<string, string> = {
     RUN: 'folding',
     DOWNLOAD: 'downloading',
@@ -67,8 +59,7 @@
   /** Total compute time: the client's count covers earlier runs; add the current one since its core started. */
   const ranFor = (u: FoldingUnit) => {
     const now = u.state === 'RUN' && !u.pause_reason && u.start_time ? (Date.now() - Date.parse(u.start_time)) / 1000 : 0
-    const total = (u.run_time_s ?? 0) + Math.max(0, now)
-    return total > 0 ? total : null
+    return (u.run_time_s ?? 0) + Math.max(0, now)
   }
   const stateText = (u: FoldingUnit) => (u.pause_reason ? `paused: ${u.pause_reason}` : (STATE[u.state] ?? u.state.toLowerCase()))
 
@@ -217,9 +208,9 @@
                   <span class="num small">{u.progress != null ? `${(u.progress * 100).toFixed(1)} %` : '—'}</span>
                 </td>
                 <td class="r num">{u.ppd ? big(u.ppd) : '—'}</td>
-                <td class="r num">{dur(u.eta_s)}</td>
+                <td class="r num">{u.eta_s != null ? duration(u.eta_s) : '—'}</td>
                 <td class="r num">{u.credit != null ? big(u.credit) : '—'}</td>
-                <td class="r num">{dur(ranFor(u))}</td>
+                <td class="r num">{ranFor(u) > 0 ? duration(ranFor(u)) : '—'}</td>
               </tr>
             {/each}
           </tbody>

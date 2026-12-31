@@ -3,7 +3,7 @@
   import { setWorkload, startFolding, why } from './api'
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
-  import { fmtWorkStat } from './fun'
+  import { fmtWorkStat, money, roughly } from './format'
   import { limitEdits, stopOf, warmth, type TypedLimits } from './guard'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
@@ -111,12 +111,6 @@
 
   const added = $derived(w?.added_w?.value ?? null)
   const costPerHour = (watts: number) => (watts / 1000) * electricity.price_per_kwh
-  const fmtMoney = (v: number) => `${v < 1 ? v.toFixed(2) : v.toFixed(1)} ${electricity.currency}`
-  const since = (ts: number | null) => {
-    if (!ts) return ''
-    const s = Math.max(0, Date.now() / 1000 - ts)
-    return s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`
-  }
   const when = (ts: number) => new Date(ts * 1000).toLocaleTimeString()
 
   // Guarded parts with their limits.
@@ -185,7 +179,7 @@
           <div class="big num">{added != null ? `+${Math.round(added)} W` : w.mode === 'science' ? 'Folding' : w.mode === 'mining' ? 'Mining' : 'Heating'}</div>
           <p class="muted">
             {w.workload} · {Math.round(w.effective_pct)} %{#if Math.abs(w.effective_pct - w.intensity_pct) >= 1}<span> → {Math.round(w.intensity_pct)} %</span>{/if}
-            {#if w.since} · for {since(w.since)}{/if}
+            {#if w.since} · for {roughly(Math.max(0, Date.now() / 1000 - w.since))}{/if}
             {#if w.added_w?.quality === 'estimated'}<span class="est">estimated</span>{/if}
           </p>
         {:else if w.state === 'paused'}
@@ -258,7 +252,7 @@
       </label>
       <p class="muted small">
         {#if w.hint_max_w != null}At {Math.round(intensity)} % this adds roughly {Math.round((w.hint_max_w * intensity) / 100)} W
-          ≈ {fmtMoney(costPerHour((w.hint_max_w * intensity) / 100))} per hour (estimate).{/if}
+          ≈ {money(costPerHour((w.hint_max_w * intensity) / 100), electricity.currency)} per hour (estimate).{/if}
         Changes ramp smoothly over a few seconds; turning off is immediate.
         {#if w.threads}Uses {w.threads} CPU threads at the lowest priority.{/if}
       </p>
@@ -292,7 +286,7 @@
         <ul class="kv">
           <li><span>State</span><b>{w.state}</b></li>
           <li><span>Adds now</span><b class="num">{added != null ? `${Math.round(added)} W` : '—'}{#if w.added_w?.quality === 'estimated'}<span class="est">est.</span>{/if}</b></li>
-          {#if added != null}<li><span>Costs</span><b class="num">{fmtMoney(costPerHour(added))} / h</b></li>{/if}
+          {#if added != null}<li><span>Costs</span><b class="num">{money(costPerHour(added), electricity.currency)} / h</b></li>{/if}
           <li><span>Total heat</span><b class="num">{Math.round(snap?.heat.heat_w.value ?? 0)} W</b></li>
           {#if w.stopped}<li><span>Last stop</span><b>{when(w.stopped.ts)} — {w.stopped.reason}</b></li>{/if}
         </ul>

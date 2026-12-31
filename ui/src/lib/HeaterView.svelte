@@ -1,6 +1,7 @@
 <script lang="ts">
   import Flame from './Flame.svelte'
-  import { comparisons, fmtDuration, fmtWorkStat } from './fun'
+  import { duration, fmtWorkStat } from './format'
+  import { comparisons } from './fun'
   import type { ProviderStatus, Reading, Snapshot } from './types'
 
   import { warmth } from './guard'
@@ -147,7 +148,7 @@
           {:else if snap.forecast.time_to_target_s === 0}
             Target reached 🎉
           {:else}
-            Target in <b>{fmtDuration(snap.forecast.time_to_target_s)}</b> · max {snap.forecast.equilibrium_c.toFixed(1)} °C
+            Target in <b>{duration(snap.forecast.time_to_target_s)}</b> · max {snap.forecast.equilibrium_c.toFixed(1)} °C
           {/if}
         </div>
         <div class="muted small">
