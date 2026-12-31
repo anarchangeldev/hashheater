@@ -9,6 +9,8 @@
 //! The connection is not encrypted, so the broker has to be this machine
 //! or one on the home network.
 
+pub mod payload;
+
 use hashheater_core::config::write_private;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
@@ -259,7 +261,8 @@ mod tests {
 
     #[test]
     fn where_the_broker_is_and_how_to_log_in_never_show_in_debug() {
-        let shown = format!("{:?}", Setup { user: "heater-user".into(), password: "pw-marker".into(), ..broker("10.9.8.7") });
+        let shown =
+            format!("{:?}", Setup { user: "heater-user".into(), password: "pw-marker".into(), ..broker("10.9.8.7") });
 
         for hidden in ["10.9.8.7", "1883", "heater-user", "pw-marker"] {
             assert!(!shown.contains(hidden), "{shown}");
