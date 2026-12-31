@@ -358,8 +358,10 @@ export interface MqttStatus {
   password_set: boolean
   link: 'off' | 'connecting' | 'connected' | 'failed'
   error: string | null
+  /** The broker could not be told to take this machine out of Home Assistant. */
+  left_behind: boolean
 }
-/** `password` left out keeps the saved one, as long as broker and user stay the same. */
+/** `password` left out keeps the saved one, as long as broker and user stay the same; empty clears it. */
 export interface MqttChange {
   enabled: boolean
   host: string

@@ -5,6 +5,7 @@ import { load, test } from './testing.mjs'
 globalThis.window ??= {}
 
 const { forgetMqtt, getMqtt, setMqtt, setToken } = await load('/src/lib/api.ts')
+const { brokerChange } = await load('/src/lib/mqtt.ts')
 
 /** What the page asked for, each answered with an empty object. */
 async function asked(run) {
@@ -46,4 +47,11 @@ await test('reading, setting and forgetting the broker all carry the token', asy
   ])
   assert.deepEqual(JSON.parse(calls[1].body), broker, 'a password that was not typed is not sent')
   setToken('')
+})
+
+await test('a password that was not touched is kept, one emptied on purpose is cleared', () => {
+  const form = { host: ' 192.168.1.5 ', port: 1883, user: ' heater ', password: '', passwordTouched: false }
+  assert.deepEqual(brokerChange(form, true), broker, 'not touched: not sent, so the saved one stays')
+  assert.deepEqual(brokerChange({ ...form, passwordTouched: true }, true), { ...broker, password: '' }, 'emptied: sent empty')
+  assert.deepEqual(brokerChange({ ...form, password: 'made-up', passwordTouched: true }, false), { ...broker, enabled: false, password: 'made-up' })
 })

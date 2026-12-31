@@ -73,7 +73,15 @@ nothing that is hidden above: the room temperature and how sure it is, the
 target, the heat, the mode and intensity, the guard and why work last
 stopped, and the temperatures of this PC. Never who is in the room, the room's
 name, the weather place, anything of mining or Folding@home accounts, or of
-the fleet. Topics carry this install's random id and the machine's name.
+the fleet. Topics carry this install's random id and nothing else of this
+machine. The discovery messages name the device "HashHeater" and this
+computer's name, and the parts of the PC whose temperature is told.
+
+Turning MQTT off, forgetting the broker or setting another one takes those
+messages off the broker again, with one more short connection if need be; when
+the broker can't be reached, the card says that the device is still in Home
+Assistant. What was told is not kept across restarts: a part of the PC that
+is no longer there after one stays in Home Assistant until it is deleted there.
 
 Where the broker is and how to log in are kept in a file of their own
 (`mqtt-broker` beside the API token, for this user only), not in the settings.
