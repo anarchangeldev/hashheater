@@ -32,7 +32,8 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
   events and the `people` / `cat` fields in other events
 
 Visible: Folding@home user, team and work units (project, run/clone/gen),
-mining profiles, pools, workers and earnings, temperatures, power, heat,
+mining profiles, pools, workers and earnings, the price per kWh and what
+the electricity of each run cost, temperatures, power, heat,
 room geometry, settings, the room's name and whether a machine is away,
 the other machines counted in the room (name and heat), and the last 📍
 room temperature correction (temperature, age, which machine). Machines
