@@ -111,6 +111,9 @@ The heat of a machine that went silent still counts for 60 s.
 - Received values pass the same checks as a config file, but a member can
   still set a wrong temperature or description for its fleet. A machine that
   can't take an edit gives everyone its own value back, so they stay equal.
+- Machines of one room should all have the weather on, or all off. While they
+  differ, a restart can make one start learning over, and a correction typed on
+  one is noted in the other's own log as a new description.
 - Two machines must not share one profile: a copied profile has to get a new
   id, or the two keep replacing each other.
 - The name of a machine that has been silent for 15 s can be taken over by
