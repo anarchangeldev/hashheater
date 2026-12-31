@@ -26,6 +26,12 @@ enum Command {
     Detect,
     /// Print the API token (paste it into the web dashboard's Settings)
     Token,
+    /// How far off the room estimate was, from the temperatures you typed in
+    ModelReport {
+        /// How many days back to look
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..))]
+        days: u16,
+    },
     /// Print live heat readings every second
     Watch {
         /// Room size W×L×H in metres, e.g. 3.5x5x3
@@ -110,6 +116,44 @@ fn detect(sim: bool) {
     for s in samples {
         println!("  • {} [{}]  power {}  temp {}", s.name, s.id, fmt(s.power_w, "W"), fmt(s.temp_c, "°C"));
     }
+}
+
+fn model_report(days: u16) -> anyhow::Result<()> {
+    use hashheater_core::room::{learning::CORRECTED, report::Report};
+    use hashheater_core::storage::{default_db_path, Store};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+    let from = now - i64::from(days) * 86_400;
+    let events = match default_db_path().filter(|p| p.exists()) {
+        Some(p) => Store::open_read_only(&p)?.events_of(CORRECTED, 0)?,
+        None => Vec::new(),
+    };
+    let Some(r) = Report::of(&events, from) else {
+        println!("No usable corrections in the last {days} days.");
+        println!("Type the real temperature into the app now and then, a few hours apart.");
+        return Ok(());
+    };
+    // Without this, -0.04 prints as "-0.0".
+    let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+    println!("     when      estimate    real   error");
+    for c in &r.corrections {
+        let h = (now - c.ts).max(0) / 3600;
+        let ago = if h < 48 { format!("{h} h ago") } else { format!("{} days ago", h / 24) };
+        println!("{ago:>12}  {:>7.1} °C {:>5.1} °C {:>+5.1} °C", c.estimated_c, c.typed_c, tenth(c.error_c()));
+    }
+    println!(
+        "\nTypical error {:.1} °C, worst {:.1} °C, on average {:+.1} °C.",
+        r.typical_c,
+        r.worst_c,
+        tenth(r.lean_c)
+    );
+    println!("(+ means the room was warmer than the estimate)");
+    if r.too_soon > 0 {
+        println!("Left out: {} typed within 3 hours of another one, too soon to say anything.", r.too_soon);
+    }
+    if r.corrections.len() < 5 {
+        println!("Only {} so far, so take these numbers with a pinch of salt.", r.corrections.len());
+    }
+    Ok(())
 }
 
 fn watch(sim: bool, room: RoomGeometry, room_temp: f64, target: f64) {
@@ -249,6 +293,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Detect => detect(cli.sim),
         Command::Token => println!("{}", hashheater_server::app::token()?),
+        Command::ModelReport { days } => model_report(days)?,
         Command::Watch { room, room_temp, target } => watch(cli.sim, parse_room(&room)?, room_temp, target),
         Command::Serve { port, lan, allow_hosts, ui_dir, no_history } => {
             serve(cli.sim, port, lan, allow_hosts, ui_dir, no_history)?
