@@ -647,24 +647,24 @@ pub(crate) mod tests {
         assert_eq!(b.links().len(), 1);
     }
 
-    #[tokio::test]
-    async fn a_replaced_link_is_told_once() {
+    #[test]
+    fn a_replaced_link_is_told_once() {
         let p = Password::generate();
         let (a, b) = (temp_hub("a", &p), temp_hub("b", &p));
         let told = Arc::new(Mutex::new(0));
         let t = told.clone();
         b.set_on_link(Arc::new(move |_| *t.lock().unwrap() += 1));
-        let addr = serve(b.clone()).await;
-        tokio::spawn(dial(a.clone(), addr.clone()));
-        assert!(until(|| b.is_linked("a")).await);
-        assert_eq!(*told.lock().unwrap(), 1);
-        let first = b.links()[0].since;
+        let up = || b.register(&a.me, false, b.key_now().unwrap().1).unwrap().0;
 
-        tokio::spawn(dial(a.clone(), addr));
-        assert!(until(|| b.links().first().is_some_and(|l| l.since > first)).await);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let first = up();
+        assert_eq!(*told.lock().unwrap(), 1);
+        let second = up();
+        b.unregister("a", first); // the old one ends once it was replaced
 
         assert_eq!(*told.lock().unwrap(), 2, "each time is a whole greeting");
+        assert!(b.is_linked("a"));
+        b.unregister("a", second);
+        assert_eq!(*told.lock().unwrap(), 3, "gone");
     }
 
     #[tokio::test]
