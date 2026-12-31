@@ -2,7 +2,7 @@
   // What is around the room: walls, windows, floors, and how warm it is behind them.
   import { form } from './form.svelte'
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, usesSurfaces, withScan, type ScanResult } from './room'
+  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, firstArea, parseRoomPlan, resolveAreas, setKind, usesSurfaces, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
   import { read, write } from './stored'
   import WeatherPlace from './WeatherPlace.svelte'
@@ -57,11 +57,7 @@
   function addBoundary() {
     const p = PRESETS.find((x) => x.name === presetPick)
     if (!p) return
-    const g = settings.room
-    // Sensible first area guesses from the room size; edit them.
-    // Walls get what's still missing of the walls, if anything.
-    const left = missing.find((m) => m.face === p.face)?.missing ?? 0
-    const area = p.group === 'Window' ? 2 : p.face !== 'wall' ? g.width_m * g.length_m : left > 0.5 ? left : g.width_m * g.height_m
+    const area = firstArea(settings.room, settings.boundaries, p)
     settings.boundaries = [...settings.boundaries, { name: p.name, kind: p.kind, face: p.face, area_m2: Math.round(area * 10) / 10, u_value: p.u, opening: p.opening || undefined }]
     presetPick = ''
     form.changed()

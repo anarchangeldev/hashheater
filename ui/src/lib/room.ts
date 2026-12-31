@@ -140,6 +140,15 @@ export const PRESETS: Preset[] = [
   { group: 'Inner wall', kind: 'unheated', face: 'wall', name: 'Wall to an unheated stairwell', u: 1.2 },
 ]
 
+/** A first guess at how big a picked surface is, m². A wall gets what the others leave of all four walls. */
+export function firstArea(g: Geometry, bs: Boundary[], p: Preset): number {
+  if (p.opening) return p.group === 'Door' ? 1.8 : 1.5
+  if (p.face !== 'wall') return spotArea(g, { face: p.face, side: null })
+  const r = resolveAreas(g, bs)
+  const left = bs.reduce((s, b, i) => (faceOf(b) === 'wall' ? s - r[i] : s), spotArea(g, { face: 'wall', side: null }))
+  return left > 0.5 ? left : g.width_m * g.height_m
+}
+
 export const KIND_LABEL: Record<BoundaryKind, string> = { outdoor: 'outdoors', unheated: 'unheated space', heated: 'heated room' }
 
 /** Where each wall goes when you turn to your right by 90°: you now face the old right wall. */

@@ -119,3 +119,15 @@ test("a wall's own temperature goes with what is behind it", () => {
   assert.equal(b.kind, 'outdoor')
   assert.equal(b.behind_c, null, 'outdoors is as warm as the weather says')
 })
+
+test('a door picked from the list is as big as a door, not as the wall that is left', () => {
+  const g = { width_m: 4, length_m: 5, height_m: 2.5 }
+  const preset = (name) => room.PRESETS.find((p) => p.name === name)
+  assert.equal(room.firstArea(g, [], preset('Inner door')), 1.8)
+  assert.equal(room.firstArea(g, [], preset('Window — triple glazing')), 1.5)
+  const wall = preset('Wall to a heated room')
+  assert.equal(room.firstArea(g, [], wall), 45, 'all four walls are missing')
+  assert.equal(room.firstArea(g, [{ name: 'Walls', kind: 'heated', face: 'wall', area_m2: 40, u_value: 1 }], wall), 5)
+  assert.equal(room.firstArea(g, [{ name: 'Walls', kind: 'heated', face: 'wall', area_m2: 45, u_value: 1 }], wall), 10)
+  assert.equal(room.firstArea(g, [], preset('Roof')), 20)
+})
