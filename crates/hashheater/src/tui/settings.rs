@@ -98,8 +98,8 @@ impl Field {
                  Press t any time to tell HashHeater the real temperature right now."
             }
             Field::Target => "The temperature you want. Also changes with ↑/↓ on the Heater tab.",
-            Field::Price => "Used for cost and earnings. Spot prices and tariffs are coming.",
-            Field::Currency => "Shown everywhere money appears, and used for tax exports later.",
+            Field::Price => "What you pay for electricity. Used for cost and earnings.",
+            Field::Currency => "Shown everywhere money appears.",
             Field::Psu => "Power supply efficiency. Its losses are heat in your room too.",
             Field::Rest => "Motherboard, RAM, drives, fans, RGB — power not measured by any sensor.",
             Field::Airflow => "Total air the case moves. Sets the exhaust air temperature estimate.",
