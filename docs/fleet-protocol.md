@@ -83,8 +83,8 @@ Every machine runs its own model. In each room the others follow one of them:
    just started or woken up);
 2. of those, the ones with the newest correction;
 3. then the order: the main machine, its stand-ins, and the rest by when they
-   joined (choosing the main machine has no screen yet, so for now the
-   machine that joined first leads).
+   joined. The main machine is chosen on the Fleet page ("make main"); until
+   one is chosen, the machine that joined first leads.
 
 A correction typed anywhere therefore counts everywhere within seconds. Only
 the machine where it was typed learns from it; the others get the result.
