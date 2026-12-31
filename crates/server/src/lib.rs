@@ -122,6 +122,8 @@ pub struct AppState {
     pub join_desk: Arc<fleet_join::Desk>,
     /// This machine asking to join.
     pub joining: Arc<fleet_join::JoinDesk>,
+    /// The shared room (with a fleet hub).
+    pub sync: Option<Arc<room_sync::RoomSync>>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -744,7 +746,13 @@ async fn forget_fleet_password(State(st): State<AppState>, peer: Peer, headers: 
     }
     let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
     match hub.forget_password() {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            // The old fleet's rooms, people and history don't go along.
+            if let Some(s) = &st.sync {
+                s.forget();
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -1151,6 +1159,7 @@ mod tests {
             link: None,
             join_desk: Default::default(),
             joining: Default::default(),
+            sync: None,
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),

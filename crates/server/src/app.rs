@@ -93,12 +93,15 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     });
     let science = engine.science();
     // The shared room rides on the fleet links.
-    let engine = match (&link, hashheater_core::config::data_dir()) {
+    let sync = match (&link, hashheater_core::config::data_dir()) {
         (Some(hub), Some(dir)) => {
-            let sync = crate::room_sync::RoomSync::new(hub.clone(), dir, fleet.service_id(), crate::fleet::host_name());
-            engine.with_sync(sync)
+            Some(crate::room_sync::RoomSync::new(hub.clone(), dir, fleet.service_id(), crate::fleet::host_name()))
         }
-        _ => engine,
+        _ => None,
+    };
+    let engine = match &sync {
+        Some(s) => engine.with_sync(s.clone()),
+        None => engine,
     };
     engine.spawn();
 
@@ -118,6 +121,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         link,
         join_desk: Default::default(),
         joining: Default::default(),
+        sync,
     };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());

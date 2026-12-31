@@ -19,6 +19,10 @@ use std::sync::{Arc, Mutex};
 pub struct Step {
     /// Groups from other machines changed the room or the switches.
     pub applied: bool,
+    /// Those groups, (group, value), for applying to the live room.
+    pub incoming: Vec<(String, serde_json::Value)>,
+    /// New history entries for this room arrived (recompute learning).
+    pub room_entries: bool,
     /// The learned offset came in from another machine (reset the weight).
     pub learned_changed: bool,
     pub tick: Option<Tick>,
@@ -38,6 +42,15 @@ pub struct RoomSync {
     hub: Arc<Hub>,
     path: PathBuf,
     name: String,
+}
+
+/// All group keys of the room `me` is in.
+fn my_room_keys(r: &Replica, me: &str) -> std::collections::BTreeSet<String> {
+    let Some(room) = r.machines().into_iter().find(|(id, _)| id == me).and_then(|(_, m)| m.room) else {
+        return Default::default();
+    };
+    let prefix = format!("room/{room}/");
+    r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect()
 }
 
 fn utc_ms() -> i64 {
@@ -70,8 +83,10 @@ impl RoomSync {
         };
         let now = utc_ms();
         let r = Replica::new(me, &log_id, saved, Now { mono_ms: now, utc_ms: now });
+        // After a restart the fleet's groups are the truth for this room.
+        let pending = my_room_keys(&r, me);
         let this = Arc::new(Self {
-            inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending: Default::default() }),
+            inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending }),
             hub: hub.clone(),
             path,
             name,
@@ -181,8 +196,11 @@ impl RoomSync {
         // What the others changed (and a whole room after moving into it).
         let changes = i.r.take_changes();
         let prefix = format!("room/{room_id}/");
-        let mut keys = std::mem::take(&mut i.pending);
-        keys.extend(changes.groups.iter().cloned());
+        let pending = std::mem::take(&mut i.pending);
+        // Edits made here come back in the changes too: those are not news.
+        let theirs = changes.groups.iter().filter(|k| i.r.saved().groups.get(*k).is_some_and(|g| g.at.by != me));
+        let keys: std::collections::BTreeSet<String> = pending.into_iter().chain(theirs.cloned()).collect();
+        step.room_entries = changes.entries.iter().any(|e| e.room.as_deref() == Some(room_id.as_str()));
         for key in &keys {
             let Some(g) = key.strip_prefix(&prefix) else { continue };
             let Some(v) = i.r.get(key).cloned() else { continue };
@@ -191,6 +209,7 @@ impl RoomSync {
                 Ok(true) => {
                     step.applied = true;
                     step.learned_changed |= room.learned != before;
+                    step.incoming.push((g.to_string(), v));
                 }
                 Ok(false) => {}
                 Err(e) => tracing::warn!("fleet: room group {g} not taken: {e}"),
@@ -210,6 +229,33 @@ impl RoomSync {
         step
     }
 
+    /// The history of this machine's room, (unix seconds, kind), for
+    /// learning from corrections typed anywhere in the room.
+    pub fn room_events(&self) -> Vec<(f64, String)> {
+        let Ok(i) = self.inner.lock() else { return Vec::new() };
+        let me = self.hub.id().to_string();
+        let Some(room) = i.r.machines().into_iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room) else {
+            return Vec::new();
+        };
+        i.r.history()
+            .into_iter()
+            .filter(|e| e.room.as_deref() == Some(room.as_str()))
+            .map(|e| (e.ms as f64 / 1000.0, e.kind.clone()))
+            .collect()
+    }
+
+    /// Leaving the fleet: its rooms, people and history stay behind (the
+    /// file is set aside), so another fleet doesn't get them.
+    pub fn forget(&self) {
+        let Ok(mut i) = self.inner.lock() else { return };
+        let _ = std::fs::rename(&self.path, self.path.with_extension("left.json"));
+        let now = Self::now(&mut i);
+        let log_id = format!("{:016x}", rand::random::<u64>());
+        i.r = Replica::new(self.hub.id(), &log_id, Saved::default(), now);
+        i.synced = None;
+        i.pending.clear();
+    }
+
     /// All rooms of the fleet: (id, name).
     pub fn rooms(&self) -> Vec<(String, String)> {
         self.inner.lock().map(|i| i.r.rooms()).unwrap_or_default()
@@ -225,13 +271,14 @@ impl RoomSync {
             return false;
         };
         let out = i.r.merge_room(&from, into, now);
+        let moved =
+            i.r.machines().into_iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room).as_deref() == Some(into);
         // Take the new room's groups in whole on the next step.
         let prefix = format!("room/{into}/");
         let keys: Vec<String> = i.r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
         i.pending.extend(keys);
         self.save(&i);
         drop(i);
-        let moved = !out.is_empty();
         self.send(out);
         moved
     }
@@ -346,7 +393,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: an edit made here counts as applied, so the engine never logs it"]
     fn an_edit_made_here_is_not_reported_as_taken_in() {
         let (s, ..) = alone();
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
@@ -357,7 +403,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: this machine and the fleet disagree after a restart"]
     fn after_a_restart_the_room_is_what_the_fleet_has() {
         let (s, h, dir) = alone();
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
@@ -373,7 +418,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: says no when nobody is linked right now"]
     fn moving_rooms_works_while_the_others_are_off() {
         let (s, ..) = alone();
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());

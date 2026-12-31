@@ -100,6 +100,8 @@ pub struct Engine {
     sync_others_w: f64,
     sync_beat: Option<Instant>,
     last_heat_w: f64,
+    /// Recompute learning from the shared history at the first sync step.
+    sync_learning_pending: bool,
     /// How much the base temperature could explain the next correction's
     /// error (see `LearnedOffset`); kept here, saved with each correction.
     learn_weight: Option<f64>,
@@ -294,6 +296,7 @@ impl Engine {
                 sync_others_w: 0.0,
                 sync_beat: None,
                 last_heat_w: 0.0,
+                sync_learning_pending: true,
             },
             rx,
         )
@@ -392,9 +395,8 @@ impl Engine {
             } else {
                 None
             };
-            if let Some(c) = outdoor {
-                config.room.surroundings.outdoor_c = c;
-            }
+            // (Put into the room after the sync step: the weather is this
+            // machine's reading, not part of the shared description.)
 
             // No room thermometer yet: advance the model's own estimate.
             let mut activity = self.activity.get();
@@ -406,30 +408,53 @@ impl Engine {
                 let (mut room, mut act) = (config.room.clone(), activity);
                 let step = sync.step(&mut room, &mut act, room_c.unwrap_or(config.room.base_c), self.last_heat_w, beat);
                 if step.applied {
-                    if step.learned_changed {
-                        // Learned from a correction typed elsewhere: start over here too.
-                        self.learn_weight = Some(0.0);
-                        self.disturbed = false;
-                    }
+                    // Only the groups that came in, onto the live room and
+                    // switches: an edit made here meanwhile stays.
                     if let Ok(mut c) = self.config.write() {
-                        c.room = room.clone();
+                        let live = &mut *c;
+                        let applied = self.activity.update(|a| {
+                            for (g, v) in &step.incoming {
+                                let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
+                            }
+                        });
                         if let Some(p) = &self.config_path {
-                            if let Err(e) = c.save(p) {
+                            if let Err(e) = live.save(p) {
                                 tracing::warn!("saving the shared room failed: {e}");
                             }
                         }
+                        config.room = live.room.clone();
+                        // Switches flipped elsewhere are logged there, not here.
+                        if applied != activity {
+                            last_activity = applied;
+                        }
+                        activity = applied;
                     }
-                    self.activity.update(|a| *a = act);
-                    // Switches flipped elsewhere are logged there, not here.
-                    last_activity = act;
-                    config.room = room;
-                    activity = act;
+                }
+                if step.applied || step.room_entries || self.sync_learning_pending {
+                    // How much the next correction may teach, from the room's
+                    // shared history (corrections typed on any machine).
+                    self.sync_learning_pending = false;
+                    let events = sync.room_events();
+                    let since = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten()).map(|t| t as f64);
+                    let model = config.room.thermal(activity).model;
+                    let l = hashheater_core::room::learning::Learning::of(
+                        events.iter().map(|(t, k)| (*t, k.as_str())),
+                        since,
+                        unix_now(),
+                        &model,
+                    );
+                    self.learn_weight = Some(l.weight);
+                    self.disturbed = l.disturbed;
+                    self.last_correction_ts = l.last_correction;
                 }
                 if let Some(t) = step.tick {
                     self.sync_beat = Some(now);
                     self.sync_others_w = t.others_w;
                     adopt_c = t.adopt_c;
                 }
+            }
+            if let Some(c) = outdoor {
+                config.room.surroundings.outdoor_c = c;
             }
             let mut thermal = config.room.thermal(activity);
             let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
