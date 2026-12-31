@@ -100,9 +100,9 @@
         {:else}
           <button class="ghost" onclick={() => act(async () => (shown = await showPassword()))}>Show the password</button>
         {/if}
-        <button class="ghost" disabled={busy} onclick={() => confirm('Leave the fleet? This machine stops sharing with the others; they keep what they have.') && act(leaveFleet)}>Leave the fleet</button>
+        <button class="ghost" disabled={busy} onclick={() => confirm('Leave the fleet? This machine stops sharing with the others; they keep what they have.') && act(async () => { await leaveFleet(); shown = null })}>Leave the fleet</button>
       </div>
-      <p class="muted small">The easy way to add a machine: on it, choose "Ask to join" and approve here. The password is the fallback.</p>
+      <p class="muted small">The easy way to add a machine: on it, ask this one to let it in, then approve here. The password is the fallback.</p>
     {:else}
       <h3>🔐 Join or start a fleet</h3>
       {#if joining.state === 'compare'}
@@ -125,7 +125,7 @@
           <p class="muted small">Ask a machine that's already in the fleet to let this one in. Both screens will show the same 6 digits.</p>
           <div class="row">
             {#each others as m (m.name)}
-              <button disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to join</button>
+              <button disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to let me in</button>
             {/each}
           </div>
         {/if}
@@ -149,11 +149,15 @@
   .join { display: grid; gap: 8px; margin: 12px 0; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .request { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
-  .digits { font-size: 1.4rem; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
+  .digits { white-space: nowrap; font-size: 1.4rem; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
   .pw { font-size: 1.1rem; letter-spacing: 0.06em; padding: 4px 8px; border-radius: 6px; background: var(--panel-2); }
   .small { font-size: 0.8rem; }
   .muted { color: var(--muted); }
   .warn { color: var(--warn); }
+  button { font: inherit; font-size: 0.85rem; font-weight: 600; border: 1px solid transparent; border-radius: 999px; padding: 6px 14px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; }
+  button.ghost { background: none; border-color: var(--line); color: var(--muted); font-weight: 400; }
+  button.ghost:hover { color: var(--text); }
+  button:disabled { opacity: 0.6; cursor: default; }
   input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 16rem; }
   summary { cursor: pointer; }
 </style>
