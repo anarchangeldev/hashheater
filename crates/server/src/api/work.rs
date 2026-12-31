@@ -1,7 +1,9 @@
 //! Heat load, mining, Folding@home and sensor helper programs.
 
 use crate::*;
+use hashheater_core::workload::folding;
 use hashheater_core::workload::miner::MiningConfig;
+use std::path::{Path, PathBuf};
 
 pub(crate) async fn science_status(State(st): State<AppState>) -> Response {
     let d = st.science.as_ref().map(|h| h.details()).unwrap_or_else(|| {
@@ -35,32 +37,23 @@ pub(crate) async fn start_provider(
     match id.as_str() {
         #[cfg(windows)]
         "lhm" => {
-            let Some(path) = hashheater_core::sensors::lhm::find_installed() else {
-                return (StatusCode::NOT_FOUND, "LibreHardwareMonitor is not installed").into_response();
-            };
-            match tokio::task::spawn_blocking(move || hashheater_core::sensors::lhm::launch(&path)).await {
-                Ok(Ok(())) => {
-                    tracing::info!("started LibreHardwareMonitor");
-                    StatusCode::ACCEPTED.into_response()
-                }
-                Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            }
+            use hashheater_core::sensors::lhm;
+            start("LibreHardwareMonitor", lhm::find_installed(), lhm::launch).await
         }
-        "fah" => {
-            let Some(path) = hashheater_core::workload::folding::find_installed() else {
-                return (StatusCode::NOT_FOUND, "Folding@home is not installed").into_response();
-            };
-            match tokio::task::spawn_blocking(move || hashheater_core::workload::folding::launch(&path)).await {
-                Ok(Ok(())) => {
-                    tracing::info!("started the Folding@home client");
-                    StatusCode::ACCEPTED.into_response()
-                }
-                Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            }
-        }
+        "fah" => start("Folding@home", folding::find_installed(), folding::launch).await,
         _ => (StatusCode::NOT_FOUND, "this program can't be started from here").into_response(),
+    }
+}
+
+async fn start(name: &str, found: Option<PathBuf>, launch: fn(&Path) -> anyhow::Result<()>) -> Response {
+    let Some(path) = found else { return (StatusCode::NOT_FOUND, format!("{name} is not installed")).into_response() };
+    match tokio::task::spawn_blocking(move || launch(&path)).await {
+        Ok(Ok(())) => {
+            tracing::info!("started {name}");
+            StatusCode::ACCEPTED.into_response()
+        }
+        Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
