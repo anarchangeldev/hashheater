@@ -328,11 +328,7 @@ impl Engine {
 
     fn run(mut self) {
         let mut room_c = self.resume_room_estimate();
-        self.last_correction_ts = self
-            .store
-            .as_ref()
-            .and_then(|s| s.recent_events(2000).ok())
-            .and_then(|ev| ev.into_iter().find(|e| e.kind == "room.observed").map(|e| e.ts as f64));
+        self.resume_learning(unix_now());
         let mut last_unix = unix_now();
         // Corrections made before this start are not taken over.
         let started = Instant::now();
@@ -568,6 +564,26 @@ impl Engine {
         self.session_saved = Some(now);
     }
 
+    /// Pick up learning where it was: the time since the last correction
+    /// counts (a restart in between must not make the next one teach
+    /// nothing), and airing or the space heater since then still counts as
+    /// a disturbance. With no correction ever, the base has had its say.
+    fn resume_learning(&mut self, now: f64) {
+        let events = self.store.as_ref().and_then(|s| s.recent_events(5000).ok()).unwrap_or_default();
+        let last = events.iter().position(|e| e.kind == "room.observed");
+        self.last_correction_ts = last.map(|i| events[i].ts as f64);
+        // Newest first: everything before the last correction is newer than it.
+        let since = &events[..last.unwrap_or(events.len())];
+        self.disturbed = since.iter().any(|e| e.kind == "room.airing.start" || e.kind == "room.heater.on");
+        let Ok(cfg) = self.config.read().map(|c| c.clone()) else { return };
+        let mut l = cfg.room.learned;
+        match self.last_correction_ts {
+            Some(t) => l.advance((now - t).max(0.0), &cfg.room.thermal(RoomActivity::default()).model),
+            None => l.weight = 1.0,
+        }
+        self.learn_weight = Some(l.weight);
+    }
+
     /// Continue from the last stored room estimate instead of starting over.
     /// While the app was closed the PC was (as far as we know) not heating,
     /// so the room cooled towards its base temperature in the meantime.
@@ -796,5 +812,33 @@ mod tests {
         assert!(remote_correction(&members, &room, false, now, now - Duration::from_secs(10), None).is_none());
         let old = vec![member("mac", true, snap(corr("e", 21.0, 3600.0), 20.0, false))];
         assert!(remote_correction(&old, &room, false, now + Duration::from_secs(7200), start, None).is_none());
+    }
+
+    #[test]
+    fn learning_survives_a_restart() {
+        use hashheater_core::storage::{Level, Store};
+        let cfg: SharedConfig = std::sync::Arc::new(std::sync::RwLock::new(hashheater_core::config::Config::default()));
+        let now = 1_000_000.0;
+        let engine = |store: Option<Store>| {
+            Engine::new(hashheater_core::sensors::SensorHub::simulated(), true, cfg.clone(), store).0
+        };
+        // A correction 3 days ago, nothing since.
+        let mut store = Store::open_in_memory().unwrap();
+        store.log_event((now - 3.0 * 86400.0) as i64, Level::Info, "room.observed", "Room set", None).unwrap();
+        let mut e = engine(Some(store));
+        e.resume_learning(now);
+        assert!(e.learn_weight.unwrap() > 0.99, "{:?}", e.learn_weight);
+        assert!(!e.disturbed);
+        // Airing after that correction still counts after a restart.
+        let mut store = Store::open_in_memory().unwrap();
+        store.log_event((now - 3.0 * 86400.0) as i64, Level::Info, "room.observed", "Room set", None).unwrap();
+        store.log_event((now - 86400.0) as i64, Level::Info, "room.airing.start", "Airing started", None).unwrap();
+        let mut e = engine(Some(store));
+        e.resume_learning(now);
+        assert!(e.disturbed);
+        // Never corrected: ready to learn from the first one.
+        let mut e = engine(None);
+        e.resume_learning(now);
+        assert_eq!(e.learn_weight, Some(1.0));
     }
 }

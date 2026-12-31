@@ -260,6 +260,11 @@ async fn put_config(
             new.room.learned = current.room.learned;
             new.weather = current.weather.clone();
         }
+        // What the room learned changes only by learning, or by a reset to zero
+        // (a page holding an older copy must not undo it).
+        if new.room.learned != hashheater_core::config::LearnedOffset::default() {
+            new.room.learned = current.room.learned;
+        }
         // Mining (wallet, miner binary) changes only through /api/workload/mining.
         new.workload.mining = current.workload.mining.clone();
         // Choosing a room sensor is a setting; its learned offset is not.

@@ -5,8 +5,9 @@
 //! so a recorded session can't be decrypted later), then encrypts messages.
 //! The password is generated, never chosen: 16 base32 characters (80 bits),
 //! shown as four groups, so no slow password-authenticated exchange is
-//! needed. It's stretched once with Argon2id so even a leaked key file is
-//! not the password.
+//! needed. It's stretched with Argon2id into the pre-shared key. The file
+//! keeps the password itself (the app can show it to add a machine), so it
+//! is owner-only.
 
 use anyhow::{anyhow, bail, Context};
 use std::path::Path;
@@ -76,11 +77,13 @@ impl Password {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("tmp");
+        // A leftover from a crash could have other permissions: start fresh.
+        let _ = std::fs::remove_file(&tmp);
         #[cfg(unix)]
         {
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
             f.write_all(self.0.as_bytes())?;
             f.sync_all()?;
         }

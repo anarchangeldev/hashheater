@@ -148,7 +148,9 @@
         <div class="value num">{snap.room.current_c.toFixed(1)} °C <span class="muted small">→ {snap.room.target_c.toFixed(1)} °C</span></div>
         <div class="bar"><div class="fill" style="width: {progress * 100}%"></div></div>
         <div class="muted">
-          {#if snap.forecast.time_to_target_s == null}
+          {#if snap.forecast.time_to_target_s == null && snap.room.current_c > snap.forecast.equilibrium_c + 0.3}
+            At this power the room cools to {snap.forecast.equilibrium_c.toFixed(1)} °C — below the target. Get a blanket 🧣
+          {:else if snap.forecast.time_to_target_s == null}
             Can't reach target at this power — max {snap.forecast.equilibrium_c.toFixed(1)} °C. Get a blanket 🧣
           {:else if snap.forecast.time_to_target_s === 0}
             Target reached 🎉
@@ -158,7 +160,7 @@
         </div>
         <div class="muted small">
           {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
-          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{#if snap.room.name} · {snap.room.name}{/if} · <a class="edit" href="#settings/walls" title="Walls, windows and what's behind them">edit room</a>
+          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{snap.room.name ? ` · ${snap.room.name}` : ''} · <a class="edit" href="#settings/walls" title="Walls, windows and what's behind them">edit room</a>
         </div>
         {#if snap.room.sensor_estimate}
           <div class="muted small est-line">
