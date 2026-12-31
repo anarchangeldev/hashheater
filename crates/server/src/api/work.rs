@@ -1,6 +1,7 @@
 //! Heat load, mining, Folding@home and sensor helper programs.
 
 use crate::*;
+use hashheater_core::workload::miner::MiningConfig;
 
 pub(crate) async fn science_status(State(st): State<AppState>) -> Response {
     let d = st.science.as_ref().map(|h| h.details()).unwrap_or_else(|| {
@@ -76,23 +77,25 @@ pub(crate) async fn start_provider(
     }
 }
 
-pub(crate) async fn put_mining(
-    State(st): State<AppState>,
-    peer: Peer,
-    headers: HeaderMap,
-    Json(mut new): Json<hashheater_core::workload::miner::MiningConfig>,
+/// Save the miner setup `setup` makes from the current one. Only from
+/// this machine: the wallet decides where the money goes, and the binary
+/// is a program HashHeater will run.
+fn save_mining(
+    st: &AppState,
+    peer: &Peer,
+    headers: &HeaderMap,
+    setup: impl FnOnce(&MiningConfig) -> Result<MiningConfig, String>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !is_local(peer) {
         return (StatusCode::FORBIDDEN, "mining can only be set up on this machine").into_response();
     }
-    if let Err(e) = st.guard.check_token(&headers) {
+    if let Err(e) = st.guard.check_token(headers) {
         return e.into_response();
-    }
-    if let Err(msg) = new.validate() {
-        return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
     }
 
     let saved = st.settings.change(|c| {
+        let mut new = setup(&c.workload.mining)?;
+        new.validate()?;
         new.keep_secrets_from(&c.workload.mining);
         c.workload.mining = new;
 
@@ -100,6 +103,32 @@ pub(crate) async fn put_mining(
     });
 
     saved.map_or_else(refused, |mining| Json(mining).into_response())
+}
+
+pub(crate) async fn put_mining(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(new): Json<MiningConfig>,
+) -> Response {
+    save_mining(&st, &peer, &headers, |_| Ok(new))
+}
+
+/// Change only the parts of the miner setup named in the body, e.g.
+/// `{"switching": "manual", "selected": "profile-2"}`. The profiles are
+/// one value.
+pub(crate) async fn patch_mining(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(change): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Response {
+    save_mining(&st, &peer, &headers, |current| {
+        let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
+        merge_json(&mut json, change.into());
+
+        serde_json::from_value(json).map_err(|e| e.to_string())
+    })
 }
 
 #[derive(Deserialize)]

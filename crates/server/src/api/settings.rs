@@ -132,9 +132,17 @@ pub(crate) async fn patch_config(
         return e.into_response();
     }
 
+    // Said out loud, where a whole saved page would quietly keep them.
+    let private = ["/weather", "/workload/folding", "/room/presence"];
+    let change = serde_json::Value::from(change);
+    if !is_local(&peer) && private.iter().any(|path| change.pointer(path).is_some()) {
+        let why = "the weather place, who folds and who is in the room can only be changed on that machine";
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+
     save_page(&st, &peer, |current| {
         let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
-        merge_json(&mut json, change.into());
+        merge_json(&mut json, change);
 
         serde_json::from_value(json).map_err(|e| e.to_string())
     })

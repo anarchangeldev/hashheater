@@ -14,6 +14,7 @@
 //! | `POST /api/workload` | token | `{mode?, intensity_pct?}` (remembered in config) |
 //! | `GET /api/workload/mining` | – | miner setup (wallet hidden from other machines) |
 //! | `PUT /api/workload/mining` | local + token | replace the miner setup |
+//! | `PATCH /api/workload/mining` | local + token | change only the parts named |
 //! | `GET /api/workload/mining/status` | – | profitability per profile, active profile, last switch |
 //! | `GET /api/workload/science/status` | – | Folding@home client, units, resources |
 //! | `GET /metrics` | – | Prometheus text format |
@@ -156,7 +157,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/rooms/main", post(rooms_main))
         .route("/api/fleet/password", get(get_fleet_password).post(set_fleet_password).delete(forget_fleet_password))
         .route("/api/workload", get(workload_status).post(set_workload))
-        .route("/api/workload/mining", get(get_mining).put(put_mining))
+        .route("/api/workload/mining", get(get_mining).put(put_mining).patch(patch_mining))
         .route("/api/providers/{id}/start", post(start_provider))
         .route("/api/workload/mining/status", get(mining_status))
         .route("/api/workload/science/status", get(science_status))
@@ -823,6 +824,60 @@ mod tests {
 
         assert_eq!(hub.password().map(|p| p.display()), Some(first.display()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn choosing_a_mining_profile_leaves_the_profiles_alone() {
+        use axum::extract::ConnectInfo;
+        use hashheater_core::workload::miner::{MinerKind, MinerProfile, Switching};
+        let state = state_with_snapshot();
+        let profile = |id: &str| MinerProfile {
+            id: id.into(),
+            miner: MinerKind::SrbMiner,
+            wallet: "WALLETADDR123".into(),
+            ..Default::default()
+        };
+        state.settings.set(|c| c.workload.mining.profiles = vec![profile("p1"), profile("p2")]).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let patch = |from: &str| {
+            let choice = serde_json::json!({ "switching": "manual", "selected": "p2" });
+            let mut r = with_token("PATCH", "/api/workload/mining", choice);
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
+            call(app.clone(), r)
+        };
+
+        assert_eq!(patch("192.168.1.30:50000").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(state.settings.read(|c| c.workload.mining.selected.clone()), None);
+        let (status, body) = patch("127.0.0.1:50000").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mining = state.settings.read(|c| c.workload.mining.clone());
+        assert_eq!((mining.switching, mining.selected.as_deref()), (Switching::Manual, Some("p2")));
+        assert_eq!(mining.profiles, [profile("p1"), profile("p2")]);
+    }
+
+    #[tokio::test]
+    async fn another_machine_is_told_what_it_may_not_change() {
+        use axum::extract::ConnectInfo;
+        let state = state_with_snapshot();
+        let app = router(state.clone(), UiSource::None);
+        let before = state.settings.get();
+        let patch = |body: serde_json::Value| {
+            let mut r = with_token("PATCH", "/api/config", body);
+            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
+            call(app.clone(), r)
+        };
+
+        for private in [
+            serde_json::json!({ "weather": { "enabled": true, "latitude": 1.0, "longitude": 2.0 } }),
+            serde_json::json!({ "workload": { "folding": { "user": "someone" } } }),
+            serde_json::json!({ "room": { "presence": { "people": 3 } }, "electricity": { "currency": "EUR" } }),
+        ] {
+            assert_eq!(patch(private.clone()).await.0, StatusCode::FORBIDDEN, "{private}");
+        }
+        assert_eq!(state.settings.get(), before);
+
+        assert_eq!(patch(serde_json::json!({ "room": { "target_c": 21.5 } })).await.0, StatusCode::OK);
     }
 
     #[tokio::test]
