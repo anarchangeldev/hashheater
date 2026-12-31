@@ -20,8 +20,8 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
 - the place set for the weather
 - the names of games that pause mining, and the pool balance
 - what 📍 corrections taught the model: it also carries the heat of people
-  nobody entered. The base temperature is shown without it, and its history
-  (`room/base_c`) isn't served
+  nobody entered. The base temperature is shown without it, and the history of
+  what the model went by (`room/…`) isn't served
 - who is in the room: the number of people and the cat, their heat
   sources, their share of `other_heat_w`, the `room.people` / `room.cat.*`
   events and the `people` / `cat` fields in other events

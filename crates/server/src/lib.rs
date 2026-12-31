@@ -730,11 +730,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_learned_base_temperature_is_not_in_the_history_for_the_lan() {
+    async fn what_the_room_model_went_by_is_not_in_the_history_for_the_lan() {
         use axum::extract::ConnectInfo;
         let mut state = state_with_snapshot();
         let mut store = Store::open_in_memory().unwrap();
-        store.record(60, &[("room/base_c", 21.6271), ("room_c", 20.5)]).unwrap();
+        store.record(60, &[("room/base_c", 21.6271), ("room/other_heat_w", 21.6), ("room_c", 20.5)]).unwrap();
         state.store = Some(Arc::new(Mutex::new(store)));
         let app = router(state, UiSource::None);
         let ask = |series: &str, from: &str| {
@@ -743,7 +743,7 @@ mod tests {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(from.parse().unwrap()));
             call(app.clone(), r)
         };
-        for series in ["room/base_c", "room%2Fbase_c"] {
+        for series in ["room/base_c", "room%2Fbase_c", "room/other_heat_w"] {
             let (st, body) = ask(series, "192.168.1.30:50000").await;
             assert_eq!((st, body.contains("21.6")), (StatusCode::FORBIDDEN, false), "{series}");
             assert!(ask(series, "127.0.0.1:50000").await.1.contains("21.6"), "this machine sees it");

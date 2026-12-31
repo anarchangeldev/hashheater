@@ -1365,7 +1365,10 @@ mod tests {
         let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
         let mut carried = e.begin(boot, 1000.0);
         e.step(&mut carried, boot, 1000.0);
-        assert!(e.store.as_ref().unwrap().latest("room_c", 2000).unwrap().is_some(), "recorded from the first step");
+        for series in ["room_c", "room/base_c", "room/outdoor_c", "room/other_heat_w"] {
+            let stored = e.store.as_ref().unwrap().latest(series, 2000).unwrap();
+            assert!(stored.is_some(), "{series} recorded from the first step");
+        }
     }
 
     #[test]

@@ -116,7 +116,10 @@ impl Engine {
                 values.push((format!("workload/{}/{}", m.mode.label(), st.id), st.plain_value()));
             }
         }
+        // What the room model went by, to run it again over the past.
         values.push(("room/base_c".into(), snap.room.base_c));
+        values.push(("room/outdoor_c".into(), snap.room.outdoor_c));
+        values.push(("room/other_heat_w".into(), snap.room.other_heat_w));
         let refs: Vec<(&str, f64)> = values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         if let Err(e) = store.record(ts, &refs) {
             tracing::warn!("recording metrics failed: {e}");
