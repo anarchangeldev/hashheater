@@ -132,7 +132,7 @@ fn model_report(days: u16, again: bool) -> anyhow::Result<()> {
     use hashheater_core::room::learning::{CORRECTED, DESCRIBED};
     use hashheater_core::room::{replay::Past, report::Report};
     use hashheater_core::storage::{default_db_path, Store};
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+    let now = hashheater_core::unix_now() as i64;
     let from = now - i64::from(days) * 86_400;
     let events = match default_db_path().filter(|p| p.exists()) {
         Some(p) => {

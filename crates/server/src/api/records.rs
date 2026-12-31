@@ -30,8 +30,7 @@ pub(crate) async fn history(State(st): State<AppState>, caller: Caller, Query(q)
 
 /// The weather as this machine sees it (where it's for stays local).
 pub(crate) async fn weather_status(State(st): State<AppState>, _: OnlyHere) -> Response {
-    let now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = hashheater_core::unix_now();
     let Ok(w) = st.weather.lock().map(|w| w.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     let cfg = st.settings.read(|c| c.weather.clone());
     Json(serde_json::json!({

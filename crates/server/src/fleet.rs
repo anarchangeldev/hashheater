@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const SERVICE: &str = "_hashheater._tcp.local.";
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -108,7 +108,7 @@ impl Peer {
         self.addrs.insert(0, ip);
         self.snapshot = Some(snap);
         self.last_good = Some(Instant::now());
-        self.last_seen_unix = Some(unix_now());
+        self.last_seen_unix = Some(hashheater_core::unix_now());
         self.error = None;
     }
 }
@@ -286,10 +286,6 @@ fn merge_addrs(known: &mut Vec<IpAddr>, new: impl IntoIterator<Item = IpAddr>) {
             known.push(ip);
         }
     }
-}
-
-fn unix_now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 /// Advertise this machine and start discovering and polling the others.

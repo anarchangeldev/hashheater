@@ -11,12 +11,13 @@ use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
 use hashheater_core::snapshot::{RoomPeer, Snapshot};
 use hashheater_core::storage::{Level, Store};
+use hashheater_core::unix_now;
 use hashheater_core::workload::claim::Claim;
 use hashheater_core::workload::folding::{FoldingAtHome, FoldingHandle};
 use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 mod records;
@@ -131,10 +132,6 @@ pub(crate) fn remember(settings: &Settings, what: &str, edit: impl FnOnce(&mut C
     if let Err(e) = settings.set(edit) {
         tracing::warn!("{what} not remembered: {e}");
     }
-}
-
-fn unix_now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 pub struct Engine {
