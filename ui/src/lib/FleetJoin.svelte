@@ -115,7 +115,7 @@
       {#if joining.state === 'compare'}
         <div class="request">
           <b>Do both screens show <span class="digits">{spaced(joining.digits)}</span>?</b>
-          <span class="muted small">Look at {joining.member}. Only if they match:</span>
+          <span class="muted small">Look at {joining.member}. Only if they match, say so here and approve there, within 2 minutes:</span>
           <div class="row">
             <button disabled={busy} onclick={() => act(() => confirmJoin(true))}>Yes, the same</button>
             <button class="ghost" disabled={busy} onclick={() => act(() => confirmJoin(false))}>No</button>
