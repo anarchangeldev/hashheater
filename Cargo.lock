@@ -2124,6 +2124,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hashheater-sync"
+version = "0.3.2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hashlink"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

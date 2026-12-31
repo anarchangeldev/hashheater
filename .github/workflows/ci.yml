@@ -31,11 +31,11 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      # Default members only: the GUI is built in its own job below.
-      - run: cargo test --locked
+      # Every crate but the GUI, which is built in its own job below.
+      - run: cargo test --locked --workspace --exclude hashheater-gui
       - name: Smoke test (simulated hardware)
         run: cargo run -p hashheater -- --sim detect
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --exclude hashheater-gui --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
 
   gui:
