@@ -3,7 +3,7 @@
   import Flame from './Flame.svelte'
   import FleetJoin from './FleetJoin.svelte'
   import FleetRooms from './FleetRooms.svelte'
-  import { ApiError, forgetMember, getLinks, getRooms, getToken, setFleet } from './api'
+  import { ApiError, forgetMember, getLinks, getRooms, getToken, setFleet, why } from './api'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
 
@@ -84,7 +84,7 @@
   }
 
   let view = $state<FleetView | null>(null)
-  let failed = $state(false)
+  let failed = $state('')
   let busy = $state(false)
   let confirming = $state(false)
   let message = $state('')
@@ -102,9 +102,9 @@
   async function load() {
     try {
       const res = await fetch('/api/fleet')
-      if (!res.ok) throw new Error(String(res.status))
+      if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText)
       view = await res.json()
-      failed = false
+      failed = ''
       // This machine only: which machines are linked and which shared room
       // each is in (also when a slow network keeps their snapshot from coming).
       if (view?.can_change) {
@@ -116,8 +116,8 @@
           // not in a fleet, or an older core
         }
       }
-    } catch {
-      failed = true
+    } catch (e) {
+      failed = why(e)
     }
   }
 
@@ -197,7 +197,7 @@
   {:else if failed && !view}
     <section class="card empty">
       <h3>🌐 Fleet</h3>
-      <p class="muted">This HashHeater doesn't support fleets yet — update it.</p>
+      <p class="muted">The fleet couldn't be read: {failed}. Trying again…</p>
     </section>
   {:else if view && !view.enabled}
     <section class="card empty">

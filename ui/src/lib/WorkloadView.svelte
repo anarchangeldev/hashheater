@@ -192,15 +192,10 @@
 <svelte:window onhashchange={() => (picked = subFromHash())} />
 
 <div class="workload">
-  {#if !live}
+  {#if !w}
     <section class="card empty">
       <h3>Workload</h3>
       <p class="muted">Connect to a running HashHeater to control the heat load. Nothing runs from demo data.</p>
-    </section>
-  {:else if !w}
-    <section class="card empty">
-      <h3>Workload</h3>
-      <p class="muted">This HashHeater core is too old for workloads — update it.</p>
     </section>
   {:else}
     <section class="hero">

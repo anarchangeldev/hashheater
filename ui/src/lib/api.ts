@@ -32,6 +32,9 @@ export class ApiError extends Error {
   }
 }
 
+/** What went wrong, in words. */
+export const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
