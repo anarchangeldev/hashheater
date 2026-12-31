@@ -1243,7 +1243,12 @@ impl MinerWorkload {
         }
         self.running_cfg = Some(self.cfg.clone());
         self.started_at = Some(Instant::now());
-        self.spawn_watchdog(port, path, kind);
+        // No watchdog, no miner: nothing else would end it when the lease runs out.
+        if let Err(e) = self.spawn_watchdog(port, path, kind) {
+            self.stop();
+            anyhow::bail!("could not watch the miner: {e}");
+        }
+
         Ok(())
     }
 
@@ -1284,9 +1289,9 @@ impl MinerWorkload {
 
     /// Watchdog: kills the miner when the lease runs out (even if the engine
     /// hangs), notices when it quits, and reads its API.
-    fn spawn_watchdog(&self, port: u16, path: &'static str, kind: MinerKind) {
+    fn spawn_watchdog(&self, port: u16, path: &'static str, kind: MinerKind) -> std::io::Result<()> {
         let shared = Arc::clone(&self.shared);
-        let _ = std::thread::Builder::new().name("miner-watchdog".into()).spawn(move || {
+        let watchdog = std::thread::Builder::new().name("miner-watchdog".into()).spawn(move || {
             let mut next_api = Instant::now() + Duration::from_secs(3);
             loop {
                 std::thread::sleep(Duration::from_millis(250));
@@ -1323,6 +1328,8 @@ impl MinerWorkload {
                 }
             }
         });
+
+        watchdog.map(|_| ())
     }
 }
 
@@ -1523,6 +1530,10 @@ const LANE_RETRY_MAX: Duration = Duration::from_secs(600);
 const RAN_FINE: Duration = Duration::from_secs(600);
 
 /// Wait before try `attempt` (1, 2, …): 30 s, 1, 2, 4, 8, 10 min.
+///
+/// A miner that quit by itself uses up two tries per restart today (the
+/// quit, then the retry that reports why it quit), so it comes back later
+/// than this list says: after about 1.5, 6 and 18 minutes.
 fn backoff(attempt: u32) -> Duration {
     let s = 30u64.saturating_mul(1u64 << attempt.saturating_sub(1).min(5));
     Duration::from_secs(s).min(LANE_RETRY_MAX)

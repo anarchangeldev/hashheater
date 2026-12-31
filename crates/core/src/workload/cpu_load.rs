@@ -90,13 +90,22 @@ impl Workload for CpuHeatLoad {
             lease_ms: AtomicU64::new(lease.saturating_duration_since(base).as_millis() as u64),
             base,
         });
+        // Kept from the first thread on, so `stop` reaches whatever started.
+        self.shared = Some(shared.clone());
         for i in 0..self.threads {
             let s = shared.clone();
             let n = self.threads;
-            let h = std::thread::Builder::new().name(format!("hashheater-heat-{i}")).spawn(move || worker(&s, i, n))?;
-            self.handles.push(h);
+            let started =
+                std::thread::Builder::new().name(format!("hashheater-heat-{i}")).spawn(move || worker(&s, i, n));
+            match started {
+                Ok(h) => self.handles.push(h),
+                Err(e) => {
+                    self.stop();
+                    return Err(e.into());
+                }
+            }
         }
-        self.shared = Some(shared);
+
         Ok(())
     }
 
