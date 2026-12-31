@@ -35,8 +35,9 @@ member sends the password, encrypted.
 The new machine commits to its key before it sees the member's key, so a
 machine in the middle can't search for keys that give matching digits. Each
 try succeeds with a chance of one in a million. One request can be open at a
-time, for 2 minutes, and a new attempt starts at most every 10 s. Attempts
-that stop halfway are counted and shown. "Block" lasts until the app restarts.
+time, for 2 minutes, and a new attempt starts at most every 10 s. After a
+minute without an approval the request gives way if another machine asks.
+Attempts that stop halfway are counted and shown. "Block" lasts until the app restarts.
 
 This holds only if the person really compares the digits.
 

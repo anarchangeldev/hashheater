@@ -22,6 +22,9 @@ use tokio::sync::watch;
 const PROLOGUE: &[u8] = b"hashheater-fleet-join-1";
 /// How long a request stays open for the person to look at it.
 pub const OPEN_FOR: Duration = Duration::from_secs(120);
+/// After this long a request nobody has approved gives way to another one:
+/// time to walk over to this machine, and not longer.
+const GIVES_WAY_AFTER: Duration = Duration::from_secs(60);
 /// At most one new attempt per this long, from anyone.
 pub const START_EVERY: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_secs(10);
@@ -131,12 +134,13 @@ impl Desk {
         true
     }
 
-    /// A new attempt from `ask`: refused while one is open, within
+    /// A new attempt from `ask`: refused while another has its time, within
     /// [`START_EVERY`] of the last start, or from a blocked machine.
     fn begin(&self, ask: &Ask) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(o) = &s.open {
-            anyhow::ensure!(o.started.elapsed() > OPEN_FOR, "another request is open");
+            let its_time = if o.req.approved { OPEN_FOR } else { GIVES_WAY_AFTER };
+            anyhow::ensure!(o.started.elapsed() > its_time, "another request is open");
         }
         anyhow::ensure!(
             s.last_start.is_none_or(|t| t.elapsed() >= START_EVERY),
@@ -187,7 +191,6 @@ impl Desk {
 /// The member's side of `/api/fleet/join`.
 pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSocket) {
     let mut ws = Frames::answering(ws);
-    let Some(password) = hub.password() else { return };
     let Ok(raw) = ws.recv_within(STEP).await else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
     // A refused attempt leaves the open one alone.
@@ -230,6 +233,8 @@ pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSoc
                 got = ws.recv_within(OPEN_FOR), if hello.is_none() => hello = Some(got?),
             }
         };
+        // Read only now: this machine may have left its fleet since the request came.
+        let password = hub.password().ok_or_else(|| anyhow::anyhow!("not in a fleet any more"))?;
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
         ws.send(answer).await?;
         ws.send(s.seal(password.display().as_bytes())?).await?;
@@ -557,6 +562,51 @@ mod tests {
         assert!(!desk.close_approved(serial), "taken back in time");
         assert!(desk.decide(Decision::Approve, "123456") && desk.close_approved(serial));
         assert!(!desk.decide(Decision::Reject, "123456"), "says so when it's too late");
+    }
+
+    #[test]
+    fn a_request_nobody_approves_gives_way_after_a_minute() {
+        let desk = Desk::default();
+        let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
+        let mut serial = desk.begin(&ask).unwrap().0;
+        desk.set_digits(serial, "123456");
+        let after = |seconds| {
+            let mut s = desk.s.lock().unwrap();
+            let then = Instant::now().checked_sub(Duration::from_secs(seconds));
+            s.last_start = then;
+            s.open.as_mut().unwrap().started = then.unwrap();
+        };
+
+        after(50);
+        assert!(desk.begin(&ask).is_err(), "time to walk over and approve it");
+        after(70);
+        assert!(desk.view().request.is_some(), "it stays while nobody else asks");
+        serial = desk.begin(&ask).unwrap().0;
+        desk.set_digits(serial, "654321");
+        assert!(!desk.decide(Decision::Approve, "123456"), "of the one before");
+
+        assert!(desk.decide(Decision::Approve, "654321"));
+        after(70);
+        assert!(desk.begin(&ask).is_err(), "approved: it waits for the other side");
+        after(130);
+        assert!(desk.begin(&ask).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_member_that_left_meanwhile_hands_out_nothing() {
+        let (member, newbie) = (temp_hub("m", &Password::generate()), new_hub("n").0);
+        let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
+        let addr = serve_member(member.clone(), desk.clone()).await;
+        tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr));
+        assert!(until(|| matches!(jdesk.state(), JoinState::Compare { .. })).await);
+        assert!(until(|| desk.view().request.and_then(|r| r.digits).is_some()).await);
+        let digits = desk.view().request.unwrap().digits.unwrap();
+
+        member.forget_password(|| {}).unwrap();
+        assert!(jdesk.confirm(true) && desk.decide(Decision::Approve, &digits));
+
+        assert!(until(|| !jdesk.busy()).await);
+        assert!(matches!(jdesk.state(), JoinState::Failed { .. }) && !newbie.has_password());
     }
 
     #[test]
