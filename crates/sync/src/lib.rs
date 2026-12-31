@@ -464,7 +464,8 @@ impl Replica {
         if data.to_string().len() > MAX_DATA {
             return Vec::new();
         }
-        let n = self.s.have.get(&self.log_id).copied().unwrap_or(0) + 1;
+        let have = self.s.have.get(&self.log_id).copied().unwrap_or(0);
+        let Some(n) = have.checked_add(1) else { return Vec::new() };
         let e = Entry { n, ms: now.utc_ms, by: self.me.clone(), room: room.map(Into::into), kind: kind.into(), data };
         self.s.have.insert(self.log_id.clone(), n);
         self.s.logs.entry(self.log_id.clone()).or_default().push(e.clone());
@@ -620,6 +621,9 @@ impl Replica {
         });
         b.entries.sort_by_key(|e| e.n);
         b.entries.dedup_by_key(|e| e.n);
+        if b.log == self.log_id && b.entries.len() as u64 != b.upto - have {
+            return Vec::new(); // numbers this machine never gave out would close its log
+        }
         b.after = have;
         self.s.have.insert(b.log.clone(), b.upto);
         self.s.logs.entry(b.log.clone()).or_default().extend(b.entries.iter().cloned());
@@ -1269,7 +1273,43 @@ mod tests {
             f.receive("m1", Msg::Beat(b), now);
         }
         assert_eq!(f.tick(20.0, 0.0, now).others_w, 100.0);
+        // The own log can't be closed from outside by a number nobody wrote.
+        let last = Entry { n: u64::MAX, ms: 1, by: "m0".into(), room: None, kind: "x".into(), data: Value::Null };
+        for entries in [vec![], vec![last]] {
+            f.receive("m1", Msg::Log { batch: Batch { log: "log-m0".into(), after: 0, upto: u64::MAX, entries } }, now);
+            assert_eq!(f.s.have.get("log-m0"), None);
+        }
+        f.log("airing", None, Value::Null, now);
+        assert_eq!(f.history().len(), 1);
         assert_eq!(Msg::parse(r#"{"type":"from_the_future","x":1}"#), None);
+    }
+
+    #[test]
+    fn a_full_log_takes_no_more() {
+        let now = Now { mono_ms: 0, utc_ms: T0 };
+        let saved = Saved { have: [("log".to_string(), u64::MAX)].into(), ..Default::default() };
+        let mut f = Replica::new("m0", "log", saved.clone(), now);
+
+        f.log("airing", None, Value::Null, now);
+
+        assert_eq!(f.s, saved);
+    }
+
+    #[test]
+    fn entries_lost_here_come_back_from_the_others() {
+        let mut net = joined(2);
+        let old = net.nodes[0].f.s.clone();
+        net.log(0, "one");
+        net.log(0, "two");
+        net.run(4);
+        net.stop(0);
+        net.start(0, old, "log-m0", 20.0);
+        net.link_all();
+        net.run(4);
+        net.log(0, "three");
+        net.run(4);
+        net.assert_same();
+        assert_eq!(net.nodes[1].f.history().len(), 3);
     }
 
     #[test]
