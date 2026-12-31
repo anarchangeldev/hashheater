@@ -264,8 +264,7 @@ impl MinerWorkload {
                         currency: self.ctx.currency.clone(),
                         algorithm: p.algorithm_or_default().to_string(),
                     };
-                    let refresh = Duration::from_secs_f64(mining.prices.refresh_min.max(2.0) * 60.0);
-                    let (v, err) = self.scripts.get(command, args, input, refresh);
+                    let (v, err) = self.scripts.get(command, args, input, mining.prices.refresh());
                     (v.map(|per_day| Revenue::Fixed { per_day }).unwrap_or_else(|| p.revenue.clone()), err)
                 }
                 r => (r.clone(), None),
