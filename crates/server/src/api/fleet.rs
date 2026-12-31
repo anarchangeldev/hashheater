@@ -15,7 +15,7 @@ pub(crate) struct FleetView {
     online: usize,
 }
 
-pub(crate) async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
+pub(crate) async fn fleet_view(State(st): State<AppState>, caller: Caller) -> Response {
     // It may ask the system about the networks: not on the async threads.
     let control = st.fleet.clone();
     let Ok(status) = tokio::task::spawn_blocking(move || control.status()).await else {
@@ -31,7 +31,7 @@ pub(crate) async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Respon
         last_seen: me.as_ref().map(|s| s.ts),
         error: None,
         snapshot: me.as_ref().and_then(|s| {
-            if is_local(&peer) {
+            if caller.is_here() {
                 serde_json::to_value(s.as_ref()).ok()
             } else {
                 serde_json::to_value(s.redacted_for_network()).ok()
@@ -43,7 +43,7 @@ pub(crate) async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Respon
         // Other machines' snapshots are for this machine only: a LAN caller
         // can ask those machines itself (and must not get them relayed).
         members.extend(f.members().into_iter().map(|mut m| {
-            if !is_local(&peer) {
+            if !caller.is_here() {
                 m.snapshot = None;
             }
             m
@@ -58,13 +58,13 @@ pub(crate) async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Respon
     let enabled = status.enabled;
     // Which networks are approved (subnet + router MAC) is this machine's business.
     let mut status = status;
-    if !is_local(&peer) {
+    if !caller.is_here() {
         status.approved_networks.clear();
         status.pending_networks.clear();
         status.candidates.clear();
         status.listening.clear();
     }
-    Json(FleetView { enabled, status, can_change: is_local(&peer), members, total_heat_w, online }).into_response()
+    Json(FleetView { enabled, status, can_change: caller.is_here(), members, total_heat_w, online }).into_response()
 }
 
 #[derive(Deserialize)]
@@ -77,11 +77,11 @@ pub(crate) struct FleetSwitch {
 
 pub(crate) async fn set_fleet(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(sw): Json<FleetSwitch>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return (StatusCode::FORBIDDEN, "the fleet can only be turned on or off on this machine").into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -114,10 +114,10 @@ pub(crate) async fn set_fleet(
 /// this machine's own UI only; it never relays for the network).
 pub(crate) async fn fleet_room(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(f) = st.fleet.fleet() else {
@@ -154,8 +154,8 @@ pub(crate) async fn fleet_join_ws(State(st): State<AppState>, upgrade: WebSocket
 }
 
 /// The fleet's rooms (this machine only; needs a fleet password).
-pub(crate) async fn rooms_list(State(st): State<AppState>, peer: Peer) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn rooms_list(State(st): State<AppState>, caller: Caller) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     match st.sync.as_ref().filter(|s| s.active()) {
@@ -173,11 +173,11 @@ pub(crate) struct RoomRef {
 /// Move this machine into another fleet room ("same room").
 pub(crate) async fn rooms_move(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(b): Json<RoomRef>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -193,11 +193,11 @@ pub(crate) async fn rooms_move(
 /// Choose a room's main machine.
 pub(crate) async fn rooms_main(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(b): Json<RoomRef>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -212,8 +212,8 @@ pub(crate) async fn rooms_main(
 }
 
 /// A request to join waiting here, with its digits (this machine only).
-pub(crate) async fn join_requests(State(st): State<AppState>, peer: Peer) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn join_requests(State(st): State<AppState>, caller: Caller) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     Json(st.join_desk.view()).into_response()
@@ -229,11 +229,11 @@ pub(crate) struct JoinDecision {
 /// Approve, reject or block the waiting request: only here, with the token.
 pub(crate) async fn decide_join(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(d): Json<JoinDecision>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -253,8 +253,8 @@ pub(crate) async fn decide_join(
     }
 }
 
-pub(crate) async fn joining_state(State(st): State<AppState>, peer: Peer) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn joining_state(State(st): State<AppState>, caller: Caller) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     Json(st.joining.state()).into_response()
@@ -269,11 +269,11 @@ pub(crate) struct StartJoining {
 /// Ask a fleet member to let this machine in.
 pub(crate) async fn start_joining(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(b): Json<StartJoining>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -308,11 +308,11 @@ pub(crate) struct ConfirmJoining {
 /// The person says whether both screens show the same digits.
 pub(crate) async fn confirm_joining(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(c): Json<ConfirmJoining>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -326,8 +326,8 @@ pub(crate) async fn confirm_joining(
 }
 
 /// Which machines this one is linked to right now (this machine only).
-pub(crate) async fn fleet_links(State(st): State<AppState>, peer: Peer) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn fleet_links(State(st): State<AppState>, caller: Caller) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(hub) = st.link else { return Json(serde_json::json!({ "available": false })).into_response() };
@@ -336,8 +336,8 @@ pub(crate) async fn fleet_links(State(st): State<AppState>, peer: Peer) -> Respo
 }
 
 /// The fleet password, to show here and type into another machine.
-pub(crate) async fn get_fleet_password(State(st): State<AppState>, peer: Peer, headers: HeaderMap) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn get_fleet_password(State(st): State<AppState>, caller: Caller, headers: HeaderMap) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -358,11 +358,11 @@ pub(crate) struct SetFleetPassword {
 
 pub(crate) async fn set_fleet_password(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(b): Json<SetFleetPassword>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -390,8 +390,8 @@ pub(crate) async fn set_fleet_password(
     }
 }
 
-pub(crate) async fn forget_fleet_password(State(st): State<AppState>, peer: Peer, headers: HeaderMap) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn forget_fleet_password(State(st): State<AppState>, caller: Caller, headers: HeaderMap) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {
@@ -412,11 +412,11 @@ pub(crate) async fn forget_fleet_password(State(st): State<AppState>, peer: Peer
 
 pub(crate) async fn forget_member(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    if !is_local(&peer) {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(e) = st.guard.check_token(&headers) {

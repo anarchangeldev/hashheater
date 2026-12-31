@@ -2,14 +2,14 @@
 
 use crate::*;
 
-pub(crate) async fn get_config(State(st): State<AppState>, peer: Peer) -> Response {
-    Json(config_for(&st.settings.get(), &peer)).into_response()
+pub(crate) async fn get_config(State(st): State<AppState>, caller: Caller) -> Response {
+    Json(config_for(&st.settings.get(), caller)).into_response()
 }
 
 /// Secrets stay on this machine: the Folding@home passkey, the miner's
 /// wallet, pool password and binary path, and who is in the room.
-pub(crate) fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
-    if is_local(peer) {
+pub(crate) fn config_for(c: &Config, caller: Caller) -> serde_json::Value {
+    if caller.is_here() {
         return full_config_json(c);
     }
     let mut c = c.clone();
@@ -73,9 +73,13 @@ pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> C
 
 /// Save what a settings page sent: `page` makes the settings it means from
 /// the current ones.
-pub(crate) fn save_page(st: &AppState, peer: &Peer, page: impl FnOnce(&Config) -> Result<Config, String>) -> Response {
+pub(crate) fn save_page(
+    st: &AppState,
+    caller: Caller,
+    page: impl FnOnce(&Config) -> Result<Config, String>,
+) -> Response {
     let saved = st.settings.change(|c| {
-        let new = page_settings(c, page(c)?, is_local(peer));
+        let new = page_settings(c, page(c)?, caller.is_here());
         let described = c.room.description_changed(&new.room);
         *c = new;
 
@@ -88,7 +92,7 @@ pub(crate) fn save_page(st: &AppState, peer: &Peer, page: impl FnOnce(&Config) -
                 log_described(st);
             }
 
-            Json(config_for(&new, peer)).into_response()
+            Json(config_for(&new, caller)).into_response()
         }
         Err(e) => refused(e),
     }
@@ -96,7 +100,7 @@ pub(crate) fn save_page(st: &AppState, peer: &Peer, page: impl FnOnce(&Config) -
 
 pub(crate) async fn put_config(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(new): Json<Config>,
 ) -> Response {
@@ -104,7 +108,7 @@ pub(crate) async fn put_config(
         return e.into_response();
     }
 
-    save_page(&st, &peer, |_| Ok(new))
+    save_page(&st, caller, |_| Ok(new))
 }
 
 /// `change` laid over `onto`: objects field by field, anything else whole.
@@ -124,7 +128,7 @@ pub(crate) fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value
 /// everything else stays as it is now. A list (the walls) is one value.
 pub(crate) async fn patch_config(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
@@ -135,12 +139,12 @@ pub(crate) async fn patch_config(
     // Said out loud, where a whole saved page would quietly keep them.
     let private = ["/weather", "/workload/folding", "/room/presence"];
     let change = serde_json::Value::from(change);
-    if !is_local(&peer) && private.iter().any(|path| change.pointer(path).is_some()) {
+    if !caller.is_here() && private.iter().any(|path| change.pointer(path).is_some()) {
         let why = "the weather place, who folds and who is in the room can only be changed on that machine";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
 
-    save_page(&st, &peer, |current| {
+    save_page(&st, caller, |current| {
         let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
         merge_json(&mut json, change);
 
@@ -154,7 +158,7 @@ pub(crate) async fn patch_config(
 /// only from this machine.
 pub(crate) async fn patch_room(
     State(st): State<AppState>,
-    peer: Peer,
+    caller: Caller,
     headers: HeaderMap,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
@@ -162,7 +166,7 @@ pub(crate) async fn patch_room(
         return e.into_response();
     }
 
-    let local = is_local(&peer);
+    let local = caller.is_here();
     let saved = st.settings.change(|c| {
         let mut room = serde_json::to_value(&c.room).map_err(|e| e.to_string())?;
         // Left out of the file while false, a field all the same.

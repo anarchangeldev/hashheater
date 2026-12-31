@@ -37,6 +37,7 @@ mod api {
     pub(crate) mod work;
 }
 pub mod app;
+mod caller;
 #[cfg(feature = "embed-ui")]
 mod embedded;
 pub mod engine;
@@ -95,6 +96,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use caller::Caller;
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
 use hashheater_core::config::{Config, RoomDescription};
 use hashheater_core::settings::{ChangeError, Settings};
@@ -195,16 +197,16 @@ fn no_data() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, "no data yet").into_response()
 }
 
-async fn snapshot(State(st): State<AppState>, peer: Peer) -> Response {
+async fn snapshot(State(st): State<AppState>, caller: Caller) -> Response {
     match st.latest.borrow().clone() {
-        Some(s) if is_local(&peer) => Json(s.as_ref().clone()).into_response(),
+        Some(s) if caller.is_here() => Json(s.as_ref().clone()).into_response(),
         Some(s) => Json(s.redacted_for_network()).into_response(),
         None => no_data(),
     }
 }
 
-async fn ws(State(st): State<AppState>, peer: Peer, upgrade: WebSocketUpgrade) -> Response {
-    let local = is_local(&peer);
+async fn ws(State(st): State<AppState>, caller: Caller, upgrade: WebSocketUpgrade) -> Response {
+    let local = caller.is_here();
     upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest, local))
 }
 
@@ -236,13 +238,6 @@ fn refused(e: ChangeError) -> Response {
     };
 
     (status, e.to_string()).into_response()
-}
-
-/// Requests from this machine itself (loopback). Fleet on/off can only be
-/// changed locally, so another device on the LAN can't flip it.
-type Peer = Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>;
-fn is_local(peer: &Peer) -> bool {
-    peer.as_ref().is_some_and(|axum::Extension(axum::extract::ConnectInfo(a))| a.ip().is_loopback())
 }
 
 #[cfg(test)]

@@ -9,8 +9,8 @@ pub(crate) struct HistoryQuery {
     to: Option<i64>,
 }
 
-pub(crate) async fn history(State(st): State<AppState>, peer: Peer, Query(q): Query<HistoryQuery>) -> Response {
-    if !is_local(&peer) && q.series == "room/base_c" {
+pub(crate) async fn history(State(st): State<AppState>, caller: Caller, Query(q): Query<HistoryQuery>) -> Response {
+    if !caller.is_here() && q.series == "room/base_c" {
         // Includes what corrections taught (the heat of people nobody
         // entered), which snapshots leave out for the network.
         return StatusCode::FORBIDDEN.into_response();
@@ -29,8 +29,8 @@ pub(crate) async fn history(State(st): State<AppState>, peer: Peer, Query(q): Qu
 }
 
 /// The weather as this machine sees it (where it's for stays local).
-pub(crate) async fn weather_status(State(st): State<AppState>, peer: Peer) -> Response {
-    if !is_local(&peer) {
+pub(crate) async fn weather_status(State(st): State<AppState>, caller: Caller) -> Response {
+    if !caller.is_here() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let now =
@@ -92,8 +92,8 @@ pub(crate) fn redact_events_for_network(ev: &mut Vec<hashheater_core::storage::E
     }
 }
 
-pub(crate) async fn events(State(st): State<AppState>, peer: Peer, Query(q): Query<EventsQuery>) -> Response {
-    let local = is_local(&peer);
+pub(crate) async fn events(State(st): State<AppState>, caller: Caller, Query(q): Query<EventsQuery>) -> Response {
+    let local = caller.is_here();
     let Some(store) = st.store else { return Json(Vec::<()>::new()).into_response() };
     let limit = q.limit.unwrap_or(100).min(1000);
     let result =
