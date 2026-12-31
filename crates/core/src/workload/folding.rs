@@ -356,7 +356,7 @@ pub struct ClientView {
     /// Its remaining time, s.
     pub eta_s: Option<f64>,
     /// Every running unit (GPU ones first).
-    pub units: Vec<UnitView>,
+    pub units: Vec<UnitDetail>,
     /// Everything the Science page shows: version, folding, points per day,
     /// units done, the client's user and team (not the passkey).
     pub details: FoldingDetails,
@@ -402,6 +402,7 @@ pub struct UnitDetail {
     pub project: Option<u64>,
     /// `run/clone/gen`, e.g. `3/41/17`.
     pub prcg: Option<String>,
+    /// Folds on a graphics card (else on the CPU).
     pub gpu: bool,
     pub cpus: u64,
     /// The client's state: RUN, DOWNLOAD, UPLOAD, …
@@ -420,16 +421,6 @@ pub struct UnitDetail {
     /// Seconds from assignment until the unit expires / earns no bonus.
     pub deadline_s: Option<f64>,
     pub timeout_s: Option<f64>,
-}
-
-/// One running work unit.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct UnitView {
-    /// Folds on a graphics card (else on the CPU).
-    pub gpu: bool,
-    pub ppd: f64,
-    pub progress: Option<f64>,
-    pub eta_s: Option<f64>,
 }
 
 fn parse_version(v: &str) -> Option<(u32, u32)> {
@@ -508,15 +499,6 @@ fn on_gpu(u: &Value) -> bool {
     u["gpus"].as_array().is_some_and(|g| !g.is_empty())
 }
 
-fn unit_view(u: &Value) -> UnitView {
-    UnitView {
-        gpu: on_gpu(u),
-        ppd: u["ppd"].as_f64().unwrap_or(0.0),
-        progress: u["wu_progress"].as_f64(),
-        eta_s: u["eta"].as_str().and_then(parse_eta),
-    }
-}
-
 fn unit_detail(u: &Value) -> UnitDetail {
     let a = &u["assignment"];
     let wu = &u["wu"];
@@ -581,7 +563,7 @@ fn summarize(state: &Value) -> ClientView {
     let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
     let main =
         running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
-    let mut unit_views: Vec<UnitView> = running.iter().map(|u| unit_view(u)).collect();
+    let mut unit_views: Vec<UnitDetail> = running.iter().map(|u| unit_detail(u)).collect();
     unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
     let (units_done, points_done) = credited(state);
     let mut all: Vec<UnitDetail> = units.iter().map(unit_detail).collect();
