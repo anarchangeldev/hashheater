@@ -10,7 +10,7 @@
 //! a request stays open. Attempts that stop halfway are counted and shown.
 //! "Block" keeps a machine from asking again until the app restarts.
 
-use crate::fleet_link::{ClientWs, Frames, Hub, ServerWs, MAX_WS};
+use crate::fleet_link::{connect, Frames, Hub};
 use crate::join::{Agreed, Joiner, Key, Member};
 use crate::link::{self, Password};
 use serde::{Deserialize, Serialize};
@@ -186,10 +186,7 @@ impl Desk {
 
 /// The member's side of `/api/fleet/join`.
 pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSocket) {
-    serve_on(hub, desk, ServerWs(ws)).await
-}
-
-async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
+    let mut ws = Frames::answering(ws);
     let Some(password) = hub.password() else { return };
     let Ok(raw) = ws.recv_within(STEP).await else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
@@ -327,26 +324,18 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
         *c = Some(tx);
     }
     let result = async {
-        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-            .max_message_size(Some(MAX_WS))
-            .max_frame_size(Some(MAX_WS));
-        let url = format!("ws://{addr}/api/fleet/join");
-        let (ws, _) =
-            match tokio::time::timeout(STEP, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
-                .await
-            {
-                Ok(Ok(opened)) => opened,
-                // What a member without a fleet password (or an older version) answers.
-                Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 404 => {
-                    anyhow::bail!("{member} isn't in a fleet yet; start one there first (Fleet page), then ask again")
-                }
-                Ok(Err(e)) => {
-                    tracing::info!("asking {member} to join: {e}");
-                    anyhow::bail!("{member} can't be reached")
-                }
-                Err(_) => anyhow::bail!("{member} didn't answer; is it awake?"),
-            };
-        let mut ws = ClientWs(ws);
+        let mut ws = match connect(&addr, "/api/fleet/join").await {
+            Ok(Ok(opened)) => opened,
+            // What a member without a fleet password (or an older version) answers.
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(r))) if r.status().as_u16() == 404 => {
+                anyhow::bail!("{member} isn't in a fleet yet; start one there first (Fleet page), then ask again")
+            }
+            Ok(Err(e)) => {
+                tracing::info!("asking {member} to join: {e}");
+                anyhow::bail!("{member} can't be reached")
+            }
+            Err(_) => anyhow::bail!("{member} didn't answer; is it awake?"),
+        };
         let (joiner, commit) = Joiner::start();
         let me = Ask { id: hub.id().to_string(), name: crate::fleet::host_name(), commit: hex(&commit) };
         ws.send(serde_json::to_vec(&me)?).await?;
@@ -489,8 +478,7 @@ mod tests {
         // a key back; the rest are refused for 10 s.
         let mut answered = 0;
         for _ in 0..20 {
-            let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
-            let mut ws = ClientWs(ws);
+            let mut ws = connect(&addr, "/api/fleet/join").await.unwrap().unwrap();
             let (_, commit) = Joiner::start();
             ws.send(serde_json::to_vec(&Ask { id: "x".into(), name: "x".into(), commit: hex(&commit) }).unwrap())
                 .await
@@ -533,8 +521,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_attempt_leaves_the_open_one_alone() {
         let (desk, jdesk, newbie, addr) = comparing().await;
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
-        let mut ws = ClientWs(ws);
+        let mut ws = connect(&addr, "/api/fleet/join").await.unwrap().unwrap();
         let (_, commit) = Joiner::start();
         let other = Ask { id: "other".into(), name: "other".into(), commit: hex(&commit) };
         ws.send(serde_json::to_vec(&other).unwrap()).await.unwrap();

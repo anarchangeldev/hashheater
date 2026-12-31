@@ -7,12 +7,17 @@
 //! sending task, so the pieces of two messages never interleave.
 
 use crate::link::{self, Inbox, Password, Session};
+use futures_util::{stream::BoxStream, Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::future::ready;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::error::Elapsed;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 /// Both sides must agree on this, or the handshake fails.
 pub const PROLOGUE: &[u8] = b"hashheater-fleet-link-1";
@@ -314,39 +319,101 @@ impl Hub {
     }
 }
 
-/// One side of a WebSocket as binary frames: a link's transport during the
-/// handshake, and all of an "ask to join" conversation.
-pub(crate) trait Frames {
-    async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()>;
-    /// `None` when the other side closed.
-    async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>>;
+/// What a WebSocket library's message is to a link.
+enum Got {
+    Frame(Vec<u8>),
+    /// Ping, pong, text: ignored.
+    Other,
+    Closed,
+}
+
+type Reader = BoxStream<'static, anyhow::Result<Vec<u8>>>;
+type Writer = Pin<Box<dyn Sink<Vec<u8>, Error = anyhow::Error> + Send>>;
+
+/// One side of a WebSocket as binary frames: a link's transport, and all of
+/// an "ask to join" conversation.
+pub(crate) struct Frames {
+    reader: Reader,
+    writer: Writer,
+}
+
+impl Frames {
+    pub(crate) fn answering(ws: axum::extract::ws::WebSocket) -> Self {
+        use axum::extract::ws::Message;
+        let read = |m| match m {
+            Message::Binary(b) => Got::Frame(b.to_vec()),
+            Message::Close(_) => Got::Closed,
+            _ => Got::Other,
+        };
+        Self::new(ws, |f| Message::Binary(f.into()), read)
+    }
+
+    fn dialled(
+        ws: impl Stream<Item = tungstenite::Result<Message>> + Sink<Message, Error = tungstenite::Error> + Send + 'static,
+    ) -> Self {
+        let read = |m| match m {
+            Message::Binary(b) => Got::Frame(b.to_vec()),
+            Message::Close(_) => Got::Closed,
+            _ => Got::Other,
+        };
+        Self::new(ws, |f| Message::Binary(f.into()), read)
+    }
+
+    fn new<M, E>(
+        ws: impl Stream<Item = Result<M, E>> + Sink<M, Error = E> + Send + 'static,
+        wrap: fn(Vec<u8>) -> M,
+        read: fn(M) -> Got,
+    ) -> Self
+    where
+        M: Send + 'static,
+        E: Into<anyhow::Error> + Send + 'static,
+    {
+        let (sink, stream) = ws.split();
+        let reader = stream
+            .map(move |m| m.map(read))
+            .take_while(|m| ready(!matches!(m, Ok(Got::Closed))))
+            .filter_map(|m| {
+                ready(match m {
+                    Ok(Got::Frame(f)) => Some(Ok(f)),
+                    Ok(_) => None,
+                    Err(e) => Some(Err(e.into())),
+                })
+            })
+            .boxed();
+        let writer = sink.with(move |f| ready(Ok::<_, E>(wrap(f)))).sink_map_err(Into::into);
+        Self { reader, writer: Box::pin(writer) }
+    }
+
+    pub(crate) async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
+        self.writer.send(frame).await
+    }
+
     /// The next frame, if it comes within `within`; closed counts as an error.
-    async fn recv_within(&mut self, within: Duration) -> anyhow::Result<Vec<u8>> {
-        match tokio::time::timeout(within, self.recv()).await {
-            Ok(Ok(Some(frame))) => Ok(frame),
-            Ok(Ok(None)) => anyhow::bail!("closed"),
-            Ok(Err(e)) => Err(e),
+    pub(crate) async fn recv_within(&mut self, within: Duration) -> anyhow::Result<Vec<u8>> {
+        match tokio::time::timeout(within, self.reader.next()).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) => anyhow::bail!("closed"),
             Err(_) => anyhow::bail!("timed out"),
         }
     }
-    /// After the handshake: a reader of frames and a writer task's queue.
-    fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>);
 }
 
-type Reader = futures_util::stream::BoxStream<'static, anyhow::Result<Vec<u8>>>;
+/// Open a WebSocket to `path` on the machine at `addr`.
+pub(crate) async fn connect(addr: &str, path: &str) -> Result<tungstenite::Result<Frames>, Elapsed> {
+    let config =
+        tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(MAX_WS)).max_frame_size(Some(MAX_WS));
+    let url = format!("ws://{addr}{path}");
+    let opened = tokio_tungstenite::connect_async_with_config(url, Some(config), true);
+    Ok(tokio::time::timeout(STEP_TIMEOUT, opened).await?.map(|(ws, _)| Frames::dialled(ws)))
+}
 
 /// A task that writes frames to the socket, so reading never waits for
 /// writing (both sides sending a lot at once would otherwise stall).
-fn spawn_writer<S, M>(mut sink: S, wrap: fn(Vec<u8>) -> M) -> mpsc::Sender<Vec<u8>>
-where
-    S: futures_util::Sink<M> + Unpin + Send + 'static,
-    M: Send + 'static,
-{
-    use futures_util::SinkExt;
+fn spawn_writer(mut sink: Writer) -> mpsc::Sender<Vec<u8>> {
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(QUEUE);
     tokio::spawn(async move {
         while let Some(f) = rx.recv().await {
-            if sink.send(wrap(f)).await.is_err() {
+            if sink.send(f).await.is_err() {
                 break;
             }
         }
@@ -355,84 +422,8 @@ where
     tx
 }
 
-pub(crate) struct ServerWs(pub(crate) axum::extract::ws::WebSocket);
-
-impl Frames for ServerWs {
-    async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
-        self.0.send(axum::extract::ws::Message::Binary(frame.into())).await?;
-        Ok(())
-    }
-    async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
-        use axum::extract::ws::Message;
-        loop {
-            match self.0.recv().await {
-                None | Some(Ok(Message::Close(_))) => return Ok(None),
-                Some(Ok(Message::Binary(b))) => return Ok(Some(b.to_vec())),
-                Some(Ok(_)) => continue, // ping, pong, text: ignore
-                Some(Err(e)) => return Err(e.into()),
-            }
-        }
-    }
-    fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>) {
-        use axum::extract::ws::Message;
-        use futures_util::StreamExt;
-        let (sink, stream) = self.0.split();
-        let reader = stream
-            .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)))))
-            .filter_map(|m| async move {
-                match m {
-                    Ok(Message::Binary(b)) => Some(Ok(b.to_vec())),
-                    Ok(_) => None,
-                    Err(e) => Some(Err(anyhow::Error::from(e))),
-                }
-            })
-            .boxed();
-        (reader, spawn_writer(sink, |f| Message::Binary(f.into())))
-    }
-}
-
-pub(crate) type ClientStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-pub(crate) struct ClientWs(pub(crate) ClientStream);
-
-impl Frames for ClientWs {
-    async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
-        use futures_util::SinkExt;
-        self.0.send(tokio_tungstenite::tungstenite::Message::Binary(frame.into())).await?;
-        Ok(())
-    }
-    async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
-        use futures_util::StreamExt;
-        use tokio_tungstenite::tungstenite::Message;
-        loop {
-            match self.0.next().await {
-                None | Some(Ok(Message::Close(_))) => return Ok(None),
-                Some(Ok(Message::Binary(b))) => return Ok(Some(b.to_vec())),
-                Some(Ok(_)) => continue,
-                Some(Err(e)) => return Err(e.into()),
-            }
-        }
-    }
-    fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>) {
-        use futures_util::StreamExt;
-        use tokio_tungstenite::tungstenite::Message;
-        let (sink, stream) = self.0.split();
-        let reader = stream
-            .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)))))
-            .filter_map(|m| async move {
-                match m {
-                    Ok(Message::Binary(b)) => Some(Ok(b.to_vec())),
-                    Ok(_) => None,
-                    Err(e) => Some(Err(anyhow::Error::from(e))),
-                }
-            })
-            .boxed();
-        (reader, spawn_writer(sink, |f| Message::Binary(f.into())))
-    }
-}
-
 /// Exchange hellos on a fresh session; the other's hello must open in time.
-async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Result<Hello> {
+async fn hellos(hub: &Hub, ws: &mut Frames, s: &mut Session) -> anyhow::Result<Hello> {
     for f in s.seal_message(&serde_json::to_vec(&hub.me)?)? {
         ws.send(f).await?;
     }
@@ -449,13 +440,12 @@ async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Re
 
 /// After the hellos: messages both ways until either side ends, the
 /// password changes or the other side goes silent.
-async fn run<F: Frames>(hub: Arc<Hub>, ws: F, mut s: Session, peer: Hello, outbound: bool, generation: u64) {
-    use futures_util::StreamExt;
+async fn run(hub: Arc<Hub>, ws: Frames, mut s: Session, peer: Hello, outbound: bool, generation: u64) {
     let Some((serial, mut rx, pending)) = hub.register(&peer, outbound, generation) else {
         tracing::debug!("fleet link to {}: the password changed meanwhile", peer.name);
         return;
     };
-    let (mut reader, writer) = ws.split();
+    let (mut reader, writer) = (ws.reader, spawn_writer(ws.writer));
     let mut inbox = Inbox::default();
     // Frames sealed but not yet handed to the writer: reading goes on meanwhile.
     let mut outq: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
@@ -505,7 +495,7 @@ async fn run<F: Frames>(hub: Arc<Hub>, ws: F, mut s: Session, peer: Hello, outbo
 /// The answering side, for the `/api/fleet/link` WebSocket.
 pub async fn accept(hub: Arc<Hub>, socket: axum::extract::ws::WebSocket) {
     let Some((psk, generation)) = hub.key_now() else { return };
-    let mut ws = ServerWs(socket);
+    let mut ws = Frames::answering(socket);
     let result = async {
         let first = ws.recv_within(STEP_TIMEOUT).await?;
         let (mut s, answer) = link::respond(&psk, PROLOGUE, &first)?;
@@ -523,14 +513,7 @@ pub async fn accept(hub: Arc<Hub>, socket: axum::extract::ws::WebSocket) {
 /// The dialling side.
 pub async fn dial(hub: Arc<Hub>, addr: String) -> anyhow::Result<()> {
     let (psk, generation) = hub.key_now().ok_or_else(|| anyhow::anyhow!("no fleet password"))?;
-    let url = format!("ws://{addr}/api/fleet/link");
-    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(MAX_WS))
-        .max_frame_size(Some(MAX_WS));
-    let (stream, _) =
-        tokio::time::timeout(STEP_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
-            .await??;
-    let mut ws = ClientWs(stream);
+    let mut ws = connect(&addr, "/api/fleet/link").await??;
     let (init, first) = link::Initiator::start(&psk, PROLOGUE)?;
     ws.send(first).await?;
     let answer = ws.recv_within(STEP_TIMEOUT).await?;
