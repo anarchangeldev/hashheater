@@ -3,7 +3,7 @@
 //! gets corrections typed on another one: whoever has the same events
 //! learns the same.
 
-use crate::config::LearnedOffset;
+use crate::config::{LearnedOffset, RoomActivity};
 use crate::physics::RoomModel;
 
 pub const CORRECTED: &str = "room.observed";
@@ -17,7 +17,7 @@ pub const HEATER_OFF: &str = "room.heater.off";
 /// What a machine tells the fleet about its room's past when it joins.
 pub const HISTORY: [&str; 6] = [CORRECTED, DESCRIBED, AIRING_ON, AIRING_OFF, HEATER_ON, HEATER_OFF];
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Learning {
     /// See [`LearnedOffset`]: 0 right after a correction, towards 1 later.
     pub weight: f64,
@@ -28,6 +28,29 @@ pub struct Learning {
 }
 
 impl Learning {
+    /// Time passes: the base temperature gets its say, and airing or the
+    /// space heater means the next correction teaches nothing.
+    pub fn passed(&mut self, seconds: f64, model: &RoomModel, activity: RoomActivity) {
+        let mut l = self.with(LearnedOffset::default());
+        l.advance(seconds, model);
+        self.weight = l.weight;
+        self.disturbed |= activity.airing || activity.space_heater;
+    }
+
+    /// A correction, `error_c` = entered − model: what is known from now on.
+    pub fn corrected(&mut self, learned: LearnedOffset, error_c: f64) -> LearnedOffset {
+        let mut learned = self.with(learned);
+        learned.learn(error_c, self.disturbed);
+        (self.weight, self.disturbed) = (learned.weight, false);
+
+        learned
+    }
+
+    /// What was learned, with how much it is worth by now.
+    pub fn with(&self, learned: LearnedOffset) -> LearnedOffset {
+        LearnedOffset { weight: self.weight, ..learned }
+    }
+
     /// From all events of the room, (unix seconds, kind), in any order.
     /// `running_since`: when the estimate began, for a room that was never
     /// corrected.

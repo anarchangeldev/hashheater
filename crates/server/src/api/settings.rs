@@ -40,11 +40,12 @@ pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> C
     new.workload.last_mode = current.workload.last_mode;
     // Mining (wallet, miner binary) changes only through /api/workload/mining.
     new.workload.mining = current.workload.mining.clone();
-    // Other machines don't see who folds, who is home or where this
-    // machine is, so they can't change it.
+    // Who is in the room changes through /api/room/activity.
+    new.room.presence = current.room.presence;
+    // Other machines don't see who folds or where this machine is, so they
+    // can't change it.
     if !local {
         new.workload.folding = current.workload.folding.clone();
-        new.room.presence = current.room.presence;
         new.weather = current.weather.clone();
     }
     // What the room learned changes only by learning (reset: PATCH
@@ -145,8 +146,8 @@ pub(crate) async fn patch_config(
 
 /// Change only the room fields named in the body, e.g.
 /// `{"target_c": 22.5}` or `{"name": "Office", "away": false}`; everything
-/// else stays as it is now. Who is in the room and what it learned change
-/// only from this machine.
+/// else stays as it is now. What it learned changes only from this machine,
+/// who is in the room only through /api/room/activity.
 pub(crate) async fn patch_room(
     State(st): State<AppState>,
     caller: Caller,
@@ -164,8 +165,7 @@ pub(crate) async fn patch_room(
         room["away"] = c.room.away.into();
         let mut sets_learned = false;
         for (k, v) in change {
-            let private = k == "presence" || k == "learned";
-            if private && !local {
+            if k == "presence" || (k == "learned" && !local) {
                 continue;
             }
             if room.get(&k).is_none() {
@@ -258,8 +258,8 @@ pub(crate) async fn set_activity(
     if !caller.is_here() && (c.people.is_some() || c.cat.is_some()) {
         return (StatusCode::FORBIDDEN, "who is in the room can only be changed on that machine").into_response();
     }
-    if c.people.is_some_and(|p| p > 20) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, "at most 20 people").into_response();
+    if let Err(why) = (Presence { people: c.people.unwrap_or(0), cat: false }).validate() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
     }
     let now = st.activity.update(|a| {
         if let Some(v) = c.airing {

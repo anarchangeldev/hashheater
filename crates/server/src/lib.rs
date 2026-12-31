@@ -100,7 +100,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use caller::{Caller, OnlyHere};
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
-use hashheater_core::config::{Config, RoomDescription};
+use hashheater_core::config::{Config, Presence, RoomDescription};
 use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::storage::Store;
 use security::Guard;
@@ -1025,6 +1025,26 @@ mod tests {
         assert_eq!(state.settings.get(), before);
 
         assert_eq!(patch(serde_json::json!({ "room": { "target_c": 21.5 } })).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn who_is_in_the_room_is_not_a_setting() {
+        let state = state_with_snapshot();
+        state.activity.update(|a| a.people = 2);
+        let app = router(state.clone(), UiSource::None);
+        let mut page = state.settings.get();
+        page.room.presence.people = 5;
+        let others = json!({ "presence": { "people": 5 } });
+
+        for (method, uri, body) in [
+            ("PUT", "/api/config", serde_json::to_value(&page).unwrap()),
+            ("PATCH", "/api/config", json!({ "room": others })),
+            ("PATCH", "/api/room", others),
+        ] {
+            assert_eq!(call(app.clone(), from("127.0.0.1", with_token(method, uri, body))).await.0, StatusCode::OK);
+            let saved = state.settings.read(|c| c.room.presence.people);
+            assert_eq!((saved, state.activity.get().people), (2, 2), "{method} {uri}: saved as it is now");
+        }
     }
 
     #[tokio::test]

@@ -140,8 +140,9 @@ const FORGET_MISSING_AFTER: Duration = Duration::from_secs(120);
 #[derive(Debug, Default)]
 pub struct ComponentGuard {
     trips: Vec<Trip>,
-    /// Devices whose temperature we have seen: id → (name, missing since).
-    seen: HashMap<String, (String, Option<Instant>)>,
+    /// Devices whose temperature we have seen: id → (name, kind, missing since).
+    /// A device it no longer knows is gone, also for a trip.
+    seen: HashMap<String, (String, DeviceKind, Option<Instant>)>,
 }
 
 impl ComponentGuard {
@@ -173,14 +174,20 @@ impl ComponentGuard {
 
         // Remember what we've seen so a vanishing sensor fails cold.
         for (d, _, _) in &guarded {
-            self.seen.insert(d.id.clone(), (d.name.clone(), None));
+            self.seen.insert(d.id.clone(), (d.name.clone(), d.kind, None));
         }
         let mut missing = None;
-        self.seen.retain(|id, (name, since)| {
+        let trips = &self.trips;
+        self.seen.retain(|id, (name, kind, since)| {
             if guarded.iter().any(|(d, _, _)| &d.id == id) {
                 return true;
             }
             let still_here = devices.iter().find(|d| &d.id == id);
+            // Gone, nothing heats its kind and it isn't hot: nothing to wait for
+            // (a sleeping AMD card leaves the list).
+            if still_here.is_none() && !required.contains(kind) && !trips.iter().any(|t| &t.device == id) {
+                return false;
+            }
             let heated = still_here.is_some_and(|d| required.contains(&d.kind));
             let since = *since.get_or_insert(now);
             if !heated && now.duration_since(since) >= FORGET_MISSING_AFTER {
@@ -198,6 +205,8 @@ impl ComponentGuard {
                 self.trips.push(Trip { device, name, kind: d.kind, stop_c: *stop, last_c: *t });
             }
         }
+        // A hot part that is gone for good (unplugged) is let go.
+        self.trips.retain(|trip| self.seen.contains_key(&trip.device));
         self.trips.retain_mut(|trip| {
             // Limits may have been changed meanwhile: use the current ones.
             trip.stop_c = limits.stop_c(trip.kind).unwrap_or(trip.stop_c);
@@ -303,6 +312,42 @@ mod tests {
     }
 
     #[test]
+    fn tripped_part_unplugged_releases_after_two_minutes() {
+        let (mut g, limits, t0) = (ComponentGuard::new(), GuardLimits::default(), Instant::now());
+        let both = [dev("cpu", DeviceKind::Cpu, Some(60.0)), dev("gpu", DeviceKind::Gpu, Some(90.0))];
+        let cpu_only = [dev("cpu", DeviceKind::Cpu, Some(60.0))];
+        assert!(!g.check(&limits, &both, FRESH, CPU, t0).is_ok());
+        let soon = t0 + FORGET_MISSING_AFTER / 2;
+        assert!(matches!(g.check(&limits, &cpu_only, FRESH, CPU, soon), GuardState::Tripped { .. }));
+        let later = soon + FORGET_MISSING_AFTER;
+        assert!(g.check(&limits, &cpu_only, FRESH, CPU, later).is_ok(), "unplugged for good");
+    }
+
+    #[test]
+    fn tripped_part_without_a_reading_stays_tripped() {
+        let (mut g, limits, t0) = (ComponentGuard::new(), GuardLimits::default(), Instant::now());
+        let hot = [dev("cpu", DeviceKind::Cpu, Some(60.0)), dev("gpu", DeviceKind::Gpu, Some(90.0))];
+        let blind = [dev("cpu", DeviceKind::Cpu, Some(60.0)), dev("gpu", DeviceKind::Gpu, None)];
+        assert!(!g.check(&limits, &hot, FRESH, CPU, t0).is_ok());
+        let later = t0 + FORGET_MISSING_AFTER * 3;
+        assert!(matches!(g.check(&limits, &blind, FRESH, CPU, later), GuardState::Tripped { .. }), "still plugged in");
+    }
+
+    #[test]
+    fn a_part_nothing_heats_that_leaves_the_list_is_let_go_at_once() {
+        // A sleeping AMD card drops out of the list: work on the CPU goes on.
+        let (mut g, limits, t0) = (ComponentGuard::new(), GuardLimits::default(), Instant::now());
+        let both = [dev("cpu", DeviceKind::Cpu, Some(50.0)), dev("gpu", DeviceKind::Gpu, Some(40.0))];
+        let cpu_only = [dev("cpu", DeviceKind::Cpu, Some(50.0))];
+        assert!(g.check(&limits, &both, FRESH, CPU, t0).is_ok());
+        assert!(g.check(&limits, &cpu_only, FRESH, CPU, t0 + Duration::from_secs(1)).is_ok());
+        // One the work heats is still waited for.
+        const GPU: &[DeviceKind] = &[DeviceKind::Gpu];
+        assert!(g.check(&limits, &both, FRESH, GPU, t0 + Duration::from_secs(2)).is_ok());
+        assert!(!g.check(&limits, &cpu_only, FRESH, GPU, t0 + Duration::from_secs(3)).is_ok());
+    }
+
+    #[test]
     fn stale_data_fails_cold() {
         let mut g = ComponentGuard::new();
         let d = [dev("cpu", DeviceKind::Cpu, Some(50.0))];
@@ -325,13 +370,14 @@ mod tests {
         let limits = GuardLimits::default();
         let t0 = Instant::now();
         let both = [dev("cpu", DeviceKind::Cpu, Some(50.0)), dev("storage:1", DeviceKind::Storage, Some(40.0))];
-        let cpu_only = [dev("cpu", DeviceKind::Cpu, Some(50.0))];
+        // Still listed, but its reading is gone.
+        let cpu_only = [dev("cpu", DeviceKind::Cpu, Some(50.0)), dev("storage:1", DeviceKind::Storage, None)];
         assert!(g.check(&limits, &both, FRESH, CPU, t0).is_ok());
         assert!(matches!(g.check(&limits, &cpu_only, FRESH, CPU, t0), GuardState::MissingSensor { .. }));
         assert!(g.check(&limits, &both, FRESH, CPU, t0 + Duration::from_secs(5)).is_ok(), "back");
         assert!(!g.check(&limits, &cpu_only, FRESH, CPU, t0 + Duration::from_secs(10)).is_ok());
         let later = t0 + Duration::from_secs(10) + FORGET_MISSING_AFTER;
-        assert!(g.check(&limits, &cpu_only, FRESH, CPU, later).is_ok(), "removed for good");
+        assert!(g.check(&limits, &cpu_only, FRESH, CPU, later).is_ok(), "given up on");
     }
 
     #[test]

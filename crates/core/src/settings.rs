@@ -221,13 +221,12 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..200 {
-                        s.set(|c| c.room.presence.people = c.room.presence.people.wrapping_add(1)).unwrap();
+                        s.set(|c| c.room.learned.corrections += 1).unwrap();
                     }
                 });
             }
         });
 
-        // 1600 wraps a u8 six times: 1600 - 6 * 256.
-        assert_eq!(s.read(|c| c.room.presence.people), 64);
+        assert_eq!(s.read(|c| c.room.learned.corrections), 1600);
     }
 }

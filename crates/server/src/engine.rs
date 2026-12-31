@@ -4,7 +4,7 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, RoomActivity, RoomConfig};
+use hashheater_core::config::{Config, RoomActivity, RoomConfig, Thermal};
 use hashheater_core::room::learning::{Learning, DESCRIBED};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
@@ -164,16 +164,11 @@ pub struct Engine {
     last_heat_w: f64,
     /// Recompute learning from the shared history at the first sync step.
     sync_learning_pending: bool,
-    /// How much the base temperature could explain the next correction's
-    /// error (see `LearnedOffset`); kept here, saved with each correction.
-    learn_weight: Option<f64>,
-    /// Airing or the space heater since the last correction: don't learn from it.
-    disturbed: bool,
+    /// How much the next correction may teach (from the event log at start).
+    learning: Learning,
     /// Hours HashHeater was off or asleep since the last correction (the
     /// estimate is a guess until the next one).
     uncertain_after_h: Option<f64>,
-    /// Unix seconds of the last correction (from the event log at start).
-    last_correction_ts: Option<f64>,
     /// The room as described, and whether the weather is on, when learning
     /// last started over; `None` until the first step.
     described: Option<(RoomConfig, bool)>,
@@ -273,10 +268,8 @@ impl Engine {
                 last_remote: None,
                 session: None,
                 session_saved: None,
-                learn_weight: None,
-                disturbed: false,
+                learning: Learning::default(),
                 uncertain_after_h: None,
-                last_correction_ts: None,
                 described: None,
                 restarted_ts: None,
                 fleet_room: None,
@@ -414,7 +407,8 @@ impl Engine {
         let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
         self.last_heat_w = pc_heat.value;
 
-        let learned = self.learning_now(&config, &thermal, activity, dt + slept.max(0.0));
+        self.learning.passed(dt + slept.max(0.0), &thermal.model, activity);
+        let learned = config.room.learned;
         let typed =
             self.observation.take().map(|temp_c| Correction { id: new_correction_id(), origin: None, temp_c, at: now });
         let correction =
@@ -432,10 +426,7 @@ impl Engine {
                 self.uncertain_after_h = None;
                 leading
             }
-            _ => {
-                let heat_w = pc_heat.value + thermal.extra_heat_w;
-                thermal.model.temperature_after(estimated, thermal.base_c, heat_w, dt)
-            }
+            _ => thermal.after(estimated, pc_heat.value, dt),
         };
         carried.room_c = Some(room_c);
 
@@ -451,10 +442,10 @@ impl Engine {
         }
         snap.room.uncertain_after_h = self.uncertain_after_h;
         snap.room.doubt_c = Some(self.doubt_c(learned, outdoor.is_some()));
-        snap.room.ask_correction = self.wants_correction(learned.weight, ts);
+        snap.room.ask_correction = self.wants_correction(ts);
         snap.room.correction = self.shared_correction(now);
 
-        self.keep_records(carried, &snap, now, ts);
+        self.keep_records(carried, &snap, &thermal, now, ts);
         let _ = self.tx.send(Some(Arc::new(snap)));
     }
 
@@ -563,9 +554,7 @@ impl Engine {
 
     fn restart_learning(&mut self, ts: f64) {
         self.restarted_ts = Some(ts);
-        self.learn_weight = Some(0.0);
-        self.disturbed = false;
-        self.last_correction_ts = None;
+        self.learning = Learning::default();
     }
 
     /// How much the next correction may teach, from the room's shared
@@ -581,7 +570,7 @@ impl Engine {
             ts,
             &model,
         );
-        self.take_learning(learning);
+        self.learning = learning;
     }
 
     /// Outdoors from the weather, when it's on and fresh (else the setting).
@@ -595,7 +584,7 @@ impl Engine {
 
     /// The machine slept (a Mac's monotonic clock stops then): the room
     /// cooled meanwhile with no heat from here.
-    fn room_after_sleep(&mut self, room_c: f64, thermal: &hashheater_core::config::Thermal, slept: f64) -> f64 {
+    fn room_after_sleep(&mut self, room_c: f64, thermal: &Thermal, slept: f64) -> f64 {
         if slept <= 30.0 {
             return room_c;
         }
@@ -609,27 +598,7 @@ impl Engine {
             Some(Correction { at, ..c })
         });
 
-        thermal.model.temperature_after(room_c, thermal.base_c, thermal.extra_heat_w, slept)
-    }
-
-    /// What corrections teach, as of now: time gives the base temperature
-    /// its say, and airing or the heater means the next one teaches nothing.
-    fn learning_now(
-        &mut self,
-        config: &Config,
-        thermal: &hashheater_core::config::Thermal,
-        activity: RoomActivity,
-        passed_s: f64,
-    ) -> hashheater_core::config::LearnedOffset {
-        let mut learned = config.room.learned;
-        learned.weight = self.learn_weight.unwrap_or(learned.weight);
-        learned.advance(passed_s, &thermal.model);
-        self.learn_weight = Some(learned.weight);
-        if activity.airing || activity.space_heater {
-            self.disturbed = true;
-        }
-
-        learned
+        thermal.after(room_c, 0.0, slept)
     }
 
     /// A correction given on another machine in this room, read from its
@@ -728,17 +697,15 @@ impl Engine {
 
     /// How far off the temperature may be now, after this step's correction.
     fn doubt_c(&self, learned: hashheater_core::config::LearnedOffset, weather: bool) -> f64 {
-        let weight = self.learn_weight.unwrap_or(learned.weight);
-
-        hashheater_core::config::LearnedOffset { weight, ..learned }.doubt_c(self.last_correction_ts.is_some(), weather)
+        self.learning.with(learned).doubt_c(self.learning.last_correction.is_some(), weather)
     }
 
     /// Ask quietly when a correction would teach something: the base has
     /// had its say and none for 3 days, or after a long gap.
-    fn wants_correction(&self, learned_weight: f64, ts: f64) -> bool {
-        let quiet_for = self.last_correction_ts.map(|t| ts - t).unwrap_or(f64::INFINITY);
+    fn wants_correction(&self, ts: f64) -> bool {
+        let quiet_for = self.learning.last_correction.map(|t| ts - t).unwrap_or(f64::INFINITY);
 
-        self.uncertain_after_h.is_some() || (learned_weight > 0.8 && quiet_for > 3.0 * 86_400.0)
+        self.uncertain_after_h.is_some() || (self.learning.weight > 0.8 && quiet_for > 3.0 * 86_400.0)
     }
 
     /// The last correction, for the room's other machines to take.
@@ -754,11 +721,11 @@ impl Engine {
     }
 
     /// History every five seconds, thinned out every hour.
-    fn keep_records(&mut self, carried: &mut Carried, snap: &Snapshot, now: Instant, ts: f64) {
+    fn keep_records(&mut self, carried: &mut Carried, snap: &Snapshot, thermal: &Thermal, now: Instant, ts: f64) {
         let due = |last: Option<Instant>, every| last.is_none_or(|t| now - t >= every);
         if due(carried.last_record, RECORD_EVERY) {
             carried.last_record = Some(now);
-            self.record(ts as i64, snap);
+            self.record(ts as i64, snap, thermal);
         }
         if due(carried.last_downsample, DOWNSAMPLE_EVERY) {
             carried.last_downsample = Some(now);
@@ -781,13 +748,7 @@ impl Engine {
         let since = self.store.as_ref().and_then(|s| s.first_ts("room_c").ok().flatten()).map(|t| t as f64);
         let model = self.settings.read(|c| c.room.thermal(RoomActivity::default()).model);
         let events = events.iter().map(|e| (e.ts as f64, e.kind.as_str()));
-        self.take_learning(Learning::of(events, since, now, &model));
-    }
-
-    fn take_learning(&mut self, learning: Learning) {
-        self.learn_weight = Some(learning.weight);
-        self.disturbed = learning.disturbed;
-        self.last_correction_ts = learning.last_correction;
+        self.learning = Learning::of(events, since, now, &model);
     }
 
     /// Corrections, airing and the heater from before this machine had a
@@ -821,22 +782,20 @@ impl Engine {
         if gap > 7.0 * 86_400.0 {
             return None; // too old to mean anything
         }
-        let (th, weather_on) = self.settings.read(|c| (c.room.thermal(RoomActivity::default()), c.weather.enabled));
+        let (mut th, weather_on) = self.settings.read(|c| (c.room.thermal(RoomActivity::default()), c.weather.enabled));
         // The weather isn't there yet right after a start: what the room was
         // cooling to when last seen is nearer than the outdoor setting.
         let seen = store.latest("room/base_c", now as i64).ok().flatten().filter(|_| weather_on);
-        let base_c = seen.map_or(th.base_c, |p| p.value);
+        th.base_c = seen.map_or(th.base_c, |p| p.value);
 
-        Some(th.model.temperature_after(last.value, base_c, 0.0, gap))
+        Some(th.after(last.value, 0.0, gap))
     }
 
     /// A correction teaches the room how far off its description is.
-    fn learn_from_correction(&mut self, mut learned: hashheater_core::config::LearnedOffset, error_c: f64, ts: f64) {
+    fn learn_from_correction(&mut self, learned: hashheater_core::config::LearnedOffset, error_c: f64, ts: f64) {
         self.uncertain_after_h = None;
-        self.last_correction_ts = Some(ts);
-        learned.learn(error_c, self.disturbed);
-        self.disturbed = false;
-        self.learn_weight = Some(learned.weight);
+        let learned = self.learning.corrected(learned, error_c);
+        self.learning.last_correction = Some(ts);
         remember(&self.settings, "what the room learned", |c| c.room.learned = learned);
     }
 
@@ -1028,7 +987,7 @@ mod tests {
         let settings = Settings::default();
         let mut run = Stepped::new(settings.clone(), |e| e);
         run.step();
-        run.engine.learn_weight = Some(1.0); // running for days
+        run.engine.learning.weight = 1.0; // running for days
 
         settings.set(|c| c.room.base_c -= 4.0).unwrap();
         run.step();
@@ -1117,7 +1076,7 @@ mod tests {
         settings.set(|c| c.room.away = true).unwrap();
         let mut run = Stepped::new(settings.clone(), |e| e);
         run.step();
-        run.engine.learn_weight = Some(1.0);
+        run.engine.learning.weight = 1.0;
         run.engine.uncertain_after_h = Some(9.0);
 
         run.engine.observation().set(26.0);
@@ -1202,7 +1161,7 @@ mod tests {
         run.step();
 
         assert!(airing.room.activity.airing);
-        assert!(run.engine.disturbed);
+        assert!(run.engine.learning.disturbed);
         assert_eq!(run.events(), ["room.airing.start"], "logged once, not every step");
     }
 
@@ -1219,7 +1178,7 @@ mod tests {
         assert_eq!((corrected.room.current_c, shared.temp_c, shared.origin), (21.3, 21.3, None));
         assert!((after.room.current_c - 21.3).abs() < 0.01, "goes on from there: {}", after.room.current_c);
         assert_eq!(after.room.correction.as_ref().map(|c| &c.id), Some(&shared.id), "the same one until the next");
-        assert_eq!(run.engine.last_correction_ts, Some(corrected.ts));
+        assert_eq!(run.engine.learning.last_correction, Some(corrected.ts));
         assert_eq!(run.events(), ["room.observed"]);
     }
 
@@ -1365,10 +1324,30 @@ mod tests {
         let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
         let mut carried = e.begin(boot, 1000.0);
         e.step(&mut carried, boot, 1000.0);
-        for series in ["room_c", "room/base_c", "room/outdoor_c", "room/other_heat_w"] {
+        for series in ["room_c", "room/outdoor_c", "room/other_heat_w"] {
             let stored = e.store.as_ref().unwrap().latest(series, 2000).unwrap();
             assert!(stored.is_some(), "{series} recorded from the first step");
         }
+    }
+
+    #[test]
+    fn the_history_says_which_model_was_right_then() {
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 1, ..Default::default() };
+        let mut run = Stepped::new(Settings::default(), |e| e);
+        run.engine
+            .settings
+            .set(|c| (c.room.insulation, c.room.learned) = (hashheater_core::physics::Insulation::Poor, learned))
+            .unwrap();
+        run.engine.activity.update(|a| a.airing = true);
+
+        run.step();
+
+        let room = run.engine.settings.get().room;
+        let then = room.thermal(run.engine.activity.get());
+        let stored = |series: &str| run.engine.store.as_ref().unwrap().latest(series, i64::MAX).unwrap().unwrap().value;
+        assert_eq!(stored("room/loss_w_per_k"), then.model.loss_w_per_k);
+        assert_eq!(stored("room/capacity_j_per_k"), then.model.heat_capacity_j_per_k);
+        assert_eq!((stored("room/base_c"), stored("room/learned_c")), (then.base_c, 1.5));
     }
 
     #[test]
@@ -1399,26 +1378,26 @@ mod tests {
         store.log_event((now - 3.0 * 86400.0) as i64, Level::Info, "room.observed", "Room set", None).unwrap();
         let mut e = engine(Some(store));
         e.resume_learning(now);
-        assert!(e.learn_weight.unwrap() > 0.99, "{:?}", e.learn_weight);
-        assert!(!e.disturbed);
+        assert!(e.learning.weight > 0.99, "{:?}", e.learning);
+        assert!(!e.learning.disturbed);
         // Airing after that correction still counts after a restart.
         let mut store = Store::open_in_memory().unwrap();
         store.log_event((now - 3.0 * 86400.0) as i64, Level::Info, "room.observed", "Room set", None).unwrap();
         store.log_event((now - 86400.0) as i64, Level::Info, "room.airing.start", "Airing started", None).unwrap();
         let mut e = engine(Some(store));
         e.resume_learning(now);
-        assert!(e.disturbed);
+        assert!(e.learning.disturbed);
         // Never corrected, fresh install: the first correction mostly sets
         // the temperature, it doesn't teach.
         let mut e = engine(None);
         e.resume_learning(now);
-        assert_eq!(e.learn_weight, Some(0.0));
+        assert_eq!(e.learning.weight, 0.0);
         // Never corrected, but running for days: it has had its say.
         let mut store = Store::open_in_memory().unwrap();
         store.record((now - 3.0 * 86400.0) as i64, &[("room_c", 20.0)]).unwrap();
         let mut e = engine(Some(store));
         e.resume_learning(now);
-        assert!(e.learn_weight.unwrap() > 0.99);
+        assert!(e.learning.weight > 0.99);
     }
 
     #[test]
