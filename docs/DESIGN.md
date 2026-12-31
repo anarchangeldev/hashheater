@@ -119,6 +119,11 @@ Everything durable lives in one SQLite database in the OS data directory
 | Fiat exchange rates | ECB reference rates (any currency) |
 | Earnings | miner APIs (hashrate) + pool API (real balance/payouts) |
 
+A Philips Hue bridge is read on the home network only and is untried on real hardware. Known limits:
+
+- When the router gives the bridge another address, it has to be paired again.
+- A reading can count as fresh for up to 30 s after a sleeping Mac wakes, until the next one.
+
 ## Roadmap
 
 Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
