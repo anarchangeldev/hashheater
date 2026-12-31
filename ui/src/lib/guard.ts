@@ -13,11 +13,11 @@ export const limitEdits = (saved: GuardLimits, typed: TypedLimits) => edits(save
 export const stopOf = (kind: DeviceKind, l: GuardLimits) =>
   kind === 'gpu' ? l.gpu_stop_c : kind === 'cpu' ? l.cpu_stop_c : kind === 'storage' ? l.drive_stop_c : null
 
-/** `hot`: the guard stops at this. `warm`: at most 5 °C to go. */
+/** `hot`: the guard stops at this. `warm`: too warm to start again after a stop. The terminal colours by the same rule. */
 export function warmth(d: Pick<DeviceSample, 'kind' | 'temp_c'>, limits: GuardLimits | undefined): '' | 'warm' | 'hot' {
   const stop = limits && stopOf(d.kind, limits)
-  if (stop == null || !d.temp_c) return ''
-  const left = stop - d.temp_c.value
+  if (!limits || stop == null || !d.temp_c) return ''
+  const t = d.temp_c.value
 
-  return left <= 0 ? 'hot' : left <= 5 ? 'warm' : ''
+  return t >= stop ? 'hot' : t > stop - limits.rearm_drop_c ? 'warm' : ''
 }

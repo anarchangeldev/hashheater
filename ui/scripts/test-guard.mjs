@@ -18,8 +18,9 @@ await test('an emptied limit is not a change', () => {
 
 await test('hot is what the guard stops at, warm what comes close', () => {
   const part = (kind, value) => ({ kind, temp_c: { value } })
-  assert.deepEqual([70, 78, 82.9, 83].map((t) => warmth(part('gpu', t), saved)), ['', 'warm', 'warm', 'hot'])
-  assert.equal(warmth(part('cpu', 83), saved), '', 'each part by its own limit')
+  assert.deepEqual([75, 75.1, 82.9, 83].map((t) => warmth(part('gpu', t), saved)), ['', 'warm', 'warm', 'hot'])
+  assert.equal(warmth(part('gpu', 75.1), { ...saved, rearm_drop_c: 5 }), '', 'close is within the re-arm drop')
+  assert.equal(warmth(part('cpu', 82), saved), '', 'each part by its own limit')
   assert.equal(warmth(part('storage', 60), saved), 'hot')
   assert.equal(warmth(part('board', 200), saved), '', 'not guarded')
   assert.equal(warmth({ kind: 'gpu', temp_c: null }, saved), '')
