@@ -209,7 +209,7 @@
             <div class="acts">
               <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>
               <button class={['act', { on: snap.room.activity.space_heater }]} disabled={activityBusy} onclick={() => toggleActivity('space_heater')} title="Your portable heater is running — its power is added to the room's heat">🔥 Space heater{snap.room.activity.space_heater && watts('space_heater') ? ` +${Math.round(watts('space_heater'))} W` : ''}</button>
-              <span class="people" title="People in the room warm it too (~70 W each, sitting). Stays on this computer: not in metrics, not shared with the fleet.">
+              <span class="people" title="People in the room warm it too (~70 W each, sitting). Only your fleet sees it: not in metrics, hidden from other computers on the network.">
                 🧑
                 {#each [0, 1, 2, 3] as n}
                   <button class={['act', 'num', { on: (snap.room.activity.people ?? 0) === n || (n === 3 && (snap.room.activity.people ?? 0) > 3) }]} disabled={activityBusy} onclick={() => changeActivity({ people: n })}>{n === 3 ? '3+' : n}</button>

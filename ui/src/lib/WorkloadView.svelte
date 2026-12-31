@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { ApiError, getConfig, getToken, setWorkload, startProvider, patchConfig, type CoreConfig } from './api'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
@@ -106,6 +107,8 @@
       if (startingMode === m) startingMode = null
     }
   }
+  // Nor does it start behind the back of someone who left this page.
+  onDestroy(() => (startingMode = null))
   const modeHint = (m: WorkloadMode) => {
     const b = blockedFor(m)
     if (b) return b.message
