@@ -20,7 +20,7 @@
   import { poll } from './poll'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { members, links, reload }: { members: { name: string; you: boolean }[]; links: LinksView | null; reload: () => void } = $props()
+  let { members, links, reload }: { members: { name: string; you: boolean }[]; links: LinksView | null; reload: () => Promise<void> } = $props()
 
   let joining = $state<JoinState>({ state: 'idle' })
   let request = $state<JoinRequest | null>(null)
@@ -54,8 +54,8 @@
       msg = why(e)
     } finally {
       busy = false
+      await reload() // `refresh` goes by whether there is a password now
       refresh()
-      reload()
     }
   }
   const others = $derived(members.filter((m) => !m.you))
