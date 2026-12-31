@@ -4,7 +4,7 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, LearnedOffset, RoomActivity, Thermal};
+use hashheater_core::config::{Config, Described, LearnedOffset, RoomActivity, Thermal};
 use hashheater_core::room::learning::{Learning, DESCRIBED, HISTORY};
 use hashheater_core::room::report::check_typed;
 use hashheater_core::sensors::SensorHub;
@@ -175,6 +175,8 @@ pub struct Engine {
     uncertain_after_h: Option<f64>,
     /// When learning started over while this engine ran, unix seconds.
     restarted_ts: Option<f64>,
+    /// The description of the step before.
+    described: Option<Described>,
     /// The fleet room this machine is in, to notice a move.
     fleet_room: Option<String>,
 }
@@ -260,6 +262,7 @@ impl Engine {
                 learning: Learning::default(),
                 uncertain_after_h: None,
                 restarted_ts: None,
+                described: None,
                 fleet_room: None,
                 weather,
                 sync: None,
@@ -509,11 +512,14 @@ impl Engine {
     /// What was learned holds for the description it was learned with. Once
     /// today's is another one, whoever changed it and however many small
     /// steps it took, learning starts over: the estimate first has to go
-    /// where the new description says.
+    /// where the new description says. What was learned elsewhere with another
+    /// weather switch is taken as it is: two machines whose switches stay
+    /// apart would else start each other over forever.
     fn notice_description(&mut self, config: &mut Config, ts: f64) {
         let now = config.described();
         let known = config.room.learned.against.filter(|a| a.weather.is_some());
-        if known.is_some_and(|a| !a.differs(&now)) {
+        let changed_here = self.described.replace(now) != Some(now);
+        if known.is_some_and(|a| !changed_here || !a.differs(&now)) {
             return;
         }
 
@@ -1222,6 +1228,47 @@ mod tests {
         assert_eq!((taken.room.current_c, shared.id.as_str(), shared.origin.as_deref()), (22.4, "c1", Some("other")));
         assert!((after.room.current_c - 22.4).abs() < 0.01, "not taken again: {}", after.room.current_c);
         assert_eq!(run.events(), ["room.observed"]);
+    }
+
+    #[tokio::test]
+    async fn weather_switches_that_stay_apart_do_not_start_learning_over_and_over() {
+        use crate::room_sync::tests::{hub, nobody_takes_the_weather, serve, until};
+        let password = crate::link::Password::generate();
+        let ((ha, da), (hb, db)) = (hub("on", &password), hub("off", &password));
+        let machine = |hub, dir, name: &str, weather| {
+            let sync = RoomSync::new(hub, dir, name, name.into());
+            nobody_takes_the_weather(&sync);
+            let settings = in_office();
+            settings.set(|c| c.weather.enabled = weather).unwrap();
+            let run = Stepped::new(settings.clone(), |e| e.with_sync(sync.clone()));
+            (sync, settings, run)
+        };
+        let (on, on_settings, mut on_run) = machine(ha.clone(), da, "on", true);
+        let (off, off_settings, mut off_run) = machine(hb.clone(), db, "off", false);
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
+        on_settings.set(|c| c.room.learned = learned).unwrap();
+        on_run.step();
+        off_run.step();
+        let addr = serve(hb.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(ha.clone(), addr));
+        assert!(until(|| off.rooms().len() == 2).await);
+        assert!(off.join_room(&on.my_room().unwrap()));
+
+        for _ in 0..40 {
+            on_run.step();
+            off_run.step();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(on_settings.read(|c| c.weather.enabled) && !off_settings.read(|c| c.weather.enabled), "still apart");
+        let shared = on.room_events().into_iter().filter(|(_, kind)| kind == DESCRIBED).count();
+        assert!(shared <= 2, "once for each at most, not {shared} times");
+        for (name, run) in [("on", &on_run), ("off", &off_run)] {
+            let logged = run.events().iter().filter(|kind| *kind == DESCRIBED).count();
+            assert!(logged <= 1, "{name} started over {logged} times");
+        }
+        let offsets = [&on_settings, &off_settings].map(|s| s.read(|c| c.room.learned.offset_c));
+        assert_eq!(offsets, [2.0, 2.0], "and nothing learned is lost");
     }
 
     #[tokio::test]

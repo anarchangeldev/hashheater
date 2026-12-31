@@ -304,6 +304,22 @@ mod tests {
     }
 
     #[test]
+    fn what_an_older_version_learned_is_kept_and_not_sent_back() {
+        let (room, activity) = office();
+        let mut learned = of(&room, activity).pop().unwrap().1;
+        learned["against"].as_object_mut().unwrap().remove("weather");
+        let (mut r, mut a) = (RoomConfig { learned: Default::default(), ..room.clone() }, activity);
+
+        apply(LEARNED, &learned, &mut r, &mut a).unwrap();
+        // What the engine then notes: it holds for today's description.
+        let against = Some(Described { weather: Some(true), ..r.described() });
+        let noted = RoomConfig { learned: LearnedOffset { against, ..r.learned }, ..r.clone() };
+
+        assert_eq!(noted.learned.offset_c, 1.25);
+        assert_eq!(changed((&r, a), (&noted, a)), []);
+    }
+
+    #[test]
     fn a_location_is_shared_rounded_and_without_its_name() {
         let w = WeatherConfig { enabled: true, label: "My street".into(), latitude: 12.3456, longitude: -65.4321 };
         let v = json!(Location::of(&w));
