@@ -2,7 +2,7 @@
   // A Philips Hue bridge: a lamp lit hints that somebody is in; its
   // thermometer can be the room sensor. This machine's alone.
   import { ApiError, findHue, forgetHue, getHue, pairHue, patchHue, why, type HueFound, type HueStatus } from './api'
-  import { roomsHint, sameNamedRoom, seenLine } from './hue'
+  import { roomShown, roomsHint, seenLine } from './hue'
   import { poll } from './poll'
   import { settings } from './settings.svelte'
   import TwiceButton from './TwiceButton.svelte'
@@ -60,9 +60,7 @@
     if (live) return poll(load, 10_000)
   })
 
-  /** The chosen room, else the Hue room named like this one. */
-  const suggested = $derived(hue ? (hue.room_id ?? sameNamedRoom(hue.rooms, settings.room_name) ?? '') : '')
-  const shown = $derived(picked ?? suggested)
+  const shown = $derived(hue ? roomShown(hue, picked, settings.room_name) : '')
 </script>
 
 <!-- Its own route saves it: changes here are not the settings page's. -->

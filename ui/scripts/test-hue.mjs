@@ -43,3 +43,10 @@ await test('rooms are waited for only while the bridge is asked', () => {
   assert.equal(hue.roomsHint({ enabled: false, rooms: [] }), 'Turn the bridge on to see its rooms')
   assert.equal(hue.roomsHint({ enabled: false, rooms }), 'Choose the room')
 })
+
+await test('a room the bridge has not listed shows the hint, not an empty choice', () => {
+  assert.equal(hue.roomShown({ room_id: 'room-made-up-2', rooms }, null, 'Kitchen'), 'room-made-up-2')
+  assert.equal(hue.roomShown({ room_id: null, rooms }, null, 'Kitchen'), 'room-made-up-1', 'the one named like this room')
+  assert.equal(hue.roomShown({ room_id: 'room-made-up-2', rooms }, 'room-made-up-1', ''), 'room-made-up-1', 'the one just picked')
+  assert.equal(hue.roomShown({ room_id: 'room-made-up-2', rooms: [] }, null, 'Kitchen'), '', 'Hue is off')
+})

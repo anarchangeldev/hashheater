@@ -23,6 +23,13 @@ const KIND: Record<string, string> = { cpu: 'CPU', gpu: 'GPU', board: 'BOARD', s
 /** What a device is, on the Devices page: a Hue thermometer is the room's, not the board's. */
 export const kindLabel = (d: Pick<DeviceSample, 'id' | 'kind'>) => (isHueDevice(d.id) ? 'ROOM' : (KIND[d.kind] ?? d.kind.toUpperCase()))
 
+/** The room the list shows: the one just picked, else the chosen one, else the one named like this
+ *  room. '' (the hint) while the bridge hasn't listed it: Hue is off, or its rooms are still read. */
+export function roomShown(h: Pick<HueStatus, 'room_id' | 'rooms'>, picked: string | null, name: string): string {
+  const id = picked ?? h.room_id ?? sameNamedRoom(h.rooms, name)
+  return h.rooms.find((r) => r.id === id)?.id ?? ''
+}
+
 /** What the list of the bridge's rooms says before one is chosen. */
 export const roomsHint = (h: Pick<HueStatus, 'enabled' | 'rooms'>) =>
   h.rooms.length ? 'Choose the room' : h.enabled ? 'Reading the rooms…' : 'Turn the bridge on to see its rooms'
