@@ -82,7 +82,7 @@ impl Engine {
         }
     }
 
-    pub(super) fn record(&mut self, ts: i64, snap: &Snapshot) {
+    pub(super) fn record(&mut self, ts: i64, snap: &Snapshot, thermal: &Thermal) {
         let Some(store) = self.store.as_mut() else { return };
         let mut values: Vec<(String, f64)> =
             vec![("heat_w".into(), snap.heat.heat_w.value), ("room_c".into(), snap.room.current_c)];
@@ -118,6 +118,9 @@ impl Engine {
         }
         // What the room model went by, to run it again over the past.
         values.push(("room/base_c".into(), snap.room.base_c));
+        values.push(("room/learned_c".into(), snap.room.learned.map_or(0.0, |l| l.offset_c)));
+        values.push(("room/loss_w_per_k".into(), thermal.model.loss_w_per_k));
+        values.push(("room/capacity_j_per_k".into(), thermal.model.heat_capacity_j_per_k));
         values.push(("room/outdoor_c".into(), snap.room.outdoor_c));
         values.push(("room/other_heat_w".into(), snap.room.other_heat_w));
         let refs: Vec<(&str, f64)> = values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
