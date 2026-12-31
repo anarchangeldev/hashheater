@@ -14,8 +14,7 @@ fn status(st: &AppState) -> serde_json::Value {
     let now = unix_now();
     let seen = polled.seen.as_ref().filter(|_| polled.fresh(now).is_some()).map(|(seen, at)| {
         serde_json::json!({
-            "lit": seen.lit.len(),
-            "heat_w": seen.heat_w(cfg.lamp_w),
+            "lit": seen.lit,
             "temperature_c": seen.temperature_c,
             "age_s": (now - at).max(0.0),
         })
@@ -29,7 +28,6 @@ fn status(st: &AppState) -> serde_json::Value {
         "address": cfg.address,
         "bridge_id": cfg.bridge_id,
         "room_id": cfg.room_id,
-        "lamp_w": cfg.lamp_w,
         "rooms": rooms,
         "seen": seen,
         "error": polled.error,
@@ -111,11 +109,10 @@ pub(crate) async fn hue_pair(
 #[derive(Deserialize)]
 pub(crate) struct HueChange {
     room_id: Option<String>,
-    lamp_w: Option<f64>,
     enabled: Option<bool>,
 }
 
-/// Choose the Hue room, the watts of a lamp, or switch Hue on and off.
+/// Choose the Hue room, or switch Hue on and off.
 pub(crate) async fn hue_change(
     State(st): State<AppState>,
     _: OnlyHere,
@@ -126,9 +123,6 @@ pub(crate) async fn hue_change(
         let hue = &mut c.smart.hue;
         if let Some(room) = &change.room_id {
             hue.room_id = Some(room.trim().to_string()).filter(|r| !r.is_empty());
-        }
-        if let Some(w) = change.lamp_w {
-            hue.lamp_w = w;
         }
         if let Some(on) = change.enabled {
             hue.enabled = on;

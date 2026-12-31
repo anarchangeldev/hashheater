@@ -357,10 +357,9 @@ pub fn thermometer(seen: &Seen) -> Option<DeviceSample> {
     Some(d)
 }
 
-/// What the lamps lit tell the room model: their heat, and that somebody
-/// is probably in.
-pub fn hints(seen: &Seen, cfg: &HueConfig) -> Hints {
-    Hints { lights_w: seen.heat_w(cfg.lamp_w), somebody: seen.somebody_hint() }
+/// What the lamps lit tell the room model: that somebody is probably in.
+pub fn hints(seen: &Seen) -> Hints {
+    Hints { somebody: seen.somebody_hint(), ..Hints::default() }
 }
 
 pub(crate) fn unix_now() -> f64 {
@@ -403,7 +402,7 @@ pub(crate) mod tests {
                 return Err(e);
             }
             Ok(Reading {
-                lights: vec![Light { owner: "dev-lamp".into(), on: true, brightness: 50.0 }],
+                lights: vec![Light { owner: "dev-lamp".into(), on: true }],
                 sensors: vec![Sensor {
                     id: "temp-made-up-1".into(),
                     owner: "dev-sensor".into(),
@@ -435,7 +434,7 @@ pub(crate) mod tests {
         assert_eq!((bridge.reads.load(Ordering::SeqCst), bridge.maps.load(Ordering::SeqCst)), (20, 2));
         let p = polled(&out);
         let (seen, at) = p.seen.clone().unwrap();
-        assert_eq!((seen.lit.len(), seen.temperature_c, at), (1, Some(21.5), 1_000_570.0));
+        assert_eq!((seen.lit, seen.temperature_c, at), (1, Some(21.5), 1_000_570.0));
         assert_eq!(p.rooms.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["Office", "Kitchen"]);
     }
 

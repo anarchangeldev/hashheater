@@ -18,7 +18,7 @@
 //! | `GET /api/workload/mining/status` | – | profitability per profile, active profile, last switch |
 //! | `GET /api/workload/science/status` | – | Folding@home client, units, resources |
 //! | `GET /api/hue` | local + token | Hue bridge: paired, rooms, last reading, error |
-//! | `PATCH /api/hue` | local + token | `{room_id?, lamp_w?, enabled?}` |
+//! | `PATCH /api/hue` | local + token | `{room_id?, enabled?}` |
 //! | `DELETE /api/hue` | local + token | forget the bridge, stop polling |
 //! | `POST /api/hue/discover` | local + token | bridges found over mDNS |
 //! | `POST /api/hue/pair` | local + token | `{address}`: a private IPv4 address |
@@ -672,7 +672,6 @@ mod tests {
                 bridge_id: "001788fffe0b1d9e".into(),
                 key: Some("hue-key-marker".into()),
                 room_id: Some("hue-room-marker".into()),
-                lamp_w: 8.25,
                 ..Default::default()
             };
             c.smart.hue.set_pin([0x5c; 32]);
@@ -1098,8 +1097,7 @@ mod tests {
         let app = router(state.clone(), UiSource::None);
         let mut page = state.settings.get();
         page.smart = Default::default();
-        let theirs =
-            json!({ "hue": { "enabled": false, "address": "192.168.50.99", "key": "another-key", "lamp_w": 50 } });
+        let theirs = json!({ "hue": { "enabled": false, "address": "192.168.50.99", "key": "another-key" } });
 
         for (from_where, method, body) in [
             ("127.0.0.1", "PUT", serde_json::to_value(&page).unwrap()),
@@ -1141,6 +1139,28 @@ mod tests {
 
         assert_eq!(ask("192.168.1.30").await.0, StatusCode::FORBIDDEN);
         assert_ne!(ask("127.0.0.1").await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_hue_key_and_certificate_are_in_no_answer_about_the_config() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let page = serde_json::to_value(state.settings.get()).unwrap();
+        let mut no_token = with_token("GET", "/api/config", json!({}));
+        no_token.headers_mut().remove("authorization");
+
+        for (what, request) in [
+            ("GET without the token", no_token),
+            ("GET with the token", with_token("GET", "/api/config", json!({}))),
+            ("PUT", with_token("PUT", "/api/config", page)),
+            ("PATCH", with_token("PATCH", "/api/config", json!({ "room": { "target_c": 21.5 } }))),
+        ] {
+            let (status, body) = call(app.clone(), from("127.0.0.1", request)).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            assert!(!body.contains("made-up-application-key") && !body.contains("0707070707"), "{what}: {body}");
+        }
+        assert!(state.settings.read(|c| c.smart.hue.paired()), "kept all the same");
     }
 
     #[tokio::test]
@@ -1246,20 +1266,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hue_room_lamp_power_and_the_switch_change_through_its_route() {
+    async fn the_hue_room_and_the_switch_change_through_its_route() {
         let state = state_with_snapshot();
         state.settings.set(paired_hue).unwrap();
         assert!(state.hue.start(&state.settings));
         let app = router(state.clone(), UiSource::None);
         let patch = |body| call(app.clone(), from("127.0.0.1", with_token("PATCH", "/api/hue", body)));
 
-        assert_eq!(patch(json!({ "room_id": "room-2", "lamp_w": 6.5 })).await.0, StatusCode::OK);
-        assert_eq!(
-            state.settings.read(|c| (c.smart.hue.room_id.clone(), c.smart.hue.lamp_w)),
-            (Some("room-2".into()), 6.5)
-        );
-        assert_eq!(patch(json!({ "lamp_w": 500 })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(state.settings.read(|c| c.smart.hue.lamp_w), 6.5);
+        assert_eq!(patch(json!({ "room_id": "room-2" })).await.0, StatusCode::OK);
+        assert_eq!(state.settings.read(|c| c.smart.hue.room_id.clone()), Some("room-2".into()));
+        assert_eq!(patch(json!({ "room_id": "not a room id" })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(state.settings.read(|c| c.smart.hue.room_id.clone()), Some("room-2".into()));
 
         assert_eq!(patch(json!({ "enabled": false })).await.0, StatusCode::OK);
         assert!(crate::hue::tests::until(|| !state.hue.is_running()), "off: not asked any more");
@@ -1268,17 +1285,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forgetting_the_bridge_stops_polling_and_keeps_the_lamp_power() {
+    async fn forgetting_the_bridge_stops_polling() {
         let state = state_with_snapshot();
         state.settings.set(paired_hue).unwrap();
-        state.settings.set(|c| c.smart.hue.lamp_w = 6.5).unwrap();
         assert!(state.hue.start(&state.settings));
         let app = router(state.clone(), UiSource::None);
 
         let (status, body) = call(app, from("127.0.0.1", with_token("DELETE", "/api/hue", json!({})))).await;
 
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(state.settings.read(|c| c.smart.hue.clone()), HueConfig { lamp_w: 6.5, ..Default::default() });
+        assert_eq!(state.settings.read(|c| c.smart.hue.clone()), HueConfig::default());
         assert!(crate::hue::tests::until(|| !state.hue.is_running()));
         assert!(state.hue.polled().seen.is_none());
     }
