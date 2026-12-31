@@ -385,7 +385,9 @@ impl Engine {
         let slept = (ts - carried.last_unix) - dt;
         carried.last_unix = ts;
 
-        let devices = self.hub.poll();
+        let hue = self.hue.fresh(ts);
+        let mut devices = self.hub.poll();
+        devices.extend(hue.as_ref().and_then(crate::hue::thermometer));
         let providers = self.hub.statuses();
         let mut config = self.settings.get();
         let mut activity = self.activity.get();
@@ -398,7 +400,10 @@ impl Engine {
             config.room.surroundings.outdoor_c = c;
         }
 
-        let mut thermal = config.room.thermal(activity);
+        // On this machine only: never written to who is in the room nor to
+        // the fleet's switches (shared above), and left out of what others see.
+        let hints = hue.as_ref().map(|seen| crate::hue::hints(seen, &config.smart.hue)).unwrap_or_default();
+        let mut thermal = config.room.thermal_here(activity, hints);
         let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
         let peers = if fleet.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
         let others_w = if fleet.is_some() { self.sync_others_w } else { peers.iter().map(|p| p.heat_w).sum() };
@@ -436,7 +441,8 @@ impl Engine {
         let at_home = fleet.as_ref().filter(|_| !config.room.away);
         self.note_switches(carried, activity, room_c, at_home, ts);
         let workload = self.tick_workload(&devices, pc_heat, &config, dt, now, ts);
-        let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, room_c, activity, &peers, others_w);
+        let mut snap =
+            Snapshot::build_here(ts, self.demo, devices, providers, &config, room_c, activity, &peers, others_w, hints);
         if let Some(w) = workload {
             snap.workload = w;
         }
@@ -863,6 +869,7 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hashheater_core::sensors::DeviceKind;
 
     #[test]
     fn an_engine_that_broke_leaves_no_numbers_behind() {
@@ -973,6 +980,81 @@ mod tests {
         settings.set(|c| c.room.name = "Office".into()).unwrap();
 
         settings
+    }
+
+    /// A Hue room with one lamp lit at full and a thermometer.
+    fn hue_seen() -> hashheater_core::smart::hue::Seen {
+        hashheater_core::smart::hue::Seen {
+            rooms: vec![("room-made-up-1".into(), "Office".into())],
+            lit: vec![hashheater_core::smart::hue::Lamp { brightness: 100.0 }],
+            temperature_c: Some(19.5),
+            sensor_id: Some("temp-made-up-1".into()),
+        }
+    }
+
+    fn sources(snap: &Snapshot) -> Vec<(&'static str, f64)> {
+        snap.room.heat_sources.iter().map(|h| (h.source, h.watts)).collect()
+    }
+
+    #[test]
+    fn a_lit_lamp_warms_the_room_here_and_hints_somebody_only_here() {
+        let settings = in_office();
+        let mut run = Stepped::new(settings.clone(), |e| e);
+        run.step();
+
+        run.engine.hue.publish(hue_seen(), run.ts + 1.0);
+        let snap = run.step();
+
+        assert_eq!(sources(&snap), [("people", 70.0), ("lights", 9.0)], "the hint and the lamp count here");
+        let thermometer = snap.devices.iter().find(|d| d.id == "hue:temp-made-up-1").expect("the thermometer");
+        assert_eq!((thermometer.kind, thermometer.temp_c.map(|t| t.value)), (DeviceKind::Board, Some(19.5)));
+        assert_eq!(snap.room.activity.people, 0, "the hint is not who was entered");
+        assert_eq!(settings.read(|c| c.room.presence.people), 0, "nor written as who is in the room");
+        assert_eq!(run.engine.activity.get().people, 0);
+        assert_eq!(run.events(), Vec::<String>::new(), "nobody came in");
+        let theirs = crate::caller::Caller::Elsewhere.sees(snap.as_ref().clone());
+        assert_eq!((sources(&theirs), theirs.room.other_heat_w), (vec![], 0.0));
+        assert!(theirs.devices.iter().all(|d| !d.id.starts_with("hue:")));
+        let without: Vec<_> = snap.devices.iter().filter(|d| !d.id.starts_with("hue:")).cloned().collect();
+        let config = settings.get();
+        let plain =
+            Snapshot::build(snap.ts, true, without, vec![], &config, snap.room.current_c, snap.room.activity, &[], 0.0);
+        let forecast = |s: &Snapshot| serde_json::to_value(&s.forecast).unwrap();
+        assert_eq!(forecast(&theirs), forecast(&plain), "the forecast for others is built without them");
+        assert_ne!(forecast(&snap), forecast(&plain));
+    }
+
+    #[test]
+    fn a_hue_reading_older_than_two_minutes_counts_for_nothing() {
+        let mut run = Stepped::new(in_office(), |e| e);
+        run.step();
+        run.engine.hue.publish(hue_seen(), run.ts);
+
+        run.ts += 119.0;
+        let still = run.step();
+        let gone = run.step();
+
+        assert_eq!(sources(&still), [("people", 70.0), ("lights", 9.0)]);
+        assert_eq!((sources(&gone), gone.room.other_heat_w), (vec![], 0.0), "gone, not frozen");
+        assert!(gone.devices.iter().all(|d| !d.id.starts_with("hue:")));
+    }
+
+    #[test]
+    fn the_hue_thermometer_can_be_the_room_sensor() {
+        let settings = in_office();
+        settings.set(|c| c.room_sensor.sensor_id = Some("hue:temp-made-up-1".into())).unwrap();
+        let mut run = Stepped::new(settings.clone(), |e| e);
+        run.engine.hue.publish(hue_seen(), run.ts + 1.0);
+        run.step();
+
+        run.engine.observation().set(21.0).unwrap();
+        run.step();
+        let snap = run.step();
+
+        let sensor = settings.read(|c| c.room_sensor.clone());
+        assert_eq!((sensor.calibrations, sensor.offset_c), (1, -1.5), "calibrated like any room sensor");
+        let estimate = snap.room.sensor_estimate.clone().unwrap();
+        assert_eq!((estimate.label.as_str(), estimate.sensor_c, estimate.room_c), ("Hue sensor", 19.5, Some(21.0)));
     }
 
     #[test]

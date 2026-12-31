@@ -180,10 +180,35 @@ pub struct RoomActivity {
     pub cat: bool,
 }
 
+/// What the smart home tells this machine's room model right now. Never
+/// shared: the model built for others goes without it, as it goes without
+/// who was entered.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Hints {
+    /// Heat of the lamps lit in the room, W.
+    pub lights_w: f64,
+    /// A lamp is lit: somebody is probably in the room.
+    pub somebody: bool,
+}
+
+impl Hints {
+    /// The activity the model steps with here: at least one person while
+    /// a lamp hints somebody is in. Who was entered stays as it is.
+    pub fn activity(self, typed: RoomActivity) -> RoomActivity {
+        RoomActivity { people: typed.people.max(u8::from(self.somebody)), ..typed }
+    }
+
+    /// Nothing hinted.
+    pub fn none(&self) -> bool {
+        self.lights_w <= 0.0 && !self.somebody
+    }
+}
+
 /// One extra heat source currently counted by the model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HeatSource {
-    /// "space_heater", "people", "cat", "fleet" (other machines in the room)
+    /// "space_heater", "people", "cat", "fleet" (other machines in the
+    /// room), "lights" (lamps lit, from a Hue bridge)
     pub source: &'static str,
     pub watts: f64,
 }
@@ -294,6 +319,15 @@ impl RoomConfig {
     pub fn thermal(&self, activity: RoomActivity) -> Thermal {
         let mut t = self.thermal_described(activity);
         t.base_c += self.learned.offset_c.clamp(-LearnedOffset::MAX_C, LearnedOffset::MAX_C);
+        t
+    }
+
+    /// The room model this machine steps with: [`RoomConfig::thermal`]
+    /// with what the smart home hints (somebody in, the lamps' heat).
+    pub fn thermal_here(&self, activity: RoomActivity, hints: Hints) -> Thermal {
+        let mut t = self.thermal(hints.activity(activity));
+        t.add(crate::smart::hue::LIGHTS, hints.lights_w);
+
         t
     }
 

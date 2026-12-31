@@ -6,9 +6,10 @@
 //! after pairing. A busy bridge keeps the last reading, which still gets
 //! older; the engine goes by a reading only while it is fresh.
 
-use hashheater_core::config::HueConfig;
+use hashheater_core::config::{Hints, HueConfig};
+use hashheater_core::sensors::{DeviceKind, DeviceSample};
 use hashheater_core::settings::Settings;
-use hashheater_core::smart::hue::{Bridge, Hue, Key, ReadError, Reading, RoomMap, Seen, TlsMode};
+use hashheater_core::smart::hue::{self, Bridge, Hue, Key, ReadError, Reading, RoomMap, Seen, TlsMode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -250,10 +251,34 @@ impl HueLink {
         *polled = Polled::default();
     }
 
+    /// As if the thread had just read `seen` at `at`.
+    #[cfg(test)]
+    pub(crate) fn publish(&self, seen: Seen, at: f64) {
+        self.polled.lock().unwrap().seen = Some((seen, at));
+    }
+
     /// Ask again at once (another room was chosen).
     pub fn again(&self) {
         self.again.store(true, Ordering::SeqCst);
     }
+}
+
+/// The Hue thermometer as a device of the room's, so it can be chosen as
+/// the room sensor and calibrated like the others. It borrows the Board
+/// kind, which has no guard limit and no power: it never stops a load and
+/// adds nothing to this computer's heat.
+pub fn thermometer(seen: &Seen) -> Option<DeviceSample> {
+    let (id, temp_c) = (seen.sensor_id.as_ref()?, seen.temperature_c?);
+    let mut d = DeviceSample::new(format!("{}{id}", hue::DEVICE_PREFIX), DeviceKind::Board, "Hue sensor");
+    d.temp_c = Some(hashheater_core::sensors::Reading::measured(temp_c));
+
+    Some(d)
+}
+
+/// What the lamps lit tell the room model: their heat, and that somebody
+/// is probably in.
+pub fn hints(seen: &Seen, cfg: &HueConfig) -> Hints {
+    Hints { lights_w: seen.heat_w(cfg.lamp_w), somebody: seen.somebody_hint() }
 }
 
 pub(crate) fn unix_now() -> f64 {

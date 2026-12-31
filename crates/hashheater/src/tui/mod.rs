@@ -678,6 +678,8 @@ fn temp_color(d: &DeviceSample, limits: &GuardLimits) -> Color {
 fn draw_devices(f: &mut Frame, area: Rect, s: &Snapshot) {
     let rows = s.devices.iter().map(|d: &DeviceSample| {
         let kind = match d.kind {
+            // A Hue thermometer: the room's, not this computer's board.
+            _ if hashheater_core::smart::hue::is_hue_device(&d.id) => "ROOM",
             DeviceKind::Gpu => "GPU",
             DeviceKind::Cpu => "CPU",
             DeviceKind::Board => "BOARD",
@@ -842,6 +844,21 @@ mod tests {
         }
         assert_eq!(colour_at(DeviceKind::Gpu, 60.0, |s| s.workload.limits.gpu_stop_c = 60.0), HOT);
         assert_eq!(colour_at(DeviceKind::Board, 95.0, |_| ()), Color::Reset, "not guarded");
+    }
+
+    #[test]
+    fn a_hue_thermometer_shows_as_the_room_not_the_board() {
+        let mut a = app();
+        a.tab = 1;
+        let s = Arc::make_mut(a.snap.as_mut().unwrap());
+        s.devices.truncate(1);
+        s.devices[0] = DeviceSample::new("hue:temp-made-up-1", DeviceKind::Board, "Hue sensor");
+        s.devices[0].temp_c = Some(hashheater_core::sensors::Reading::measured(19.5));
+
+        let screen = render(&mut a, 120, 34);
+
+        assert!(screen.contains("ROOM") && screen.contains("Hue sensor"), "{screen}");
+        assert!(!screen.contains("BOARD"), "{screen}");
     }
 
     #[test]

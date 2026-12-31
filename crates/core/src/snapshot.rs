@@ -1,6 +1,6 @@
 //! The one message every UI renders. Mirrors `ui/src/lib/types.ts`.
 
-use crate::config::{Config, HeatSource, RoomActivity};
+use crate::config::{Config, HeatSource, Hints, RoomActivity};
 use crate::heat::{self, HeatSummary, RoomForecast};
 use crate::sensors::{DeviceSample, ProviderStatus};
 use serde::Serialize;
@@ -164,9 +164,26 @@ impl Snapshot {
         peers: &[RoomPeer],
         others_w: f64,
     ) -> Self {
+        Self::build_here(ts, demo, devices, providers, config, room_c, activity, peers, others_w, Hints::default())
+    }
+
+    /// [`Snapshot::build`] with what the smart home hints on this machine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_here(
+        ts: f64,
+        demo: bool,
+        devices: Vec<DeviceSample>,
+        providers: Vec<ProviderStatus>,
+        config: &Config,
+        room_c: f64,
+        activity: RoomActivity,
+        peers: &[RoomPeer],
+        others_w: f64,
+        hints: Hints,
+    ) -> Self {
         let heat = heat::summarize(&devices, &config.heat);
         let r = &config.room;
-        let mut th = r.thermal(activity);
+        let mut th = r.thermal_here(activity, hints);
         th.add("fleet", others_w);
         let rs = &config.room_sensor;
         let sensor_estimate = rs.sensor_id.as_ref().and_then(|id| {
@@ -179,13 +196,15 @@ impl Snapshot {
             })
         });
         let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
-        // The same without people, the cat and the learned offset, for other machines.
+        // The same without people, the cat, the learned offset and what the
+        // smart home hints, for other machines.
         let public = {
             let mut th = r.thermal_described(RoomActivity { people: 0, cat: false, ..activity });
             th.add("fleet", others_w);
             th
         };
-        let network_forecast = (activity.people > 0 || activity.cat || r.learned.offset_c != 0.0).then(|| {
+        let private = activity.people > 0 || activity.cat || r.learned.offset_c != 0.0 || !hints.none();
+        let network_forecast = private.then(|| {
             heat::forecast(&public.model, room_c, public.base_c, heat.heat_w.value + public.extra_heat_w, r.target_c)
         });
         let network_base_c = public.base_c;
@@ -263,6 +282,35 @@ mod tests {
         let s = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
         let none = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, RoomActivity::default(), &[], 0.0);
         assert!(s.forecast.equilibrium_c > none.forecast.equilibrium_c);
+    }
+
+    #[test]
+    fn lamps_and_the_hint_count_here_and_not_in_the_forecast_for_others() {
+        use crate::config::{Config, Hints, RoomActivity};
+        let cfg = Config::default();
+        let act = RoomActivity { space_heater: true, ..Default::default() };
+        let plain = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
+        let hints = Hints { lights_w: 18.0, somebody: true };
+
+        let hinted = Snapshot::build_here(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0, hints);
+
+        let sources: Vec<_> = hinted.room.heat_sources.iter().map(|h| (h.source, h.watts)).collect();
+        assert_eq!(sources, [("space_heater", 2000.0), ("people", 70.0), ("lights", 18.0)]);
+        assert_eq!(hinted.room.other_heat_w, 2088.0);
+        assert!(hinted.forecast.equilibrium_c > plain.forecast.equilibrium_c);
+        assert_eq!(hinted.room.activity, act, "the hint is not who was entered");
+        let theirs = serde_json::to_value(hinted.redacted_for_network().forecast).unwrap();
+        assert_eq!(theirs, serde_json::to_value(plain.forecast).unwrap());
+    }
+
+    #[test]
+    fn a_lamp_hints_one_person_and_no_more() {
+        use crate::config::{Hints, RoomActivity};
+        let hint = Hints { lights_w: 0.0, somebody: true };
+
+        assert_eq!(hint.activity(RoomActivity::default()).people, 1);
+        assert_eq!(hint.activity(RoomActivity { people: 3, ..Default::default() }).people, 3);
+        assert_eq!(Hints::default().activity(RoomActivity::default()).people, 0);
     }
 
     #[test]
