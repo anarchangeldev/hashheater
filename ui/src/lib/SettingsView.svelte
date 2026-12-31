@@ -1,12 +1,13 @@
 <script lang="ts">
   // Everything that is this machine's own, not the room's.
   import { ApiError, getToken, setToken, tokenFromApp, why } from './api'
-  import { checkUpdate, installUpdate, isDesktop, openDataFolder, openInBrowser } from './desktop'
+  import { isDesktop, openDataFolder, openInBrowser } from './desktop'
   import { form } from './form.svelte'
   import SettingsForm from './SettingsForm.svelte'
   import { settings, type Settings } from './settings.svelte'
   import StartWithComputer from './StartWithComputer.svelte'
   import { read, write } from './stored'
+  import { check, install, update } from './update.svelte'
 
   let { live, version }: { live: boolean; version: string } = $props()
 
@@ -49,28 +50,19 @@
     { path: '/api/history?series=heat_w', label: 'Heat history (JSON)' },
   ]
 
-  let updateMsg = $state('')
-  let updateVersion = $state<string | null>(null)
+  let checked = $state('')
+  const updateMsg = $derived(update.installing ? 'Downloading and verifying…' : update.error ? `Update failed: ${update.error}` : checked)
   let checking = $state(false)
-  async function check() {
+  async function checkNow() {
     checking = true
-    updateMsg = ''
+    checked = update.error = ''
     try {
-      const u = await checkUpdate()
-      updateVersion = u.available ? u.version : null
-      updateMsg = u.available ? `HashHeater ${u.version} is available.` : `You're up to date (${u.current}).`
+      const u = await check()
+      checked = u.available ? `HashHeater ${u.version} is available.` : `You're up to date (${u.current}).`
     } catch (e) {
-      updateMsg = `Couldn't check for updates: ${e}`
+      checked = `Couldn't check for updates: ${e}`
     } finally {
       checking = false
-    }
-  }
-  async function install() {
-    updateMsg = 'Downloading and verifying…'
-    try {
-      await installUpdate()
-    } catch (e) {
-      updateMsg = `Update failed: ${e}`
     }
   }
 
@@ -146,8 +138,8 @@
         <button onclick={openDataFolder}>Open data folder</button>
       </div>
       <div class="row upd">
-        <button onclick={check} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
-        {#if updateVersion}<button class="go" onclick={install}>Install {updateVersion} and restart</button>{/if}
+        <button onclick={checkNow} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
+        {#if update.info?.available}<button class="go" disabled={update.installing} onclick={install}>Install {update.info.version} and restart</button>{/if}
       </div>
       {#if updateMsg}<p class="muted small">{updateMsg}</p>{/if}
       <p class="muted small">Updates are signed; the app only installs packages signed with the HashHeater key.</p>
