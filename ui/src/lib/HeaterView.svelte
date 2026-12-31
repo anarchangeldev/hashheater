@@ -93,7 +93,7 @@
     try {
       await observeRoom(observed)
       correcting = false
-      correctMsg = `Thanks — set to ${observed.toFixed(1)} °C. The model learns from this.`
+      correctMsg = `Thanks — set to ${observed.toFixed(1)} °C. The model learns from one typed a few hours after the last, or after a change to the room or its weather.`
       setTimeout(() => (correctMsg = ''), 4000)
     } catch (e) {
       correctMsg = e instanceof ApiError && e.status === 401 ? 'Wrong API token — check Settings.' : `Failed: ${e}`
