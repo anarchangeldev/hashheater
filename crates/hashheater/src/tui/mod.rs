@@ -70,7 +70,8 @@ fn refused(change: Change, app_running: bool, shared: bool) -> Option<&'static s
     }
 }
 
-pub fn run(hub: SensorHub, sim: bool, settings: Settings) -> anyhow::Result<()> {
+/// `reset`: the parts of the settings file that made no sense and are back at their defaults.
+pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> anyhow::Result<()> {
     // Record history too (and resume the room estimate); same DB as the server.
     // Not next to a running app: it records the same machine already.
     let db = (!app::already_running(DEFAULT_PORT))
@@ -90,7 +91,7 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings) -> anyhow::Result<()> 
         history: VecDeque::with_capacity(HISTORY_LEN),
         fire: Fire::new(),
         tab: 0,
-        status: None,
+        status: reset_notice(reset).map(|notice| (notice, Instant::now())),
         sim,
         observation,
         activity,
@@ -103,6 +104,12 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings) -> anyhow::Result<()> 
     let result = app.run(&mut terminal);
     ratatui::restore();
     result
+}
+
+fn reset_notice(reset: &[&str]) -> Option<String> {
+    let parts = reset.join(", ");
+
+    (!reset.is_empty()).then(|| format!("Settings file: {parts} made no sense, back at defaults (old file kept)"))
 }
 
 struct App {
