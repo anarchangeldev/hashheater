@@ -25,7 +25,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
 /// The LAN listener a request came through. Closing it ends the requests, but
@@ -85,36 +85,46 @@ fn normalize_mac(raw: &str) -> Option<String> {
     (mac != "00:00:00:00:00:00" && mac != "ff:ff:ff:ff:ff:ff").then_some(mac)
 }
 
-/// What the OS said last, and when. Asking can mean running a system tool.
-type Answer<T> = Mutex<Option<(Instant, T)>>;
+/// What the OS said last, when, and about what. Asking can mean running a
+/// system tool. By the wall clock: the other one stands still in sleep, and
+/// a laptop can wake up somewhere else.
+type Answer<K, T> = Mutex<Option<(SystemTime, K, T)>>;
 
 const ANSWER_LASTS: Duration = Duration::from_secs(30);
 /// Before asking again about something that disappeared.
 const ASK_AGAIN_AFTER: Duration = Duration::from_millis(500);
 
-/// The cached answer, or a new one. An answer in which something `is_lost`
-/// is asked for once more: a tool that failed for a moment would take this
-/// machine out of the fleet. The second answer counts, whatever it is.
-fn ask_os<T: Clone>(last: &Answer<T>, ask: impl Fn() -> T, is_lost: impl Fn(&T, &T) -> bool) -> Option<T> {
+/// The cached answer about `what`, or a new one. An answer in which
+/// something `is_lost` is asked for once more: a tool that failed for a
+/// moment would take this machine out of the fleet. The second answer
+/// counts, whatever it is.
+fn ask_os<K: PartialEq, T: Clone>(
+    last: &Answer<K, T>,
+    what: K,
+    ask: impl Fn() -> T,
+    is_lost: impl Fn(&T, &T) -> bool,
+) -> Option<T> {
     let mut last = last.lock().ok()?;
-    if let Some((_, known)) = last.as_ref().filter(|(at, _)| at.elapsed() < ANSWER_LASTS) {
+    let fresh = |at: &SystemTime| at.elapsed().is_ok_and(|age| age < ANSWER_LASTS);
+    if let Some((_, _, known)) = last.as_ref().filter(|(at, about, _)| *about == what && fresh(at)) {
         return Some(known.clone());
     }
 
     let mut now = ask();
-    if last.as_ref().is_some_and(|(_, before)| is_lost(before, &now)) {
+    if last.as_ref().is_some_and(|(_, _, before)| is_lost(before, &now)) {
         std::thread::sleep(ASK_AGAIN_AFTER);
         now = ask();
     }
-    *last = Some((Instant::now(), now.clone()));
+    *last = Some((SystemTime::now(), what, now.clone()));
 
     Some(now)
 }
 
-/// Interface name → MAC of its default gateway.
-pub fn gateway_macs() -> HashMap<String, String> {
-    static LAST: Answer<HashMap<String, String>> = Mutex::new(None);
-    ask_os(&LAST, detect_gateways, |before, now| before.keys().any(|k| !now.contains_key(k))).unwrap_or_default()
+/// Interface name → MAC of its default gateway, for a machine that has the
+/// addresses `here`: with others it is on another network.
+fn gateway_macs(here: Vec<(String, IpAddr)>) -> HashMap<String, String> {
+    static LAST: Answer<Vec<(String, IpAddr)>, HashMap<String, String>> = Mutex::new(None);
+    ask_os(&LAST, here, detect_gateways, |before, now| before.keys().any(|k| !now.contains_key(k))).unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -330,8 +340,8 @@ fn network_of(ip: Ipv4Addr, mask: Ipv4Addr) -> String {
 /// Names of the physical network adapters, from the OS. `None` if unknown —
 /// then nothing is shared (fail closed).
 pub fn physical_interfaces() -> Option<Vec<String>> {
-    static LAST: Answer<Option<Vec<String>>> = Mutex::new(None);
-    ask_os(&LAST, detect_physical, |before, now| before.is_some() && now.is_none())?
+    static LAST: Answer<(), Option<Vec<String>>> = Mutex::new(None);
+    ask_os(&LAST, (), detect_physical, |before, now| before.is_some() && now.is_none())?
 }
 
 #[cfg(target_os = "macos")]
@@ -404,7 +414,9 @@ fn detect_physical() -> Option<Vec<String>> {
 pub fn home_addrs() -> Vec<HomeAddr> {
     let Some(physical) = physical_interfaces() else { return Vec::new() };
     let Ok(ifs) = if_addrs::get_if_addrs() else { return Vec::new() };
-    let gateways = gateway_macs();
+    // IPv4 only: the IPv6 ones change by themselves.
+    let addrs = ifs.iter().filter(|i| i.ip().is_ipv4()).map(|i| (i.name.clone(), i.ip()));
+    let gateways = gateway_macs(addrs.collect());
     let mut out: Vec<HomeAddr> = ifs
         .into_iter()
         .filter(|i| !i.is_loopback() && !is_virtual_or_tunnel(&i.name) && physical.contains(&i.name))
@@ -741,9 +753,10 @@ mod tests {
     fn a_router_that_disappears_is_asked_for_twice() {
         let answers = |list: &'static [Option<u8>]| {
             let asked = std::cell::Cell::new(0);
-            let long_ago = Instant::now().checked_sub(ANSWER_LASTS).unwrap();
+            let long_ago = SystemTime::now() - ANSWER_LASTS;
             let got = ask_os(
-                &Mutex::new(Some((long_ago, Some(1)))),
+                &Mutex::new(Some((long_ago, (), Some(1)))),
+                (),
                 || list[asked.replace(asked.get() + 1)],
                 |before, now| before.is_some() && now.is_none(),
             );
@@ -757,8 +770,17 @@ mod tests {
 
     #[test]
     fn a_fresh_answer_is_not_asked_for_again() {
-        let last = Mutex::new(Some((Instant::now(), 1)));
-        assert_eq!(ask_os(&last, || unreachable!(), |_, _| true), Some(1));
+        let last = Mutex::new(Some((SystemTime::now(), "home", 1)));
+        assert_eq!(ask_os(&last, "home", || unreachable!(), |_, _| true), Some(1));
+    }
+
+    #[test]
+    fn another_address_or_a_changed_clock_is_a_reason_to_ask() {
+        let home = |at| Mutex::new(Some((at, "home", 1)));
+        let now = SystemTime::now();
+
+        assert_eq!(ask_os(&home(now), "café", || 2, |_, _| false), Some(2), "it could be another router");
+        assert_eq!(ask_os(&home(now + ANSWER_LASTS), "home", || 2, |_, _| false), Some(2), "the clock was set back");
     }
 
     #[test]
