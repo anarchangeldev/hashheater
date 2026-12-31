@@ -167,7 +167,7 @@
           {#if correcting}
             <form class="correct" onsubmit={(e) => { e.preventDefault(); sendCorrect() }}>
               <span class="muted small">It's actually</span>
-              <input type="number" step="0.1" min="-30" max="50" bind:value={observed} />
+              <input type="number" step="0.1" bind:value={observed} />
               <span class="muted small">°C</span>
               <button type="submit">Set</button>
               <button type="button" class="ghost" onclick={() => (correcting = false)}>Cancel</button>

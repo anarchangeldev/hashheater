@@ -58,9 +58,9 @@
     <label class="inline-check"><input type="checkbox" bind:checked={settings.room_away} /> This machine isn't in a heated room right now (e.g. a laptop at work)</label>
     <CopyRoom {live} />
     <div class="row">
-      <label>Width <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
-      <label>Length <span><input type="number" min="0.5" max="50" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
-      <label>Height <span><input type="number" min="1.5" max="10" step="0.1" bind:value={settings.room.height_m} /> m</span></label>
+      <label>Width <span><input type="number" step="0.1" bind:value={settings.room.width_m} /> m</span></label>
+      <label>Length <span><input type="number" step="0.1" bind:value={settings.room.length_m} /> m</span></label>
+      <label>Height <span><input type="number" step="0.1" bind:value={settings.room.height_m} /> m</span></label>
     </div>
     <p class="muted spaced">{volume.toFixed(1)} m³ of air · {(settings.room.width_m * settings.room.length_m).toFixed(1)} m² floor</p>
 
@@ -96,9 +96,9 @@
       {#if usesSurfaces}
         <div class="field">Room without the PC <span class="computed">computed from the walls and surroundings below</span></div>
       {:else}
-        <label>Room without the PC <span><input type="number" min="-20" max="35" step="0.5" bind:value={settings.base_c} /> °C</span></label>
+        <label>Room without the PC <span><input type="number" step="0.5" bind:value={settings.base_c} /> °C</span></label>
       {/if}
-      <label>Target <span><input type="number" min="5" max="35" step="0.5" bind:value={settings.target_c} /> °C</span></label>
+      <label>Target <span><input type="number" step="0.5" bind:value={settings.target_c} /> °C</span></label>
     </div>
     <p class="muted small">"Without the PC" is a starting guess, not a fixed truth. Use <b>📍 Correct</b> on the Room card to tell HashHeater the real temperature right now.</p>
   </section>

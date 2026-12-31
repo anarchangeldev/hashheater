@@ -100,7 +100,7 @@
   <section class="card" id="set-power">
     <h3>⚡ Electricity</h3>
     <div class="row">
-      <label>Price per kWh <span><input type="number" min="0" step="0.01" bind:value={settings.price_per_kwh} /></span></label>
+      <label>Price per kWh <span><input type="number" step="0.01" bind:value={settings.price_per_kwh} /></span></label>
       <label>Currency <input class="short" maxlength="3" bind:value={settings.currency} /></label>
     </div>
     <p class="muted small">Spot prices (ENTSO-E, OTE, aWATTar, Nord Pool…) and time-of-use tariffs are coming.</p>
@@ -110,9 +110,9 @@
     <section class="card" id="set-pc">
       <h3>🖥️ This PC</h3>
       <div class="row">
-        <label>PSU efficiency <span><input type="number" min="50" max="100" step="1" value={Math.round(settings.pc.psu_efficiency * 100)} oninput={(e) => settings.pc && e.currentTarget.value.trim() && (settings.pc.psu_efficiency = Number(e.currentTarget.value) / 100)} /> %</span></label>
-        <label>Rest of system <span><input type="number" min="0" max="1000" step="5" bind:value={settings.pc.rest_of_system_w} /> W</span></label>
-        <label>Case airflow <span><input type="number" min="1" max="2000" step="5" bind:value={settings.pc.case_airflow_cfm} /> CFM</span></label>
+        <label>PSU efficiency <span><input type="number" step="1" value={Math.round(settings.pc.psu_efficiency * 100)} oninput={(e) => settings.pc && e.currentTarget.value.trim() && (settings.pc.psu_efficiency = Number(e.currentTarget.value) / 100)} /> %</span></label>
+        <label>Rest of system <span><input type="number" step="5" bind:value={settings.pc.rest_of_system_w} /> W</span></label>
+        <label>Case airflow <span><input type="number" step="5" bind:value={settings.pc.case_airflow_cfm} /> CFM</span></label>
       </div>
       <p class="muted small">Detected for this machine. Power supply losses are heat too; "rest" is what no sensor measures (board, RAM, drives, fans), and doesn't count where the whole computer is measured, like on a Mac. Airflow sets the exhaust air estimate.</p>
     </section>

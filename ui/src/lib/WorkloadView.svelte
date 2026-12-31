@@ -164,12 +164,12 @@
       message = why(e)
     }
   }
-  const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string; min: number; max: number; step: number }[] = [
-    { key: 'cpu_stop_c', label: 'CPU stops at', unit: '°C', min: 40, max: 95, step: 1 },
-    { key: 'gpu_stop_c', label: 'GPU stops at', unit: '°C', min: 40, max: 90, step: 1 },
-    { key: 'drive_stop_c', label: 'Drives stop at', unit: '°C', min: 35, max: 75, step: 1 },
-    { key: 'rearm_drop_c', label: 'Resume when cooler by', unit: '°C', min: 3, max: 30, step: 1 },
-    { key: 'stale_after_s', label: 'Stop if sensors are silent for', unit: 's', min: 2, max: 60, step: 1 },
+  const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string }[] = [
+    { key: 'cpu_stop_c', label: 'CPU stops at', unit: '°C' },
+    { key: 'gpu_stop_c', label: 'GPU stops at', unit: '°C' },
+    { key: 'drive_stop_c', label: 'Drives stop at', unit: '°C' },
+    { key: 'rearm_drop_c', label: 'Resume when cooler by', unit: '°C' },
+    { key: 'stale_after_s', label: 'Stop if sensors are silent for', unit: 's' },
   ]
 </script>
 
@@ -327,7 +327,7 @@
               {#each LIMIT_FIELDS as f (f.key)}
                 <label>
                   <span>{f.label}</span>
-                  <input type="number" min={f.min} max={f.max} step={f.step} bind:value={() => (f.key in typedLimits ? typedLimits[f.key] : limits[f.key]), (v) => (typedLimits[f.key] = v)} />
+                  <input type="number" bind:value={() => (f.key in typedLimits ? typedLimits[f.key] : limits[f.key]), (v) => (typedLimits[f.key] = v)} />
                   <span class="muted">{f.unit}</span>
                 </label>
               {/each}

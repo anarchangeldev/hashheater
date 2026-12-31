@@ -164,10 +164,10 @@
               {#if b.auto_area}
                 <button class="linkish" title="Follows the room size; click to type it yourself" onclick={() => { b.area_m2 = Math.round(resolved[i] * 10) / 10; b.auto_area = false; form.changed() }}>{resolved[i].toFixed(1)} auto</button>
               {:else}
-                <input type="number" min="0" max="500" step="0.1" bind:value={b.area_m2} />
+                <input type="number" step="0.1" bind:value={b.area_m2} />
               {/if}
             </td>
-            <td><input type="number" min="0" max="10" step="0.1" bind:value={b.u_value} /></td>
+            <td><input type="number" step="0.1" bind:value={b.u_value} /></td>
             <td><button class="x" title="Remove" onclick={() => removeBoundary(i)}>✕</button></td>
           </tr>
         {/each}
@@ -210,15 +210,15 @@
   </details>
   <h4>Temperatures behind the surfaces</h4>
   <div class="row">
-    <label>Outdoors <small class="muted">({byWeather ? "from the weather" : `${countOf('outdoor')} surface${countOf('outdoor') === 1 ? '' : 's'}, + air exchange`})</small><span><input type="number" min="-50" max="50" step="0.5" disabled={byWeather} bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
-    <label>Unheated space <small class="muted">({countOf('unheated')} surface{countOf('unheated') === 1 ? '' : 's'})</small><span><input type="number" min="-50" max="50" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
-    <label>Heated rooms <small class="muted">({countOf('heated')} surface{countOf('heated') === 1 ? '' : 's'})</small><span><input type="number" min="-10" max="40" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
+    <label>Outdoors <small class="muted">({byWeather ? "from the weather" : `${countOf('outdoor')} surface${countOf('outdoor') === 1 ? '' : 's'}, + air exchange`})</small><span><input type="number" step="0.5" disabled={byWeather} bind:value={settings.surroundings.outdoor_c} /> °C</span></label>
+    <label>Unheated space <small class="muted">({countOf('unheated')} surface{countOf('unheated') === 1 ? '' : 's'})</small><span><input type="number" step="0.5" bind:value={settings.surroundings.unheated_c} /> °C</span></label>
+    <label>Heated rooms <small class="muted">({countOf('heated')} surface{countOf('heated') === 1 ? '' : 's'})</small><span><input type="number" step="0.5" bind:value={settings.surroundings.heated_c} /> °C</span></label>
   </div>
   <div class="row">
-    <label>Air changes with outdoors <span><input type="number" min="0" max="20" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
+    <label>Air changes with outdoors <span><input type="number" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
   </div>
   <div class="row">
-    <label>Space heater power <span><input type="number" min="0" max="10000" step="50" bind:value={settings.space_heater_w} /> W</span></label>
+    <label>Space heater power <span><input type="number" step="50" bind:value={settings.space_heater_w} /> W</span></label>
   </div>
   <WeatherPlace {live} />
 </section>
