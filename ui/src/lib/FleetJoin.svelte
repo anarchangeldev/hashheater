@@ -20,7 +20,7 @@
   } from './api'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { members }: { members: { name: string; online: boolean; you: boolean }[] } = $props()
+  let { members }: { members: { name: string; you: boolean }[] } = $props()
 
   let links = $state<LinksView | null>(null)
   let joining = $state<JoinState>({ state: 'idle' })
@@ -64,7 +64,7 @@
       refresh()
     }
   }
-  const others = $derived(members.filter((m) => !m.you && m.online))
+  const others = $derived(members.filter((m) => !m.you))
   const spaced = (d: string) => `${d.slice(0, 3)} ${d.slice(3)}`
 </script>
 

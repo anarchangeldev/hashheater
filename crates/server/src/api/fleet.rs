@@ -277,9 +277,8 @@ pub(crate) async fn start_joining(
     if st.joining.busy() {
         return (StatusCode::CONFLICT, "already asking").into_response();
     }
-    let Some(m) = st.fleet.fleet().and_then(|f| f.members().into_iter().find(|m| m.name == b.member && m.online))
-    else {
-        return (StatusCode::NOT_FOUND, "that machine isn't online in the fleet").into_response();
+    let Some(m) = st.fleet.fleet().and_then(|f| f.members().into_iter().find(|m| m.name == b.member)) else {
+        return (StatusCode::NOT_FOUND, "no such machine on this network").into_response();
     };
     let addr = m.host_port();
     tokio::spawn(fleet_join::ask(hub, st.joining.clone(), m.name, addr));

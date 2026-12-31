@@ -545,8 +545,9 @@ pub async fn dial(hub: Arc<Hub>, addr: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keep links to the fleet's members: every 10 s, dial each online member
-/// with a higher id that isn't linked yet.
+/// Keep links to the fleet's members: every 10 s, dial each known member
+/// with a higher id that isn't linked yet, also one that looks offline: on a
+/// weak network the dial may still get through.
 pub fn spawn_dialer(
     hub: Arc<Hub>,
     members: impl Fn() -> Vec<crate::fleet::Member> + Send + 'static,
@@ -580,7 +581,7 @@ pub fn spawn_dialer(
             }
             for m in members() {
                 let Some(id) = m.id.clone() else { continue };
-                if !m.online || id.as_str() <= hub.id() || hub.is_linked(&id) || m.address.is_empty() {
+                if id.as_str() <= hub.id() || hub.is_linked(&id) || m.address.is_empty() {
                     continue;
                 }
                 let addr = m.host_port();
