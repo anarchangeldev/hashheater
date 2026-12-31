@@ -10,6 +10,8 @@
 use crate::fleet_link::Hub;
 use hashheater_core::config::{RoomActivity, RoomConfig};
 use hashheater_core::room::groups::{self, Location};
+use hashheater_core::room::learning::CORRECTED;
+use hashheater_core::room::report::correction_data;
 use hashheater_core::weather::WeatherConfig;
 use hashheater_sync::{room_key, Msg, Now, Out, Replica, Saved, Tick};
 use std::path::PathBuf;
@@ -611,8 +613,8 @@ impl RoomSync {
         let now = Self::now(&mut i);
         i.r.corrected(now);
         let room = room_of(&i.r, self.hub.id());
-        let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
-        let out = i.r.log("room.observed", room.as_deref(), data, now);
+        let data = correction_data(estimated_c, observed_c, None);
+        let out = i.r.log(CORRECTED, room.as_deref(), data, now);
         self.finish(i, out);
     }
 
@@ -930,7 +932,8 @@ pub(crate) mod tests {
     #[test]
     fn what_fits_the_description_is_not_lost_to_what_was_learned_before_it() {
         let (s, ..) = alone();
-        let learned = |offset_c| hashheater_core::config::LearnedOffset { offset_c, weight: 0.0, corrections: 2 };
+        let learned =
+            |offset_c| hashheater_core::config::LearnedOffset { offset_c, corrections: 2, ..Default::default() };
         let (mut room, mut act) = (RoomConfig { learned: learned(1.5), ..Default::default() }, RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
 
@@ -951,13 +954,13 @@ pub(crate) mod tests {
         let (s, ..) = alone();
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, weight: 0.0, corrections: 2 };
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 2, ..Default::default() };
         let warmer = RoomConfig { base_c: room.base_c + 4.0, learned, ..room.clone() };
         let of_warmer: Vec<_> = groups::of(&warmer, act);
 
         others_set(&s, &of_warmer);
         s.step(&mut room, &mut act, 20.0, 0.0, true);
-        assert_eq!((room.base_c, room.learned), (warmer.base_c, learned));
+        assert_eq!((room.base_c, room.learned.offset_c, room.learned.corrections), (warmer.base_c, 1.5, 2));
 
         // Described anew once more; what was learned doesn't fit it any more.
         let shape = groups::of(&RoomConfig { base_c: 12.0, ..room.clone() }, act);
@@ -970,13 +973,13 @@ pub(crate) mod tests {
     #[test]
     fn small_changes_add_up_over_a_restart() {
         let (s, h, dir) = alone();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, weight: 0.0, corrections: 2 };
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 2, ..Default::default() };
         let (mut room, mut act) = (RoomConfig { learned, ..Default::default() }, RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
 
         room.base_c += 0.4;
         s.step(&mut room, &mut act, 20.0, 0.0, true);
-        assert_eq!(room.learned, learned, "still nearly the same room");
+        assert_eq!(room.learned.offset_c, 1.5, "still nearly the same room");
         let s = RoomSync::new(h, dir, "a", "A".into());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
         room.base_c += 0.4;

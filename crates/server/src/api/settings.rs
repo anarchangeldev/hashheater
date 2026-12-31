@@ -23,13 +23,6 @@ pub(crate) fn full_config_json(c: &Config) -> serde_json::Value {
     v
 }
 
-/// What the room learned was learned against `current` and says nothing about
-/// `new`: another description, or another outdoor temperature (the weather's
-/// instead of the setting).
-fn described_anew(current: &Config, new: &Config) -> bool {
-    current.room.description_changed(&new.room) || current.weather.enabled != new.weather.enabled
-}
-
 /// What a saved settings page may change: `new`, with everything that has
 /// a route of its own or is learned kept from `current`.
 pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> Config {
@@ -40,17 +33,17 @@ pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> C
     new.workload.last_mode = current.workload.last_mode;
     // Mining (wallet, miner binary) changes only through /api/workload/mining.
     new.workload.mining = current.workload.mining.clone();
-    // Other machines don't see who folds, who is home or where this
-    // machine is, so they can't change it.
+    // Who is in the room changes through /api/room/activity.
+    new.room.presence = current.room.presence;
+    // Other machines don't see who folds or where this machine is, so they
+    // can't change it.
     if !local {
         new.workload.folding = current.workload.folding.clone();
-        new.room.presence = current.room.presence;
         new.weather = current.weather.clone();
     }
     // What the room learned changes only by learning (reset: PATCH
-    // /api/room), unless the room is now described differently enough
-    // that it was learned against something else.
-    new.room.learned = if described_anew(current, &new) { Default::default() } else { current.room.learned };
+    // /api/room). Whether it still holds is the engine's to say.
+    new.room.learned = current.room.learned;
     // Choosing a room sensor is a setting; its learned offset is not.
     if new.room_sensor.sensor_id == current.room_sensor.sensor_id {
         new.room_sensor = current.room_sensor.clone();
@@ -70,21 +63,13 @@ pub(crate) fn save_page(
     page: impl FnOnce(&Config) -> Result<Config, String>,
 ) -> Response {
     let saved = st.settings.change(|c| {
-        let new = page_settings(c, page(c)?, caller.is_here());
-        let described = described_anew(c, &new);
-        *c = new;
+        *c = page_settings(c, page(c)?, caller.is_here());
 
-        Ok((c.clone(), described))
+        Ok(c.clone())
     });
 
     match saved {
-        Ok((new, described)) => {
-            if described {
-                log_described(st);
-            }
-
-            Json(config_for(&new, caller)).into_response()
-        }
+        Ok(new) => Json(config_for(&new, caller)).into_response(),
         Err(e) => refused(e),
     }
 }
@@ -145,8 +130,8 @@ pub(crate) async fn patch_config(
 
 /// Change only the room fields named in the body, e.g.
 /// `{"target_c": 22.5}` or `{"name": "Office", "away": false}`; everything
-/// else stays as it is now. Who is in the room and what it learned change
-/// only from this machine.
+/// else stays as it is now. What it learned changes only from this machine,
+/// who is in the room only through /api/room/activity.
 pub(crate) async fn patch_room(
     State(st): State<AppState>,
     caller: Caller,
@@ -162,50 +147,23 @@ pub(crate) async fn patch_room(
         let mut room = serde_json::to_value(&c.room).map_err(|e| e.to_string())?;
         // Left out of the file while false, a field all the same.
         room["away"] = c.room.away.into();
-        let mut sets_learned = false;
         for (k, v) in change {
-            let private = k == "presence" || k == "learned";
-            if private && !local {
+            if k == "presence" || (k == "learned" && !local) {
                 continue;
             }
             if room.get(&k).is_none() {
                 return Err(format!("unknown room field: {k}"));
             }
-            sets_learned |= k == "learned";
             room[k] = v;
         }
-        let new: hashheater_core::config::RoomConfig =
-            serde_json::from_value(room).map_err(|e| format!("room: {e}"))?;
-        // Learned against the old description: start over after a real change.
-        let described = !sets_learned && c.room.description_changed(&new);
-        c.room = new;
-        if described {
-            c.room.learned = Default::default();
-        }
+        c.room = serde_json::from_value(room).map_err(|e| format!("room: {e}"))?;
 
-        Ok((RoomDescription::of(&c.room), described))
+        Ok(RoomDescription::of(&c.room))
     });
 
     match saved {
-        Ok((room, described)) => {
-            if described {
-                log_described(&st);
-            }
-
-            Json(room).into_response()
-        }
+        Ok(room) => Json(room).into_response(),
         Err(e) => refused(e),
-    }
-}
-
-/// The room is described differently now: corrections from before don't
-/// say anything about today's model (model-report starts after this).
-pub(crate) fn log_described(st: &AppState) {
-    let Some(store) = &st.store else { return };
-    let ts =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    if let Ok(mut s) = store.lock() {
-        let _ = s.log_described(ts);
     }
 }
 
@@ -222,11 +180,11 @@ pub(crate) async fn observe_room(
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
     }
-    if !(o.temp_c.is_finite() && (-30.0..=50.0).contains(&o.temp_c)) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, "temperature must be between -30 and 50 °C").into_response();
+
+    match st.observation.set(o.temp_c) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
     }
-    st.observation.set(o.temp_c);
-    StatusCode::NO_CONTENT.into_response()
 }
 
 /// This machine's room description, without who is in it. Readable by the
@@ -258,8 +216,8 @@ pub(crate) async fn set_activity(
     if !caller.is_here() && (c.people.is_some() || c.cat.is_some()) {
         return (StatusCode::FORBIDDEN, "who is in the room can only be changed on that machine").into_response();
     }
-    if c.people.is_some_and(|p| p > 20) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, "at most 20 people").into_response();
+    if let Err(why) = (Presence { people: c.people.unwrap_or(0), cat: false }).validate() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
     }
     let now = st.activity.update(|a| {
         if let Some(v) = c.airing {

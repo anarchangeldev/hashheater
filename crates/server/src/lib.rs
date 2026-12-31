@@ -100,7 +100,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use caller::{Caller, OnlyHere};
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
-use hashheater_core::config::{Config, RoomDescription};
+use hashheater_core::config::{Config, Presence, RoomDescription};
 use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::storage::Store;
 use security::Guard;
@@ -626,7 +626,8 @@ mod tests {
             c.workload.mining.gaming.programs = vec!["secret-game.exe".into()];
             c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
             c.fleet.networks = vec!["10.9.8.0/24 via de:ad:be:ef:00:01".into()];
-            c.room.learned = hashheater_core::config::LearnedOffset { offset_c: 4.6271, weight: 0.5, corrections: 7 };
+            c.room.learned =
+                hashheater_core::config::LearnedOffset { offset_c: 4.6271, corrections: 7, ..Default::default() };
             c.weather = hashheater_core::weather::WeatherConfig {
                 enabled: true,
                 label: "Secret-Town".into(),
@@ -875,48 +876,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_machine_cannot_keep_what_the_room_learned_across_a_new_description() {
+    async fn another_machine_cannot_change_what_the_room_learned() {
         use axum::extract::ConnectInfo;
         let state = state_with_snapshot();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.5, corrections: 3 };
-        state.settings.set(|c| c.room.learned = learned).unwrap();
         let app = router(state.clone(), UiSource::None);
-        // Naming "learned" must not switch the reset off for a caller who may not set it.
-        let mut patch = with_token("PATCH", "/api/room", serde_json::json!({ "learned": learned, "base_c": 26.0 }));
+        let change = serde_json::json!({ "learned": { "offset_c": 2.0, "corrections": 3 }, "base_c": 26.0 });
+        let mut patch = with_token("PATCH", "/api/room", change);
         patch.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
 
         let (status, _) = call(app, patch).await;
 
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(state.settings.read(|c| c.room.learned), Default::default());
-    }
-
-    #[tokio::test]
-    async fn a_refused_description_is_not_logged_as_changed() {
-        let mut state = state_with_snapshot();
-        let db = std::env::temp_dir().join(format!("hh-refused-{}.db", rand::random::<u32>()));
-        state.store = Some(Arc::new(Mutex::new(Store::open(&db).unwrap())));
-        let app = router(state.clone(), UiSource::None);
-        let described = || {
-            let store = state.store.as_ref().unwrap().lock().unwrap();
-            store.events_of(hashheater_core::room::learning::DESCRIBED, 0).unwrap().len()
-        };
-        // A different description (base 26 °C), refused for the currency.
-        let mut refused = Config::default();
-        refused.room.base_c = 26.0;
-        refused.electricity.currency = "€".into();
-
-        let put = with_token("PUT", "/api/config", serde_json::to_value(&refused).unwrap());
-        assert_eq!(call(app.clone(), put).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(described(), 0);
-        let patch = with_token("PATCH", "/api/room", serde_json::json!({ "base_c": 26.0, "target_c": 99 }));
-        assert_eq!(call(app.clone(), patch).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(described(), 0);
-
-        let accepted = with_token("PATCH", "/api/room", serde_json::json!({ "base_c": 26.0 }));
-        assert_eq!(call(app, accepted).await.0, StatusCode::OK);
-        assert_eq!(described(), 1);
-        let _ = std::fs::remove_file(db);
+        assert_eq!(state.settings.read(|c| (c.room.base_c, c.room.learned)), (26.0, Default::default()));
     }
 
     #[tokio::test]
@@ -1025,6 +996,26 @@ mod tests {
         assert_eq!(state.settings.get(), before);
 
         assert_eq!(patch(serde_json::json!({ "room": { "target_c": 21.5 } })).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn who_is_in_the_room_is_not_a_setting() {
+        let state = state_with_snapshot();
+        state.activity.update(|a| a.people = 2);
+        let app = router(state.clone(), UiSource::None);
+        let mut page = state.settings.get();
+        page.room.presence.people = 5;
+        let others = json!({ "presence": { "people": 5 } });
+
+        for (method, uri, body) in [
+            ("PUT", "/api/config", serde_json::to_value(&page).unwrap()),
+            ("PATCH", "/api/config", json!({ "room": others })),
+            ("PATCH", "/api/room", others),
+        ] {
+            assert_eq!(call(app.clone(), from("127.0.0.1", with_token(method, uri, body))).await.0, StatusCode::OK);
+            let saved = state.settings.read(|c| c.room.presence.people);
+            assert_eq!((saved, state.activity.get().people), (2, 2), "{method} {uri}: saved as it is now");
+        }
     }
 
     #[tokio::test]
