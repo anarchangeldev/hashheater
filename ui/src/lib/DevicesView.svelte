@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { kindLabel } from './hue'
   import { read, write } from './stored'
   import type { DeviceSample, Snapshot } from './types'
 
   let { snap }: { snap: Snapshot } = $props()
 
-  const KIND: Record<string, string> = { cpu: 'CPU', gpu: 'GPU', board: 'BOARD', storage: 'DISK', computer: 'TOTAL' }
   const ORDER = ['computer', 'cpu', 'gpu', 'board', 'storage']
   const devices = $derived(
     [...snap.devices].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.name.localeCompare(b.name)),
@@ -39,7 +39,7 @@
   {#each devices as d (d.id)}
     <article class="card">
       <div class="head">
-        <span class="kind">{KIND[d.kind] ?? d.kind.toUpperCase()}</span>
+        <span class="kind">{kindLabel(d)}</span>
         <b>{d.name}</b>
         <span class="muted small">{d.id}</span>
       </div>

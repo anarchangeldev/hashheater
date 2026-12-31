@@ -4,7 +4,7 @@ import { load, test } from './testing.mjs'
 
 globalThis.window ??= {}
 
-const { getConfig, observeRoom, setToken, showPassword } = await load('/src/lib/api.ts')
+const { getConfig, getHue, observeRoom, setToken, showPassword } = await load('/src/lib/api.ts')
 
 /** What the page asked for, answered with `status`. */
 async function asked(status, run) {
@@ -37,6 +37,12 @@ await test('a token that is refused is told in one sentence', async () => {
     assert.equal(calls[0].headers.authorization, 'Bearer made-up')
     assert.deepEqual([error.status, error.message], [401, "That isn't this machine's API token. Paste the right one in Settings."])
   }
+})
+
+await test('Hue is read with the token: it says which lamps are lit', async () => {
+  setToken('made-up')
+  const { calls } = await asked(200, getHue)
+  assert.deepEqual([calls[0].url, calls[0].method, calls[0].headers.authorization], ['/api/hue', 'GET', 'Bearer made-up'])
 })
 
 await test('the token goes only where it is needed', async () => {

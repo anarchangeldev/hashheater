@@ -17,6 +17,11 @@
 //! | `PATCH /api/workload/mining` | local + token | change only the parts named |
 //! | `GET /api/workload/mining/status` | – | profitability per profile, active profile, last switch |
 //! | `GET /api/workload/science/status` | – | Folding@home client, units, resources |
+//! | `GET /api/hue` | local + token | Hue bridge: paired, rooms, last reading, error |
+//! | `PATCH /api/hue` | local + token | `{room_id?, enabled?}` |
+//! | `DELETE /api/hue` | local + token | forget the bridge, stop polling |
+//! | `POST /api/hue/discover` | local + token | bridges found over mDNS |
+//! | `POST /api/hue/pair` | local + token | `{address}`: a private IPv4 address |
 //! | `GET /metrics` | – | Prometheus text format |
 //! | `GET /*` | – | dashboard (static files) |
 //!
@@ -33,6 +38,7 @@
 
 mod api {
     pub(crate) mod fleet;
+    pub(crate) mod hue;
     pub(crate) mod records;
     pub(crate) mod settings;
     pub(crate) mod work;
@@ -45,6 +51,7 @@ pub mod engine;
 pub mod fleet;
 pub mod fleet_join;
 pub mod fleet_link;
+pub mod hue;
 pub mod join;
 pub mod lan;
 pub mod link;
@@ -90,7 +97,7 @@ impl UiSource {
     }
 }
 
-use api::{fleet::*, records::*, settings::*, work::*};
+use api::{fleet::*, hue::*, records::*, settings::*, work::*};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -128,6 +135,8 @@ pub struct AppState {
     pub science: Option<hashheater_core::workload::folding::FoldingHandle>,
     /// Outdoor temperature from the weather.
     pub weather: hashheater_core::weather::WeatherHandle,
+    /// The Philips Hue bridge's polling (owned by the engine).
+    pub hue: hue::HueLink,
     /// Encrypted links to the fleet (`None` for simulated instances, which
     /// share the real install's id).
     pub link: Option<Arc<fleet_link::Hub>>,
@@ -172,6 +181,9 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/totals", get(session_totals))
         .route("/api/weather", get(weather_status))
+        .route("/api/hue", get(hue_status).patch(hue_change).delete(hue_forget))
+        .route("/api/hue/discover", post(hue_discover))
+        .route("/api/hue/pair", post(hue_pair))
         .route("/metrics", get(metrics));
 
     let app = match ui {
@@ -255,6 +267,7 @@ mod tests {
     use crate::caller::private_event;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
+    use hashheater_core::config::HueConfig;
     use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
     use hashheater_core::snapshot::Snapshot;
     use hashheater_core::workload::{Mode, Workload, WorkloadKind, WorkloadManager};
@@ -294,6 +307,9 @@ mod tests {
             mining: Default::default(),
             science: None,
             weather: Default::default(),
+            hue: crate::hue::tests::stand_in_link(&Default::default(), |_| {
+                Err(hashheater_core::smart::hue::PairError::PressTheButton)
+            }),
             link: None,
             join_desk: Default::default(),
             joining: Default::default(),
@@ -587,7 +603,7 @@ mod tests {
     #[tokio::test]
     async fn whatever_changes_something_or_tells_a_secret_needs_the_token() {
         let app = router(state_with_snapshot(), UiSource::None);
-        let secret = ["/api/fleet/password"];
+        let secret = ["/api/fleet/password", "/api/hue"];
         let guarded = |(method, path): &(&str, String)| *method != "GET" || secret.contains(&path.as_str());
         let guarded: Vec<_> = routes().into_iter().filter(guarded).collect();
         assert!(guarded.len() > 20, "the routes were found: {}", guarded.len());
@@ -649,6 +665,17 @@ mod tests {
                 latitude: 12.3456,
                 longitude: 65.4321,
             };
+            // A paired Hue bridge, and its thermometer chosen for the room.
+            c.smart.hue = HueConfig {
+                enabled: true,
+                address: Some("192.168.77.77".into()),
+                bridge_id: "001788fffe0b1d9e".into(),
+                key: Some("hue-key-marker".into()),
+                room_id: Some("hue-room-marker".into()),
+                ..Default::default()
+            };
+            c.smart.hue.set_pin([0x5c; 32]);
+            c.room_sensor.sensor_id = Some("hue:sensor-marker".into());
         };
         state.settings.set(private).unwrap();
         {
@@ -666,8 +693,13 @@ mod tests {
         assert!(work.status().stopped.unwrap().reason.contains("someone"), "the marker is in the status");
         state.workload = work.shared();
         let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
-        let snap = simulated(devices, &hub, activity);
+        // The Hue thermometer chosen for the room.
+        let mut devices = devices;
+        devices.push(hue_thermometer("hue:sensor-marker", 19.8765));
+        let config = state.settings.get();
+        let snap = Snapshot::build(0.0, true, devices, hub.statuses(), &config, 20.0, activity, &[], 0.0);
         assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
+        assert!(snap.room.sensor_estimate.is_some(), "the Hue temperature is in the snapshot");
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx);
         state.latest = rx;
@@ -699,6 +731,16 @@ mod tests {
                 "12.3456",
                 "65.4321",
                 "someone",
+                // Philips Hue: the bridge, its thermometer.
+                "hue:",
+                "Hue sensor",
+                "sensor-marker",
+                "19.8765",
+                "192.168.77.77",
+                "001788fffe0b1d9e",
+                "hue-key-marker",
+                "hue-room-marker",
+                "5c5c5c5c",
             ] {
                 assert!(!flat.contains(bad), "{method} {route} shows {bad} to the LAN: {body}");
             }
@@ -903,7 +945,8 @@ mod tests {
             .set(|c| (c.fleet.enabled, c.workload.intensity_pct, c.room.name) = (true, 40.0, "Office".into()))
             .unwrap();
         let app = router(state.clone(), UiSource::None);
-        let patch = |body: serde_json::Value| call(app.clone(), with_token("PATCH", "/api/config", body));
+        let patch =
+            |body: serde_json::Value| call(app.clone(), from("127.0.0.1", with_token("PATCH", "/api/config", body)));
 
         let change = serde_json::json!({
             "room": { "target_c": 21.5, "geometry": { "width_m": 4.0 } },
@@ -1021,6 +1064,253 @@ mod tests {
             let saved = state.settings.read(|c| c.room.presence.people);
             assert_eq!((saved, state.activity.get().people), (2, 2), "{method} {uri}: saved as it is now");
         }
+    }
+
+    fn hue_thermometer(id: &str, temp_c: f64) -> hashheater_core::sensors::DeviceSample {
+        let mut d = hashheater_core::sensors::DeviceSample::new(id, DeviceKind::Board, "Hue sensor");
+        d.temp_c = Some(hashheater_core::sensors::Reading::measured(temp_c));
+
+        d
+    }
+
+    fn paired_hue(c: &mut Config) {
+        c.smart.hue = HueConfig {
+            enabled: true,
+            address: Some("192.168.50.20".into()),
+            bridge_id: "001788fffe00aa01".into(),
+            key: Some("made-up-application-key-0001".into()),
+            room_id: Some("room-made-up-1".into()),
+            ..Default::default()
+        };
+        c.smart.hue.set_pin([7; 32]);
+    }
+
+    #[tokio::test]
+    async fn the_hue_bridge_is_not_a_setting() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let before = state.settings.read(|c| c.smart.clone());
+        let app = router(state.clone(), UiSource::None);
+        let mut page = state.settings.get();
+        page.smart = Default::default();
+        let theirs = json!({ "hue": { "enabled": false, "address": "192.168.50.99", "key": "another-key" } });
+
+        for (from_where, method, body) in [
+            ("127.0.0.1", "PUT", serde_json::to_value(&page).unwrap()),
+            ("127.0.0.1", "PATCH", json!({ "smart": theirs })),
+            ("192.168.1.30", "PUT", serde_json::to_value(&page).unwrap()),
+        ] {
+            let (status, body) = call(app.clone(), from(from_where, with_token(method, "/api/config", body))).await;
+            assert_eq!(status, StatusCode::OK, "{method} from {from_where}: {body}");
+            assert_eq!(state.settings.read(|c| c.smart.clone()), before, "{method} from {from_where}: kept as it is");
+        }
+        let (status, _) =
+            call(app, from("192.168.1.30", with_token("PATCH", "/api/config", json!({ "smart": theirs })))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "said out loud to another machine");
+    }
+
+    #[tokio::test]
+    async fn the_room_sensor_is_chosen_only_on_its_own_machine() {
+        // Answered alike whatever is chosen: else it told that a Hue bridge is paired.
+        for chosen in [None, Some("hue:sensor-made-up"), Some("lpc/0/temperature/1")] {
+            let state = state_with_snapshot();
+            state.settings.set(|c| c.room_sensor.sensor_id = chosen.map(Into::into)).unwrap();
+            let app = router(state.clone(), UiSource::None);
+            let theirs = json!({ "room_sensor": { "sensor_id": "lpc/0/temperature/2" } });
+
+            let (put, _) =
+                call(app.clone(), from("192.168.1.30", with_token("PUT", "/api/config", theirs.clone()))).await;
+            let (patch, _) = call(app, from("192.168.1.30", with_token("PATCH", "/api/config", theirs))).await;
+
+            assert_eq!((put, patch), (StatusCode::OK, StatusCode::FORBIDDEN), "{chosen:?}");
+            assert_eq!(state.settings.read(|c| c.room_sensor.sensor_id.clone()).as_deref(), chosen);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_history_of_a_hue_thermometer_is_this_machines_alone() {
+        let app = router(state_with_snapshot(), UiSource::None);
+        let ask =
+            |who| call(app.clone(), from(who, with_token("GET", "/api/history?series=hue:sensor-made-up", json!({}))));
+
+        assert_eq!(ask("192.168.1.30").await.0, StatusCode::FORBIDDEN);
+        assert_ne!(ask("127.0.0.1").await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_hue_key_and_certificate_are_in_no_answer_about_the_config() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let page = serde_json::to_value(state.settings.get()).unwrap();
+        let mut no_token = with_token("GET", "/api/config", json!({}));
+        no_token.headers_mut().remove("authorization");
+
+        for (what, request) in [
+            ("GET without the token", no_token),
+            ("GET with the token", with_token("GET", "/api/config", json!({}))),
+            ("PUT", with_token("PUT", "/api/config", page)),
+            ("PATCH", with_token("PATCH", "/api/config", json!({ "room": { "target_c": 21.5 } }))),
+        ] {
+            let (status, body) = call(app.clone(), from("127.0.0.1", request)).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            assert!(!body.contains("made-up-application-key") && !body.contains("0707070707"), "{what}: {body}");
+        }
+        assert!(state.settings.read(|c| c.smart.hue.paired()), "kept all the same");
+    }
+
+    #[tokio::test]
+    async fn another_machine_leaves_the_hue_thermometer_chosen() {
+        let state = state_with_snapshot();
+        state.settings.set(|c| c.room_sensor.sensor_id = Some("hue:sensor-made-up".into())).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let (_, seen) = call(app.clone(), from("192.168.1.30", with_token("GET", "/api/config", json!({})))).await;
+        let mut theirs: Config = serde_json::from_str(&seen).unwrap();
+        theirs.room.target_c = 21.5;
+
+        let (status, body) =
+            call(app, from("192.168.1.30", with_token("PUT", "/api/config", serde_json::to_value(&theirs).unwrap())))
+                .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let now = state.settings.read(|c| (c.room.target_c, c.room_sensor.sensor_id.clone()));
+        assert_eq!(now, (21.5, Some("hue:sensor-made-up".into())));
+    }
+
+    const HUE_ROUTES: [(&str, &str); 5] = [
+        ("GET", "/api/hue"),
+        ("PATCH", "/api/hue"),
+        ("DELETE", "/api/hue"),
+        ("POST", "/api/hue/discover"),
+        ("POST", "/api/hue/pair"),
+    ];
+
+    #[tokio::test]
+    async fn hue_is_this_machines_alone_and_every_request_needs_the_token() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let listed = routes();
+
+        for (method, uri) in HUE_ROUTES {
+            assert!(listed.contains(&(method, uri.to_string())), "{method} {uri} is a route");
+            let (status, _) = call(app.clone(), from("192.168.1.30", with_token(method, uri, json!({})))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri} from another machine");
+            let mut no_token = with_token(method, uri, json!({}));
+            no_token.headers_mut().remove("authorization");
+            let (status, _) = call(app.clone(), from("127.0.0.1", no_token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri} without the token");
+        }
+        let (status, body) = call(app, from("127.0.0.1", with_token("GET", "/api/hue", json!({})))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let shown: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((shown["paired"].clone(), shown["address"].clone()), (json!(true), json!("192.168.50.20")));
+        assert!(!body.contains("made-up-application-key") && !body.contains("0707"), "no secrets: {body}");
+    }
+
+    #[tokio::test]
+    async fn pairing_asks_only_a_private_ipv4_address() {
+        use hashheater_core::smart::hue::{Key, PairError};
+        let mut state = state_with_snapshot();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let answer = Arc::new(Mutex::new(Err(PairError::PressTheButton)));
+        let (seen, said) = (asked.clone(), answer.clone());
+        let bridge = crate::hue::tests::StandIn::default();
+        state.hue = crate::hue::tests::stand_in_link(&bridge, move |address| {
+            seen.lock().unwrap().push(address.to_string());
+            said.lock().unwrap().clone()
+        });
+        let app = router(state.clone(), UiSource::None);
+        let pair = |address: &str| {
+            call(app.clone(), from("127.0.0.1", with_token("POST", "/api/hue/pair", json!({ "address": address }))))
+        };
+
+        for refused in ["8.8.8.8", "bridge.local", "philips-hue", "127.0.0.1", "fe80::1", "192.168.50.300", ""] {
+            let (status, body) = pair(refused).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}: {body}");
+        }
+        assert_eq!(asked.lock().unwrap().len(), 0, "nothing was sent anywhere");
+
+        for (why, says) in [
+            (PairError::PressTheButton, "press the link button on the bridge, then pair again"),
+            (PairError::TooOld, "this Hue bridge is too old (no API v2); update its firmware"),
+            (PairError::NotABridge, "that address doesn't answer like a Hue bridge"),
+        ] {
+            *answer.lock().unwrap() = Err(why);
+            let (status, body) = pair("192.168.50.20").await;
+            assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, says));
+        }
+        assert!(!state.settings.read(|c| c.smart.hue.paired()));
+
+        let key = Key::new("made-up-application-key-0002");
+        *answer.lock().unwrap() = Ok(crate::hue::Paired { key, pin: [9; 32], bridge_id: "001788fffe00bb02".into() });
+        let (status, body) = pair(" 192.168.50.21 ").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains("made-up-application-key"), "{body}");
+        let hue = state.settings.read(|c| c.smart.hue.clone());
+        assert_eq!(
+            (hue.address.as_deref(), hue.key.as_deref()),
+            (Some("192.168.50.21"), Some("made-up-application-key-0002"))
+        );
+        assert_eq!((hue.pin(), hue.bridge_id.as_str(), hue.enabled), (Some([9; 32]), "001788fffe00bb02", true));
+        assert!(
+            crate::hue::tests::until(|| bridge.maps.load(std::sync::atomic::Ordering::SeqCst) == 1),
+            "polling, rooms first"
+        );
+        assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some("192.168.50.21"));
+    }
+
+    #[tokio::test]
+    async fn a_bridge_id_that_makes_no_sense_does_not_undo_a_pairing() {
+        use hashheater_core::smart::hue::Key;
+        let mut state = state_with_snapshot();
+        state.hue = crate::hue::tests::stand_in_link(&Default::default(), |_| {
+            let key = Key::new("made-up-application-key-0004");
+            Ok(crate::hue::Paired { key, pin: [9; 32], bridge_id: "not an id, with spaces".into() })
+        });
+        let app = router(state.clone(), UiSource::None);
+
+        let request = with_token("POST", "/api/hue/pair", json!({ "address": "192.168.50.22" }));
+        let (status, body) = call(app, from("127.0.0.1", request)).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hue = state.settings.read(|c| c.smart.hue.clone());
+        assert_eq!((hue.paired(), hue.bridge_id.as_str()), (true, ""), "kept, without the id");
+    }
+
+    #[tokio::test]
+    async fn the_hue_room_and_the_switch_change_through_its_route() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        assert!(state.hue.start(&state.settings));
+        let app = router(state.clone(), UiSource::None);
+        let patch = |body| call(app.clone(), from("127.0.0.1", with_token("PATCH", "/api/hue", body)));
+
+        assert_eq!(patch(json!({ "room_id": "room-2" })).await.0, StatusCode::OK);
+        assert_eq!(state.settings.read(|c| c.smart.hue.room_id.clone()), Some("room-2".into()));
+        assert_eq!(patch(json!({ "room_id": "not a room id" })).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(state.settings.read(|c| c.smart.hue.room_id.clone()), Some("room-2".into()));
+
+        assert_eq!(patch(json!({ "enabled": false })).await.0, StatusCode::OK);
+        assert!(crate::hue::tests::until(|| !state.hue.is_running()), "off: not asked any more");
+        assert_eq!(patch(json!({ "enabled": true })).await.0, StatusCode::OK);
+        assert!(state.hue.is_running());
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_bridge_stops_polling() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        assert!(state.hue.start(&state.settings));
+        let app = router(state.clone(), UiSource::None);
+
+        let (status, body) = call(app, from("127.0.0.1", with_token("DELETE", "/api/hue", json!({})))).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(state.settings.read(|c| c.smart.hue.clone()), HueConfig::default());
+        assert!(crate::hue::tests::until(|| !state.hue.is_running()));
+        assert!(state.hue.polled().seen.is_none());
     }
 
     #[tokio::test]

@@ -2,6 +2,8 @@
   // The room: its size, what is around it, and how its temperature is known.
   import { patchRoom, why } from './api'
   import CopyRoom from './CopyRoom.svelte'
+  import { roomThermometers } from './hue'
+  import HueCard from './HueCard.svelte'
   import { form } from './form.svelte'
   import { usesSurfaces } from './room'
   import RoomSurfaces from './RoomSurfaces.svelte'
@@ -16,14 +18,16 @@
     { id: 'temps', label: 'Temperatures' },
     { id: 'walls', label: 'Walls' },
     { id: 'sensor', label: 'Sensor' },
+    { id: 'hue', label: 'Hue' },
   ]
   const EDITS: (keyof Settings)[] = ['room', 'room_name', 'room_away', 'insulation', 'construction', 'base_c', 'target_c', 'boundaries', 'surroundings', 'space_heater_w', 'room_sensor_id']
 
   const volume = $derived(settings.room.width_m * settings.room.length_m * settings.room.height_m)
 
-  /** Temperature sensors that could stand in for the room (not CPU/GPU dies). */
-  const sensorChoices = $derived(
-    (snap?.devices ?? [])
+  /** Temperature sensors that could stand in for the room (not CPU/GPU dies), a Hue thermometer first. */
+  const sensorChoices = $derived([
+    ...roomThermometers(snap?.devices ?? []),
+    ...(snap?.devices ?? [])
       .filter((d) => d.kind === 'board' || d.kind === 'storage')
       .flatMap((d) =>
         (d.sensors ?? [])
@@ -31,7 +35,10 @@
           .map((s) => ({ id: s.id, label: `${s.label} · ${d.name}`, value: s.value })),
       )
       .sort((a, b) => a.value - b.value),
-  )
+  ])
+
+  /** Chosen, but unplugged or silent: it stays the choice until another one is made. */
+  const sensorMissing = $derived(!!snap && !!settings.room_sensor_id && !sensorChoices.some((c) => c.id === settings.room_sensor_id))
 
   // What corrections taught the room (local only). From the live numbers: the
   // answer to a save can still hold what is about to be started over.
@@ -138,14 +145,18 @@
           {#each sensorChoices as c (c.id)}
             <option value={c.id}>{c.label} — {c.value.toFixed(1)} °C now</option>
           {/each}
+          {#if sensorMissing}<option value={settings.room_sensor_id}>{settings.room_sensor_id} — not there right now</option>{/if}
         </select>
       </label>
     </div>
-    {#if !sensorChoices.length}<p class="muted small">No board or drive sensors found. On Windows, run LibreHardwareMonitor with its web server on.</p>{/if}
+    {#if sensorMissing}<p class="warn small">The chosen sensor gives no reading right now. The room is estimated without it; the choice and its calibration stay.</p>{/if}
+    {#if !sensorChoices.length}<p class="muted small">No board or drive sensors found. On Windows, run LibreHardwareMonitor with its web server on. A Philips Hue thermometer (below) can do too.</p>{/if}
     {#if snap?.room.sensor_estimate}
       <p class="muted small">{snap.room.sensor_estimate.calibrations ? `Calibrated ${snap.room.sensor_estimate.calibrations}× — reads ${(snap.room.sensor_estimate.sensor_c - (snap.room.sensor_estimate.room_c ?? 0)).toFixed(1)} °C above the room.` : 'Not calibrated yet — use 📍 Correct on the Heater page once you know the real temperature.'}</p>
     {/if}
   </section>
+
+  <HueCard {live} />
 </fieldset>
 </SettingsForm>
 

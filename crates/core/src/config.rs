@@ -180,10 +180,33 @@ pub struct RoomActivity {
     pub cat: bool,
 }
 
+/// What the smart home tells this machine's room model right now. Never
+/// shared: the model built for others goes without it, as it goes without
+/// who was entered.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Hints {
+    /// A lamp is lit: somebody is probably in the room.
+    pub somebody: bool,
+}
+
+impl Hints {
+    /// The activity the model steps with here: at least one person while
+    /// a lamp hints somebody is in. Who was entered stays as it is.
+    pub fn activity(self, typed: RoomActivity) -> RoomActivity {
+        RoomActivity { people: typed.people.max(u8::from(self.somebody)), ..typed }
+    }
+
+    /// Nothing hinted.
+    pub fn none(&self) -> bool {
+        !self.somebody
+    }
+}
+
 /// One extra heat source currently counted by the model.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HeatSource {
-    /// "space_heater", "people", "cat", "fleet" (other machines in the room)
+    /// "space_heater", "people", "cat", "fleet" (other machines in the
+    /// room), "lights" (lamps lit, from a Hue bridge)
     pub source: &'static str,
     pub watts: f64,
 }
@@ -297,6 +320,12 @@ impl RoomConfig {
         t
     }
 
+    /// The room model this machine steps with: [`RoomConfig::thermal`]
+    /// with what the smart home hints (somebody in).
+    pub fn thermal_here(&self, activity: RoomActivity, hints: Hints) -> Thermal {
+        self.thermal(hints.activity(activity))
+    }
+
     /// What the description comes down to, for telling two of them apart.
     pub fn described(&self) -> Described {
         let thermal = self.thermal_described(RoomActivity::default());
@@ -378,6 +407,96 @@ impl RoomSensorConfig {
     }
 }
 
+/// Smart-home devices that tell the room model something.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SmartConfig {
+    pub hue: HueConfig,
+}
+
+/// A Philips Hue bridge (see [`crate::smart::hue`]). This machine's alone:
+/// cleared whole for other machines, and changed only through `/api/hue`.
+/// A file from before still loads: the lamps' watts it may hold are left out.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HueConfig {
+    /// Poll the bridge (once it is paired).
+    pub enabled: bool,
+    /// The bridge's private IPv4 address (never one outside the home network).
+    pub address: Option<String>,
+    /// The id the bridge gave itself, e.g. `001788fffe123456`.
+    pub bridge_id: String,
+    /// The application key the bridge handed out at pairing. A secret.
+    pub key: Option<String>,
+    /// SHA-256 of the bridge's certificate, hex, pinned at pairing. A secret.
+    pub cert_sha256: Option<String>,
+    /// The Hue room whose lamps and thermometer count.
+    pub room_id: Option<String>,
+}
+
+impl std::fmt::Debug for HueConfig {
+    /// The key and the certificate's hash show as `<redacted>`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |v: &Option<String>| v.as_ref().map(|_| "<redacted>");
+        f.debug_struct("HueConfig")
+            .field("enabled", &self.enabled)
+            .field("address", &self.address)
+            .field("bridge_id", &self.bridge_id)
+            .field("key", &redacted(&self.key))
+            .field("cert_sha256", &redacted(&self.cert_sha256))
+            .field("room_id", &self.room_id)
+            .finish()
+    }
+}
+
+impl HueConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let plain = |s: &str, max: usize| s.len() <= max && s.chars().all(|c| c.is_ascii_graphic());
+        if !self.address.as_deref().is_none_or(|a| a.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_private())) {
+            return Err("the Hue bridge address must be a private IPv4 address".into());
+        }
+        if !plain(&self.bridge_id, 32) || !self.room_id.as_deref().is_none_or(|r| plain(r, 64)) {
+            return Err("the Hue bridge or room id makes no sense".into());
+        }
+        if !self.key.as_deref().is_none_or(|k| plain(k, 128)) {
+            return Err("the Hue key makes no sense".into());
+        }
+        if self.cert_sha256.is_some() && self.pin().is_none() {
+            return Err("the Hue bridge's certificate hash makes no sense".into());
+        }
+
+        Ok(())
+    }
+
+    /// Paired: an address, a key and a pinned certificate.
+    pub fn paired(&self) -> bool {
+        self.address.is_some() && self.key.is_some() && self.pin().is_some()
+    }
+
+    /// The pinned certificate hash.
+    pub fn pin(&self) -> Option<[u8; 32]> {
+        let hex = self.cert_sha256.as_deref()?;
+        if hex.len() != 64 || !hex.is_ascii() {
+            return None;
+        }
+        let mut pin = [0u8; 32];
+        for (i, b) in pin.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+
+        Some(pin)
+    }
+
+    pub fn set_pin(&mut self, pin: [u8; 32]) {
+        self.cert_sha256 = Some(pin.iter().map(|b| format!("{b:02x}")).collect());
+    }
+
+    /// Pairing and room forgotten.
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FleetConfig {
@@ -400,6 +519,8 @@ pub struct Config {
     pub workload: crate::workload::WorkloadConfig,
     /// Outdoor temperature from the weather (off until a place is set).
     pub weather: crate::weather::WeatherConfig,
+    /// Smart-home devices (a Philips Hue bridge). This machine's alone.
+    pub smart: SmartConfig,
 }
 
 /// (what it is, value, lowest, highest)
@@ -416,7 +537,7 @@ fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
 /// to its default. Checking and repairing both go through this list.
 type Part = (&'static str, fn(&Config) -> Result<(), String>, fn(&mut Config));
 
-const PARTS: [Part; 10] = [
+const PARTS: [Part; 11] = [
     ("guard limits", |c| c.workload.guard.validate(), |c| c.workload.guard = Default::default()),
     ("Folding@home", |c| c.workload.folding.validate(), |c| c.workload.folding = Default::default()),
     ("mining", |c| c.workload.mining.validate(), |c| c.workload.mining = Default::default()),
@@ -430,6 +551,7 @@ const PARTS: [Part; 10] = [
         },
     ),
     ("weather", |c| c.weather.validate(), |c| c.weather = Default::default()),
+    ("Philips Hue", |c| c.smart.hue.validate(), |c| c.smart.hue = Default::default()),
     ("what the room learned", |c| c.room.learned.validate(), |c| c.room.learned = Default::default()),
     ("who is in the room", |c| c.room.presence.validate(), |c| c.room.presence = Default::default()),
     ("room", |c| c.room.validate(), |c| c.room = Default::default()),
@@ -736,6 +858,69 @@ mod tests {
         assert_eq!((c.room.name.as_str(), c.room.presence.people), ("Office", 0));
         c.room.presence.people = Presence::MAX_PEOPLE;
         assert_eq!(c.validate(), Ok(()));
+    }
+
+    fn paired_hue() -> HueConfig {
+        let mut hue = HueConfig {
+            enabled: true,
+            address: Some("192.168.50.20".into()),
+            bridge_id: "001788fffe00aa01".into(),
+            key: Some("made-up-application-key-0001".into()),
+            room_id: Some("room-made-up-1".into()),
+            ..Default::default()
+        };
+        hue.set_pin([0xab; 32]);
+
+        hue
+    }
+
+    #[test]
+    fn the_hue_key_and_certificate_never_show_in_debug() {
+        let shown = format!("{:?}", Config { smart: SmartConfig { hue: paired_hue() }, ..Default::default() });
+
+        assert!(!shown.contains("made-up-application-key") && !shown.contains("abab"), "{shown}");
+        assert!(shown.contains("192.168.50.20"), "the rest shows: {shown}");
+    }
+
+    #[test]
+    fn the_pinned_certificate_is_kept_as_hex() {
+        let hue = paired_hue();
+
+        assert_eq!(hue.cert_sha256.as_deref(), Some("ab".repeat(32).as_str()));
+        assert_eq!((hue.pin(), hue.paired()), (Some([0xab; 32]), true));
+        assert!(!HueConfig { cert_sha256: Some("zz".repeat(32)), ..paired_hue() }.paired());
+    }
+
+    #[test]
+    fn a_nonsense_hue_part_costs_only_the_hue_part() {
+        for broken in [
+            HueConfig { bridge_id: "not an id".into(), ..paired_hue() },
+            HueConfig { cert_sha256: Some("not hex".into()), ..paired_hue() },
+            HueConfig { address: Some("bridge.example".into()), ..paired_hue() },
+            HueConfig { address: Some("8.8.8.8".into()), ..paired_hue() },
+        ] {
+            let mut c = Config { smart: SmartConfig { hue: broken.clone() }, ..Default::default() };
+            c.room.name = "Office".into();
+            assert!(c.validate().is_err(), "{broken:?}");
+
+            assert_eq!(c.repair(), ["Philips Hue"]);
+
+            assert_eq!((c.room.name.as_str(), c.smart.hue.clone()), ("Office", HueConfig::default()));
+        }
+        let mut fine = Config { smart: SmartConfig { hue: paired_hue() }, ..Default::default() };
+        assert_eq!(fine.repair(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_hue_part_from_before_still_loads_without_the_lamp_watts() {
+        let old =
+            r#"{"room":{"name":"Office"},"smart":{"hue":{"enabled":true,"room_id":"room-made-up-1","lamp_w":9.0}}}"#;
+
+        let mut c: Config = serde_json::from_str(old).unwrap();
+
+        assert_eq!(c.repair(), Vec::<&str>::new());
+        assert_eq!((c.smart.hue.enabled, c.smart.hue.room_id.as_deref()), (true, Some("room-made-up-1")));
+        assert!(!serde_json::to_string(&c).unwrap().contains("lamp_w"), "and is not written back");
     }
 
     #[test]

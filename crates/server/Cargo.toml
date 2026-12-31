@@ -18,7 +18,8 @@ rust-embed = { version = "8", features = ["mime-guess"], optional = true }
 gethostname = "1"
 if-addrs = "0.13"
 mdns-sd = "0.13"
-ureq = { version = "3", default-features = false, features = ["json"] }
+# ~3.6 like hashheater-core: its Hue connector uses ureq's unversioned transport API, which may change in minor releases.
+ureq = { version = "~3.6", default-features = false, features = ["json"] }
 anyhow = "1"
 argon2 = "0.6"
 snow = "0.10.3"

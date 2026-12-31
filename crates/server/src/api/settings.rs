@@ -6,9 +6,14 @@ pub(crate) async fn get_config(State(st): State<AppState>, caller: Caller) -> Re
     Json(config_for(&st.settings.get(), caller)).into_response()
 }
 
-/// The settings as `caller` may see them.
+/// The settings as `caller` may see them. The Hue bridge's key and pinned
+/// certificate are in no answer, for anyone: they are kept in the file
+/// only (a saved page keeps them, see [`page_settings`]).
 pub(crate) fn config_for(c: &Config, caller: Caller) -> serde_json::Value {
-    full_config_json(&caller.sees(c.clone()))
+    let mut c = caller.sees(c.clone());
+    (c.smart.hue.key, c.smart.hue.cert_sha256) = (None, None);
+
+    full_config_json(&c)
 }
 
 /// The config file leaves out heat values that equal the detected defaults;
@@ -35,9 +40,13 @@ pub(crate) fn page_settings(current: &Config, mut new: Config, local: bool) -> C
     new.workload.mining = current.workload.mining.clone();
     // Who is in the room changes through /api/room/activity.
     new.room.presence = current.room.presence;
-    // Other machines don't see who folds or where this machine is, so they
-    // can't change it.
+    // The Hue bridge changes only through /api/hue.
+    new.smart = current.smart.clone();
+    // Other machines don't see who folds, where this machine is or that a
+    // Hue thermometer is the room sensor, so they can't change it. Whichever
+    // sensor it is: refusing only a Hue one would tell that there is a bridge.
     if !local {
+        new.room_sensor = current.room_sensor.clone();
         new.workload.folding = current.workload.folding.clone();
         new.weather = current.weather.clone();
     }
@@ -116,10 +125,11 @@ pub(crate) async fn patch_config(
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
     // Said out loud, where a whole saved page would quietly keep them.
-    let private = ["/weather", "/workload/folding", "/room/presence"];
+    let private = ["/weather", "/workload/folding", "/room/presence", "/room_sensor", "/smart"];
     let change = serde_json::Value::from(change);
     if !caller.is_here() && private.iter().any(|path| change.pointer(path).is_some()) {
-        let why = "the weather place, who folds and who is in the room can only be changed on that machine";
+        let why =
+            "the weather place, who folds, who is in the room, the room sensor and the Hue bridge can only be changed on that machine";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
 

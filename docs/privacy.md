@@ -30,6 +30,13 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
 - who is in the room: the number of people and the cat, their heat
   sources, their share of `other_heat_w`, the `room.people` / `room.cat.*`
   events and the `people` / `cat` fields in other events
+- anything of a Philips Hue bridge: whether one is paired, its address, key
+  and certificate, its thermometer (also as the room sensor, and its
+  history), the lamps lit, and the hint that somebody is home
+
+The room temperature others see is the model's, so the heat of people is in it:
+of those typed in, and of the one person a lit lamp stands for. Hidden is who
+and what, not that warmth.
 
 Visible: Folding@home user, team and work units (project, run/clone/gen),
 mining profiles, pools, workers and earnings, the price per kWh and what
@@ -75,6 +82,9 @@ server of its own and sends no statistics. These are all the requests it makes:
   your currency.
 - **Kryptex account** (off by default, on its own switch): asks Kryptex for
   the workers and balance of your account, so it sends the account id.
+
+A Philips Hue bridge (off until paired) is asked on the home network only: at
+the private address you give or that mDNS finds, never through Philips' cloud.
 
 Like any request, they show your public IP address to that service. The miner,
 an earnings script of yours and the Folding@home client are programs of their
