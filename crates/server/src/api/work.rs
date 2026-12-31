@@ -138,6 +138,7 @@ pub(crate) async fn workload_status(State(st): State<AppState>, caller: Caller) 
 /// remembered; the mode is not (after a restart heating is off).
 pub(crate) async fn set_workload(
     State(st): State<AppState>,
+    caller: Caller,
     headers: HeaderMap,
     Json(c): Json<WorkloadChange>,
 ) -> Response {
@@ -146,7 +147,7 @@ pub(crate) async fn set_workload(
     }
 
     match engine::set_workload(&st.workload, &st.settings, c.mode, c.intensity_pct) {
-        Ok(status) => Json(status).into_response(),
+        Ok(status) => caller.json(status),
         Err(why) => (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),
     }
 }

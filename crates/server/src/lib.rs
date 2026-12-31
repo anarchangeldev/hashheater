@@ -29,7 +29,7 @@
 //! seen. What that means for each kind of answer is written once, in
 //! `caller.rs`: a route answers through its `Caller` (`caller.json(..)`,
 //! `caller.sees(..)`), and `lan_peers_see_nothing_private_anywhere` walks
-//! every GET route.
+//! every route.
 
 mod api {
     pub(crate) mod fleet;
@@ -255,8 +255,10 @@ mod tests {
     use crate::caller::private_event;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
-    use hashheater_core::sensors::SensorHub;
+    use hashheater_core::sensors::{Availability, DeviceKind, SensorHub};
+    use hashheater_core::workload::{Mode, Workload, WorkloadKind, WorkloadManager};
     use http_body_util::BodyExt;
+    use serde_json::json;
     use tower::ServiceExt;
 
     fn state_with_snapshot() -> AppState {
@@ -548,32 +550,72 @@ mod tests {
         (status, String::from_utf8_lossy(&body).into_owned())
     }
 
-    /// Every GET route, as a LAN peer: nothing private in any of them.
-    /// Every GET route of [`router`], read from its source, so that a new one
-    /// can't be forgotten here.
-    fn get_routes() -> Vec<String> {
+    /// Every route of [`router`] with its methods, read from its source, so
+    /// that a new one can't be forgotten here.
+    fn routes() -> Vec<(&'static str, String)> {
         let source = include_str!("lib.rs").split("#[cfg(test)]").next().unwrap();
         assert_eq!(
             source.matches(".route(").count(),
             source.matches(".route(\"").count(),
             "a route written another way"
         );
-        source
-            .split(".route(\"")
-            .skip(1)
-            .filter_map(|r| r.split_once("\", get("))
-            .filter(|(path, _)| !path.contains('"'))
-            .map(|(path, _)| match path {
+        let mut routes = Vec::new();
+        for route in source.split(".route(\"").skip(1) {
+            let (path, handlers) = route.lines().next().unwrap().split_once('"').unwrap();
+            let path = match path {
                 "/api/history" => "/api/history?series=heat_w".into(),
                 "/api/sessions/totals" => "/api/sessions/totals?mode=mining".into(),
-                _ => path.replace("{name}", "machine"),
-            })
-            .collect()
+                _ => path.replace("{name}", "machine").replace(['{', '}'], ""),
+            };
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                if handlers.contains(&format!("{}(", method.to_lowercase())) {
+                    routes.push((method, path.clone()));
+                }
+            }
+        }
+
+        routes
+    }
+
+    fn from(address: &str, mut r: HttpRequest<Body>) -> HttpRequest<Body> {
+        let address = format!("{address}:50000").parse::<std::net::SocketAddr>().unwrap();
+        r.extensions_mut().insert(axum::extract::ConnectInfo(address));
+
+        r
+    }
+
+    /// Work that never starts, and says so with a path in it.
+    struct NeverStarts;
+
+    impl Workload for NeverStarts {
+        fn kind(&self) -> WorkloadKind {
+            WorkloadKind::CpuHeat
+        }
+        fn label(&self) -> String {
+            "never".into()
+        }
+        fn availability(&self) -> Availability {
+            Availability::Available
+        }
+        fn heats(&self) -> &'static [DeviceKind] {
+            &[DeviceKind::Cpu]
+        }
+        fn start(&mut self, _: f64, _: std::time::Instant) -> anyhow::Result<()> {
+            anyhow::bail!("no such file: /home/someone/miner")
+        }
+        fn set_intensity(&mut self, _: f64) {}
+        fn renew(&mut self, _: std::time::Instant) {}
+        fn stop(&mut self) {}
+        fn running(&self) -> bool {
+            false
+        }
+        fn effective(&self) -> f64 {
+            0.0
+        }
     }
 
     #[tokio::test]
     async fn lan_peers_see_nothing_private_anywhere() {
-        use axum::extract::ConnectInfo;
         let mut state = state_with_snapshot();
         let private = |c: &mut Config| {
             c.workload.folding.user = "folder-me".into();
@@ -602,6 +644,11 @@ mod tests {
         }
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
+        let mut work = WorkloadManager::new(Box::new(NeverStarts), &Default::default());
+        work.set(Some(Mode::Heat), None, 0.0).unwrap();
+        work.tick(&devices, None, &Default::default(), std::time::Instant::now(), 0.0);
+        assert!(work.status().stopped.unwrap().reason.contains("someone"), "the marker is in the status");
+        state.workload = work.shared();
         let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
         let snap = hashheater_core::snapshot::Snapshot::build(
             0.0,
@@ -625,12 +672,13 @@ mod tests {
         state.link = Some(hub);
         let password = password.display();
         let app = router(state, UiSource::None);
-        let routes = get_routes();
-        assert!(routes.len() > 15 && routes.iter().any(|r| r == "/api/snapshot"), "{routes:?}");
-        for route in &routes {
-            let mut r = HttpRequest::get(route).header("host", "localhost").body(Body::empty()).unwrap();
-            r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
-            let (_, body) = call(app.clone(), r).await;
+        let routes = routes();
+        assert!(routes.len() > 30 && routes.contains(&("GET", "/api/snapshot".into())), "{routes:?}");
+        for (method, route) in &routes {
+            let (status, body) = call(app.clone(), from("192.168.1.30", with_token(method, route, json!({})))).await;
+            if ["/api/room/activity", "/api/workload", "/api/config"].contains(&route.as_str()) {
+                assert_eq!(status, StatusCode::OK, "{method} {route}: {body}");
+            }
             let flat = body.replace(' ', "");
             for bad in [
                 password.as_str(),
@@ -644,8 +692,9 @@ mod tests {
                 "Secret-Town",
                 "12.3456",
                 "65.4321",
+                "someone",
             ] {
-                assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
+                assert!(!flat.contains(bad), "{method} {route} shows {bad} to the LAN: {body}");
             }
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -786,6 +835,26 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn who_is_in_the_room_is_set_only_on_that_machine() {
+        let state = state_with_snapshot();
+        state.activity.update(|a| a.people = 2);
+        let app = router(state.clone(), UiSource::None);
+        let set =
+            |address: &str, body| call(app.clone(), from(address, with_token("POST", "/api/room/activity", body)));
+        let now = || state.activity.get();
+
+        for body in [json!({ "people": 1, "airing": true }), json!({ "cat": true })] {
+            assert_eq!(set("192.168.1.30", body).await.0, StatusCode::FORBIDDEN);
+        }
+        assert_eq!((now().people, now().cat, now().airing), (2, false, false), "nothing of a refused change");
+
+        assert_eq!(set("192.168.1.30", json!({ "airing": true })).await.0, StatusCode::OK);
+        assert_eq!((now().people, now().airing), (2, true));
+        assert_eq!(set("127.0.0.1", json!({ "people": 1 })).await.0, StatusCode::OK);
+        assert_eq!(now().people, 1);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_changes_at_once_both_count() {
         let state = state_with_snapshot();
@@ -795,7 +864,7 @@ mod tests {
             let people = (round % 3 + 1) as u8;
             let target = 20.0 + f64::from(round % 10);
             let room = with_token("PATCH", "/api/room", serde_json::json!({ "target_c": target }));
-            let who = with_token("POST", "/api/room/activity", serde_json::json!({ "people": people }));
+            let who = from("127.0.0.1", with_token("POST", "/api/room/activity", json!({ "people": people })));
 
             let (room, who) = tokio::join!(tokio::spawn(call(app.clone(), room)), tokio::spawn(call(app.clone(), who)));
 

@@ -244,14 +244,19 @@ pub(crate) struct ActivityChange {
 }
 
 /// "I'm airing the room" / "the space heater is on" — changes the model
-/// right away and is logged for calibration.
+/// right away and is logged for calibration. Who is in the room is set only
+/// from this machine.
 pub(crate) async fn set_activity(
     State(st): State<AppState>,
+    caller: Caller,
     headers: HeaderMap,
     Json(c): Json<ActivityChange>,
 ) -> Response {
     if let Err(e) = st.guard.check_token(&headers) {
         return e.into_response();
+    }
+    if !caller.is_here() && (c.people.is_some() || c.cat.is_some()) {
+        return (StatusCode::FORBIDDEN, "who is in the room can only be changed on that machine").into_response();
     }
     if c.people.is_some_and(|p| p > 20) {
         return (StatusCode::UNPROCESSABLE_ENTITY, "at most 20 people").into_response();
@@ -270,5 +275,6 @@ pub(crate) async fn set_activity(
             a.cat = v;
         }
     });
-    Json(now).into_response()
+
+    caller.json(now)
 }

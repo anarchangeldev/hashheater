@@ -9,7 +9,7 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use hashheater_core::config::Config;
+use hashheater_core::config::{Config, RoomActivity};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::Event;
 use hashheater_core::workload::miner::{MiningConfig, MiningState};
@@ -73,6 +73,13 @@ impl Shown for Config {
         self.fleet.networks.clear();
 
         self
+    }
+}
+
+impl Shown for RoomActivity {
+    /// Without who is in the room.
+    fn for_others(self) -> Self {
+        Self { people: 0, cat: false, ..self }
     }
 }
 
