@@ -116,12 +116,12 @@ class Form {
   }
 
   #failed(e: unknown, sent: Settings) {
+    this.error = why(e)
     if (e instanceof ApiError && e.status === 401) {
       this.state = 'needs-token'
       return
     }
     this.state = 'error'
-    this.error = why(e)
     // What was refused goes back to the saved value, so it can't hold up the next edit.
     if (e instanceof ApiError && e.status === 422) Object.assign(settings, rebase(shown(), sent, structuredClone(this.#loaded)))
     saveSettings()

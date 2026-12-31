@@ -44,7 +44,7 @@
       {#if form.state === 'saving'}Saving…
       {:else if form.state === 'saved'}Saved ✓
       {:else if form.state === 'local'}Saved in this browser (no HashHeater core running)
-      {:else if form.state === 'needs-token'}Not saved to HashHeater — <a href="#settings/token">add the API token</a>
+      {:else if form.state === 'needs-token'}Not saved. <a href="#settings/token">{form.error}</a>
       {:else if form.state === 'error'}Not saved: {form.error}
       {/if}
     </span>
