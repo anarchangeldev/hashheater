@@ -1,6 +1,6 @@
 <script lang="ts">
   // The room: its size, what is around it, and how its temperature is known.
-  import { patchRoom } from './api'
+  import { patchRoom, why } from './api'
   import CopyRoom from './CopyRoom.svelte'
   import { form } from './form.svelte'
   import { MIN_DESCRIBED_SHARE, describedShare } from './room'
@@ -43,7 +43,7 @@
       await patchRoom({ learned: { offset_c: 0, weight: 0, corrections: 0 } })
       await form.load()
     } catch (e) {
-      learnedMsg = e instanceof Error ? e.message : String(e)
+      learnedMsg = why(e)
     }
   }
 </script>

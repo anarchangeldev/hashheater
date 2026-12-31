@@ -3,7 +3,6 @@
   // machine in (6 digits on both screens), approve requests here.
   import { onMount } from 'svelte'
   import {
-    ApiError,
     askToJoin,
     confirmJoin,
     decideRequest,
@@ -14,6 +13,7 @@
     showPassword,
     startFleet,
     usePassword,
+    why,
     type JoinRequest,
     type JoinState,
     type LinksView,
@@ -31,7 +31,6 @@
   let msg = $state('')
   let busy = $state(false)
 
-  const err = (e: unknown) => (e instanceof ApiError ? e.message : String(e))
   async function refresh() {
     try {
       links = await getLinks()
@@ -58,7 +57,7 @@
     try {
       await f()
     } catch (e) {
-      msg = err(e)
+      msg = why(e)
     } finally {
       busy = false
       refresh()

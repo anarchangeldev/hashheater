@@ -1,9 +1,7 @@
 <script lang="ts">
   import {
-    ApiError,
     getMining,
     getMiningState,
-    getToken,
     MINING_HIDDEN,
     patchMining,
     why,
@@ -152,17 +150,13 @@
   async function send(change: unknown, done: (now: MiningConfig) => void, success = 'Saved.') {
     message = ''
     saved = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     busy = true
     try {
       if (change !== undefined) done(await patchMining(change))
       saved = success
       refresh()
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       busy = false
     }

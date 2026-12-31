@@ -1,10 +1,9 @@
 <script lang="ts">
   import WorkHistory from './WorkHistory.svelte'
   import {
-    ApiError,
     getScienceStatus,
-    getToken,
     startProvider,
+    why,
     type FoldingDetails,
     type FoldDevices,
     type FoldingSettings,
@@ -83,11 +82,10 @@
     starting = true
     startMsg = null
     try {
-      if (!getToken()) throw new ApiError(401, 'open HashHeater on this machine to start it')
       await startProvider('fah')
       startMsg = { ok: true, text: 'Started — HashHeater finds it within a few seconds.' }
     } catch (e) {
-      startMsg = { ok: false, text: e instanceof ApiError ? e.message : String(e) }
+      startMsg = { ok: false, text: why(e) }
     } finally {
       starting = false
     }
@@ -129,22 +127,17 @@
     const d = menu.value as FoldDevices
     devMsg = ''
     try {
-      if (!getToken()) throw new Error('Add the API token in Settings first.')
       await form.patch({ workload: { folding: { devices: d } } })
       devMsg = d === 'client' ? 'Saved.' : 'Saved — the client follows within a few seconds while Science is on.'
     } catch (e) {
       menu.value = devices
-      devMsg = e instanceof Error ? e.message : String(e)
+      devMsg = why(e)
     }
   }
 
   async function save() {
     message = ''
     saved = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     const team = who.team == null || String(who.team) === '' ? null : Number(who.team)
     if (team != null && !(Number.isInteger(team) && team >= 0)) {
       message = 'The team is a whole number (empty for HashHeater, 0 for none).'
@@ -158,7 +151,7 @@
       if (folding) who = { ...folding }
       saved = 'Saved.'
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       busy = false
     }

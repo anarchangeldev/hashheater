@@ -4,7 +4,7 @@
   import type { ProviderStatus, Reading, Snapshot } from './types'
 
   import { Note } from './note.svelte'
-  import { ApiError, getToken, observeRoom, setActivity, startProvider } from './api'
+  import { observeRoom, setActivity, startProvider } from './api'
 
   let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
 
@@ -32,7 +32,6 @@
     provBusy = true
     provNote.clear()
     try {
-      if (!getToken()) throw new ApiError(401, 'open HashHeater on this machine to start it')
       await startProvider(id)
       provNote.done('Started — its sensors show up within about 30 seconds.')
     } catch (e) {
@@ -70,10 +69,6 @@
   }
   const watts = (src: string) => snap?.room.heat_sources?.find((h) => h.source === src)?.watts ?? 0
   async function changeActivity(change: Parameters<typeof setActivity>[0]) {
-    if (!snap?.room.activity || !getToken()) {
-      roomNote.failed('Add the API token in Settings first.')
-      return
-    }
     activityBusy = true
     roomNote.clear()
     try {
@@ -87,10 +82,6 @@
 
   async function sendCorrect() {
     if (observed == null || !Number.isFinite(observed)) return
-    if (!getToken()) {
-      roomNote.failed('Add the API token in Settings first.')
-      return
-    }
     try {
       await observeRoom(observed)
       correcting = false

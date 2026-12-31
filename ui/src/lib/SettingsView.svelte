@@ -1,6 +1,6 @@
 <script lang="ts">
   // Everything that is this machine's own, not the room's.
-  import { ApiError, getToken, setToken, tokenFromApp } from './api'
+  import { ApiError, getToken, setToken, tokenFromApp, why } from './api'
   import { checkUpdate, installUpdate, isDesktop, openDataFolder, openInBrowser } from './desktop'
   import { form } from './form.svelte'
   import SettingsForm from './SettingsForm.svelte'
@@ -90,7 +90,7 @@
     } catch (e) {
       const wrong = e instanceof ApiError && e.status === 401
       if (wrong) setToken(before ?? '')
-      tokenMsg = wrong ? "That isn't this machine's token." : `Saved, but it couldn't be checked: ${e instanceof Error ? e.message : e}`
+      tokenMsg = wrong ? e.message : `Saved, but it couldn't be checked: ${why(e)}`
     }
     hasToken = Boolean(getToken())
   }

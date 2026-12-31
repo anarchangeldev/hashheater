@@ -35,12 +35,16 @@ export class ApiError extends Error {
 /** What went wrong, in words. */
 export const why = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-async function call(method: string, path: string, body?: unknown): Promise<Response> {
+async function call(method: string, path: string, body?: unknown, needsToken = method !== 'GET'): Promise<Response> {
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const token = getToken()
-  if (token && method !== 'GET') headers.authorization = `Bearer ${token}`
+  if (needsToken) {
+    const token = getToken()
+    if (!token) throw new ApiError(401, 'Add the API token in Settings first.')
+    headers.authorization = `Bearer ${token}`
+  }
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  if (res.status === 401) throw new ApiError(401, "That isn't this machine's API token. Paste the right one in Settings.")
   if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText)
   return res
 }
@@ -306,13 +310,9 @@ export const usePassword = async (password: string): Promise<{ password: string 
 export const leaveFleet = async (): Promise<void> => {
   await call('DELETE', '/api/fleet/password')
 }
-/** Shown on this machine only (needs the token, so it is a POST-like call with the token). */
-export async function showPassword(): Promise<string | null> {
-  const token = getToken()
-  const r = await fetch('/api/fleet/password', { headers: token ? { authorization: `Bearer ${token}` } : {} })
-  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText)
-  return ((await r.json()) as { password: string | null }).password
-}
+/** Shown on this machine only, and only with the token. */
+export const showPassword = async (): Promise<string | null> =>
+  ((await (await call('GET', '/api/fleet/password', undefined, true)).json()) as { password: string | null }).password
 export interface JoinRequest {
   name: string
   id: string

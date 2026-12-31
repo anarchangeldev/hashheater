@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { ApiError, getToken, setWorkload, startProvider } from './api'
+  import { setWorkload, startProvider, why } from './api'
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
@@ -22,15 +22,11 @@
 
   async function send(change: { mode?: WorkloadMode; intensity_pct?: number }) {
     message = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     busy = true
     try {
       await setWorkload(change)
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       busy = false
     }
@@ -93,10 +89,6 @@
       return
     }
     message = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     startingMode = m
     try {
       await startProvider(m === 'science' ? 'fah' : m)
@@ -106,7 +98,7 @@
       if (modeReady(m)) await send({ mode: m })
       else message = `${action.label}: started, but HashHeater doesn't see it yet — try again in a moment.`
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       if (startingMode === m) startingMode = null
     }
@@ -155,7 +147,7 @@
       await form.patch({ workload: { on_start: menu.value } })
     } catch (e) {
       menu.value = form.core?.workload?.on_start ?? 'off'
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     }
   }
 
@@ -171,7 +163,7 @@
       for (const { key } of LIMIT_FIELDS) if (typedLimits[key] === sent[key]) delete typedLimits[key]
       saved = 'Saved.'
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     }
   }
   const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string; min: number; max: number; step: number }[] = [

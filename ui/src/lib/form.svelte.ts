@@ -1,7 +1,7 @@
 // The one place that reads and saves the core's config. The Room and Settings
 // pages edit the same `settings`; only what was changed here is sent.
 
-import { ApiError, fromCore, getConfig, getToken, patchConfig, toCore, why, type CoreConfig } from './api'
+import { ApiError, fromCore, getConfig, patchConfig, toCore, why, type CoreConfig } from './api'
 import { edits, rebase, refill, same } from './merge'
 import { poll } from './poll'
 import { DEFAULTS, saveSettings, settings, type Settings } from './settings.svelte'
@@ -97,10 +97,6 @@ class Form {
       this.error = "HashHeater's settings couldn't be read yet"
       return
     }
-    if (!getToken()) {
-      this.state = 'needs-token'
-      return
-    }
     this.state = 'saving'
     const sent = shown()
     try {
@@ -125,7 +121,7 @@ class Form {
       return
     }
     this.state = 'error'
-    this.error = e instanceof Error ? e.message : String(e)
+    this.error = why(e)
     // What was refused goes back to the saved value, so it can't hold up the next edit.
     if (e instanceof ApiError && e.status === 422) Object.assign(settings, rebase(shown(), sent, structuredClone(this.#loaded)))
     saveSettings()

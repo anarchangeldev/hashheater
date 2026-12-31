@@ -2,7 +2,7 @@
   // The fleet's rooms: who is in which, whose temperature counts, and
   // moving this machine into another room.
   import { onMount } from 'svelte'
-  import { addRoom, ApiError, deleteRoom, forgetMachine, getRooms, moveToRoom, setMain, type CatalogueRoom } from './api'
+  import { addRoom, deleteRoom, forgetMachine, getRooms, moveToRoom, setMain, why, type CatalogueRoom } from './api'
   import TwiceButton from './TwiceButton.svelte'
 
   let rooms = $state<CatalogueRoom[]>([])
@@ -28,7 +28,7 @@
     try {
       await f()
     } catch (e) {
-      msg = e instanceof ApiError ? e.message : String(e)
+      msg = why(e)
     }
     refresh()
   }

@@ -3,7 +3,7 @@
   import Flame from './Flame.svelte'
   import FleetJoin from './FleetJoin.svelte'
   import FleetRooms from './FleetRooms.svelte'
-  import { ApiError, forgetMember, getLinks, getRooms, getToken, setFleet, why } from './api'
+  import { ApiError, forgetMember, getLinks, getRooms, setFleet, why } from './api'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
 
@@ -129,10 +129,6 @@
 
   async function toggle(on: boolean, approve?: string[]) {
     message = ''
-    if (!getToken()) {
-      message = 'Add the API token in Settings first.'
-      return
-    }
     if (on && approve && approve.length === 0) {
       message = 'Tick at least one network, or cancel.'
       return
@@ -142,7 +138,7 @@
       await setFleet(on, approve)
       confirming = false
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     } finally {
       busy = false
       load()
@@ -153,7 +149,7 @@
     try {
       await forgetMember(name)
     } catch (e) {
-      message = e instanceof ApiError ? e.message : String(e)
+      message = why(e)
     }
     load()
   }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { getWeather, searchPlace, type WeatherConfig, type WeatherStatus } from './api'
+  import { getWeather, searchPlace, why, type WeatherConfig, type WeatherStatus } from './api'
   import { form } from './form.svelte'
 
   let { live }: { live: boolean } = $props()
@@ -27,7 +27,7 @@
       places = await searchPlace(placeQuery.trim())
       if (!places.length) placeMsg = 'Nothing found; try the nearest bigger town.'
     } catch (e) {
-      placeMsg = e instanceof Error ? e.message : String(e)
+      placeMsg = why(e)
     }
   }
   function pickPlace(p: { name: string; latitude: number; longitude: number }) {
@@ -41,7 +41,7 @@
       await form.patch({ weather: w })
       setTimeout(loadWeather, 3000)
     } catch (e) {
-      placeMsg = e instanceof Error ? e.message : String(e)
+      placeMsg = why(e)
     }
   }
   /** The switch shows what is saved, also when saving failed. */
