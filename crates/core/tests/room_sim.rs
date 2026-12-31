@@ -50,7 +50,25 @@ struct Room {
     typed: Vec<Option<f64>>,
 }
 
+/// What neither the description nor a correction can tell apart from a
+/// room that simply loses more or less heat.
+#[derive(Clone, Copy)]
+struct Trouble {
+    /// Real power of the machines to the measured one.
+    power: f64,
+    /// Sun through the windows at noon, two days of three.
+    sun_w: f64,
+    /// How much warmer the neighbours really are.
+    neighbours_c: f64,
+}
+
+const NONE: Trouble = Trouble { power: 1.0, sun_w: 0.0, neighbours_c: 0.0 };
+
 fn room(seed: u64) -> Room {
+    troubled(seed, NONE)
+}
+
+fn troubled(seed: u64, trouble: Trouble) -> Room {
     let r = &mut Rng(seed);
     let geometry = RoomGeometry { width_m: r.between(2.5, 5.0), length_m: r.between(3.0, 6.5), height_m: 2.6 };
     let volume = geometry.volume_m3();
@@ -125,22 +143,26 @@ fn room(seed: u64) -> Room {
         let keep = (-STEP_S / (40.0 * 3600.0)).exp();
         drift = drift * keep + r.normal(3.0 * (1.0 - keep * keep).sqrt());
         let outdoor = outdoor_mean + drift + 3.0 * ((hour - 9.0) / 24.0 * TAU).sin();
-        let neighbour = neighbours + 0.5 * ((hour - 14.0) / 24.0 * TAU).sin();
+        let neighbour = neighbours + trouble.neighbours_c + 0.5 * ((hour - 14.0) / 24.0 * TAU).sin();
         let running = always_on || (on_from..on_to).contains(&hour);
         let watts = if running { level } else { 0.0 };
         // Out from 8 to 16, though the app thinks everybody is always in.
         let people_w = if (8.0..16.0).contains(&hour) { 0.0 } else { lives as f64 * PERSON_W };
 
+        let sun = if i / DAY % 3 == 0 { 0.0 } else { ((hour - 7.0) / 10.0 * TAU / 2.0).sin() };
+        let sun_w = if (7.0..17.0).contains(&hour) { trouble.sun_w * sun } else { 0.0 };
+        let real_w = watts * trouble.power;
+
         let (loss, base) = truth(outdoor, neighbour);
         let (mut a, mut w) = temps.unwrap_or_else(|| {
-            let t = base + watts / loss;
+            let t = base + real_w / loss;
             (t, t)
         });
         let vent = if airing_left > 0 { AIR_W_PER_M3H_K * volume * 9.0 } else { 0.0 };
         airing_left = airing_left.saturating_sub(1);
         for _ in 0..5 {
             let h = STEP_S / 5.0;
-            let into_air = watts + people_w + between_w * (w - a) - loss * (a - base) - vent * (a - outdoor);
+            let into_air = real_w + sun_w + people_w + between_w * (w - a) - loss * (a - base) - vent * (a - outdoor);
             (a, w) = (a + h * into_air / air_j, w + h * between_w * (a - w) / walls_j);
         }
         temps = Some((a, w));
@@ -215,6 +237,32 @@ fn weather_and_learning_make_the_estimate_better() {
     assert!(learning.0 < described.0 && learning.1 < described.1);
     assert!(both.0 < learning.0 && both.1 < learning.1);
     assert!(both.0 < 0.9 && both.1 < 1.5, "worse than it was: {both:?}");
+}
+
+#[test]
+fn learning_helps_also_where_the_heat_or_the_neighbours_are_wrong() {
+    // With what learning reaches today plus some room.
+    let troubles = [
+        ("machines take 30 % more", Trouble { power: 1.3, ..NONE }, (1.0, 1.8)),
+        ("machines take 30 % less", Trouble { power: 0.7, ..NONE }, (1.0, 1.8)),
+        ("neighbours 4 °C colder", Trouble { neighbours_c: -4.0, ..NONE }, (1.0, 1.8)),
+        // The model knows nothing of the sun: the weakest spot.
+        ("sun up to 400 W", Trouble { sun_w: 400.0, ..NONE }, (1.5, 2.7)),
+        ("all at once", Trouble { power: 1.3, sun_w: 400.0, neighbours_c: -4.0 }, (1.5, 2.7)),
+    ];
+    for (name, trouble, limit) in troubles {
+        let rooms: Vec<Room> = (0..100).map(|seed| troubled(seed, trouble)).collect();
+        let run = |learning| {
+            spread(rooms.iter().map(|r| error(r, &estimate(r, App { weather: true, learning }).0)).collect())
+        };
+        let (described, learned) = (run(false), run(true));
+        println!(
+            "{name:24} typical {:.2} -> {:.2} °C, worst tenth from {:.2} -> {:.2} °C",
+            described.0, learned.0, described.1, learned.1
+        );
+        assert!(learned.0 < described.0 && learned.1 < described.1, "{name}: {described:?} {learned:?}");
+        assert!(learned.0 < limit.0 && learned.1 < limit.1, "{name}: worse than it was: {learned:?}");
+    }
 }
 
 #[test]
