@@ -146,10 +146,21 @@ fn autostart(app: tauri::AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
 
+/// A Mac runs a downloaded app that nobody moved yet from a made-up path,
+/// and one in a disk image is gone with the image: neither is there at the
+/// next login.
+fn is_passing_place(exe: &std::path::Path) -> bool {
+    cfg!(target_os = "macos") && (exe.starts_with("/Volumes") || exe.iter().any(|part| part == "AppTranslocation"))
+}
+
 /// Turn that on or off; answers what it is now.
 #[tauri::command]
 fn set_autostart(app: tauri::AppHandle, on: bool) -> Result<bool, String> {
     if autostart(app.clone())? != on {
+        if on && std::env::current_exe().is_ok_and(|exe| is_passing_place(&exe)) {
+            return Err("move HashHeater to the Applications folder and open it from there first".into());
+        }
+
         let login = app.autolaunch();
         if on { login.enable() } else { login.disable() }.map_err(|e| e.to_string())?;
     }
@@ -299,6 +310,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_app_that_was_not_moved_yet_cannot_start_with_the_mac() {
+        let inside = "HashHeater.app/Contents/MacOS/hashheater-gui";
+        let passing = |dir: &str| is_passing_place(&std::path::Path::new(dir).join(inside));
+
+        assert!(passing("/private/var/folders/ab/cd/T/AppTranslocation/0A1B/d"));
+        assert!(passing("/Volumes/HashHeater"));
+        assert!(!passing("/Applications"));
+        assert!(!passing("/Users/me/Applications"));
+    }
 
     #[test]
     fn only_a_start_with_the_computer_is_hidden() {

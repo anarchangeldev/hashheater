@@ -19,9 +19,12 @@
 
   /** Asked once more: the room may be shared with the whole fleet. */
   let sure = $state(false)
+  let unsure: ReturnType<typeof setTimeout> | undefined
   function reset() {
     if (sure) form.reset(edits)
     sure = !sure
+    clearTimeout(unsure)
+    unsure = setTimeout(() => (sure = false), 4000)
   }
 
   const jump = (id: string) => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -63,7 +66,7 @@
       {:else if form.state === 'error'}Not saved: {form.error}
       {/if}
     </span>
-    <button onclick={reset} onblur={() => (sure = false)} disabled={isDefault}>{sure ? 'Click again to reset' : 'Reset this page to defaults'}</button>
+    <button onclick={reset} disabled={isDefault}>{sure ? 'Click again to reset' : 'Reset this page to defaults'}</button>
   </footer>
 </div>
 

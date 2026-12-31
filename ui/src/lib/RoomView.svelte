@@ -35,7 +35,7 @@
   )
 
   // What corrections taught the room (local only).
-  const learned = $derived((form.core?.room as { learned?: { offset_c: number; corrections: number } } | undefined)?.learned ?? null)
+  const learned = $derived(form.core?.room.learned)
   let learnedMsg = $state('')
   async function resetLearned() {
     learnedMsg = ''
