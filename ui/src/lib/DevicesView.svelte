@@ -15,7 +15,14 @@
   }
   // Which groups are open, remembered across snapshots and restarts.
   const STORE = 'hashheater.devices.open'
-  let open: Record<string, boolean> = $state(JSON.parse(localStorage.getItem(STORE) ?? '{}'))
+  let open: Record<string, boolean> = $state(remembered())
+  function remembered() {
+    try {
+      return JSON.parse(localStorage.getItem(STORE) ?? '{}') ?? {}
+    } catch {
+      return {} // damaged: start with the usual ones
+    }
+  }
   const isOpen = (d: DeviceSample, kind: string) => open[`${d.id}/${kind}`] ?? (kind === 'temperature' && d.kind === 'board')
   function toggled(d: DeviceSample, kind: string, e: Event) {
     const now = (e.currentTarget as HTMLDetailsElement).open

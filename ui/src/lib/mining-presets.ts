@@ -139,3 +139,13 @@ export const UNITS: [string, number][] = [
   ['GH/s', 1e9],
   ['TH/s', 1e12],
 ]
+
+/** The largest unit that leaves at least one of it. */
+export const fittingUnit = (hs: number) => UNITS.findLast(([, f]) => hs >= f) ?? UNITS[0]
+
+/** 135500000000000 → "135.5 TH/s". */
+export function hashrate(hs: number | null | undefined): string {
+  if (hs == null || !Number.isFinite(hs)) return '—'
+  const [unit, f] = fittingUnit(hs)
+  return `${(hs / f).toLocaleString(undefined, { maximumSignificantDigits: 4 })} ${unit}`
+}

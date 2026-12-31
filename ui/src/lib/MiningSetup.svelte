@@ -13,7 +13,7 @@
     type Revenue,
   } from './api'
   import { edits } from './merge'
-  import { MINERS, TEMPLATES, UNITS } from './mining-presets'
+  import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
   import Hashrate from './Hashrate.svelte'
   import MiningEarnings from './MiningEarnings.svelte'
@@ -203,11 +203,6 @@
   const money = (v: number | null | undefined) =>
     v == null ? '—' : `${Math.abs(v) < 10 ? v.toFixed(2) : v.toFixed(0)} ${cur}`
   const btc = (v: number | null | undefined) => (v == null ? '' : `${(v * 1e8).toFixed(0)} sat`)
-  const hr = (h: number | null) => {
-    if (h == null) return '—'
-    const u = [...UNITS].reverse().find(([, f]) => h >= f) ?? UNITS[0]
-    return `${(h / u[1]).toPrecision(4)} ${u[0]}`
-  }
   const when = (ts: number) => new Date(ts * 1000).toLocaleString()
   const nameOf = (id: string | null) => rows.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
@@ -238,7 +233,7 @@
                   {p.name}{#if p.lane === 'cpu'}<span class="est">CPU</span>{/if}
                   {#if !p.ready}<div class="warn small">{p.reason}</div>{:else if p.estimate.note}<div class="muted small">{p.estimate.note}</div>{/if}
                 </td>
-                <td class="num">{hr(p.estimate.hashrate_hs)}{#if p.estimate.hashrate_measured}<span class="est">measured</span>{/if}</td>
+                <td class="num">{hashrate(p.estimate.hashrate_hs)}{#if p.estimate.hashrate_measured}<span class="est">measured</span>{/if}</td>
                 <td class="num">{p.estimate.power_w != null ? `${Math.round(p.estimate.power_w)} W` : '—'}</td>
                 <td class="num">{money(p.estimate.revenue_day)} <span class="muted small">{btc(p.estimate.revenue_btc_day)}</span></td>
                 <td class="num">{money(p.estimate.power_cost_day)}</td>

@@ -1,13 +1,12 @@
 <script lang="ts">
   // A hashrate, typed in the unit chosen next to it. The unit is remembered:
   // it may be picked before there is a number.
-  import { UNITS } from './mining-presets'
+  import { fittingUnit, UNITS } from './mining-presets'
 
   let { hs = $bindable() }: { hs: number | null } = $props()
 
-  const fitting = (h: number | null) => (h == null ? 1e6 : ([...UNITS].reverse().find(([, f]) => h >= f) ?? UNITS[0])[1])
   // svelte-ignore state_referenced_locally
-  let unit = $state(fitting(hs))
+  let unit = $state(hs == null ? 1e6 : fittingUnit(hs)[1])
   const shown = $derived(hs == null ? null : Number((hs / unit).toPrecision(6)))
   function set(v: number | null) {
     hs = v != null && Number.isFinite(v) && v > 0 ? v * unit : null

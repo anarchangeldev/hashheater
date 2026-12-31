@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { MiningConfig, MiningState } from './api'
+  import { hashrate, UNITS } from './mining-presets'
   import type { WorkloadStatus } from './types'
 
   let {
@@ -26,18 +27,6 @@
   const money = (v: number | null | undefined, digits = 1) =>
     v == null ? '—' : `${v.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${cur}`
   const sats = (btc: number | null | undefined) => (btc == null ? '—' : `${Math.round(btc * 1e8).toLocaleString()} sat`)
-  const UNITS: [string, number][] = [
-    ['TH/s', 1e12],
-    ['GH/s', 1e9],
-    ['MH/s', 1e6],
-    ['kH/s', 1e3],
-    ['H/s', 1],
-  ]
-  const hr = (h: number | null | undefined) => {
-    if (h == null || !Number.isFinite(h)) return '—'
-    const [u, f] = UNITS.find(([, f]) => h >= f) ?? UNITS[UNITS.length - 1]
-    return `${(h / f).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${u}`
-  }
   const ago = (ts: number | null) => {
     if (ts == null) return '—'
     const s = Math.max(0, now - ts)
@@ -114,8 +103,8 @@
     <div class="tiles">
       <div class="tile">
         <span class="label">Hashrate</span>
-        <b>{hr(on ? (minerHr ?? e.hashrate_hs) : e.hashrate_hs)}</b>
-        <small>{on && minerHr != null ? 'miner, now' : e.hashrate_measured ? 'measured' : 'expected'}{#if poolHr}&nbsp;· pool {hr(poolHr)} (30 min){/if}</small>
+        <b>{hashrate(on ? (minerHr ?? e.hashrate_hs) : e.hashrate_hs)}</b>
+        <small>{on && minerHr != null ? 'miner, now' : e.hashrate_measured ? 'measured' : 'expected'}{#if poolHr}&nbsp;· pool {hashrate(poolHr)} (30 min){/if}</small>
       </div>
       <div class="tile">
         <span class="label">Power</span>
@@ -153,7 +142,7 @@
           <li>
             <span class={['dot', { on: wk.online }]}></span>
             <b>{wk.worker}</b>
-            <span class="muted">{wk.online ? 'online' : 'offline'} · {hr(wk.hashrate_30m)} · {wk.valid} valid{#if wk.stale} · {wk.stale} stale{/if}{#if wk.invalid} · {wk.invalid} invalid{/if} · last share {ago(wk.last_share)}</span>
+            <span class="muted">{wk.online ? 'online' : 'offline'} · {hashrate(wk.hashrate_30m)} · {wk.valid} valid{#if wk.stale} · {wk.stale} stale{/if}{#if wk.invalid} · {wk.invalid} invalid{/if} · last share {ago(wk.last_share)}</span>
           </li>
         {/each}
       </ul>
