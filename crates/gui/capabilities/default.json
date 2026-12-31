@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The dashboard window (served by HashHeater's own local server) may call the app's commands: start the core, check for and install updates, open our pages in the browser, show the data folder.",
+  "description": "The dashboard window (served by HashHeater's own local server) may call the app's commands: start the core, check for and install updates, open our pages in the browser, show the data folder, start with the computer.",
   "windows": ["main"],
   "remote": { "urls": ["http://localhost:*", "http://127.0.0.1:*"] },
   "permissions": [
@@ -11,6 +11,8 @@
     "allow-check-update",
     "allow-install-update",
     "allow-open-in-browser",
-    "allow-open-data-folder"
+    "allow-open-data-folder",
+    "allow-autostart",
+    "allow-set-autostart"
   ]
 }

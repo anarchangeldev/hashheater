@@ -5,6 +5,7 @@
   import HeaterView from './lib/HeaterView.svelte'
   import WorkloadView from './lib/WorkloadView.svelte'
   import SettingsView from './lib/SettingsView.svelte'
+  import StartWithComputer from './lib/StartWithComputer.svelte'
   import UpdateBanner from './lib/UpdateBanner.svelte'
   import { isDesktop, startCore } from './lib/desktop'
   import { connect } from './lib/connection'
@@ -65,6 +66,7 @@
   </header>
 
   <UpdateBanner />
+  <StartWithComputer ask />
 
   {#if tab === 'heater'}
     <HeaterView {snap} baseC={snap?.room.base_c ?? settings.base_c} {live} />

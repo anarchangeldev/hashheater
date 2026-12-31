@@ -132,6 +132,7 @@
     settings.boundaries = [...settings.boundaries, { name, kind: 'heated', face, area_m2: Math.round(area * 10) / 10, u_value: 1.5 }]
     changed()
   }
+  import StartWithComputer from './StartWithComputer.svelte'
   import { checkUpdate, installUpdate, isDesktop, openDataFolder, openInBrowser } from './desktop'
 
   // Developer mode: click the version 5 times.
@@ -689,6 +690,7 @@
     <p class="muted">HashHeater <button class="ver" title={devMode ? 'Developer mode is on' : ''} onclick={versionClick}>{version ?? 'demo'}</button>{#if devMode}<span class="devtag">dev</span>{/if}</p>
     <p class="muted small">Open source (MIT) · <a href="https://github.com/anarchangeldev/hashheater" target="_blank" rel="noreferrer">github.com/anarchangeldev/hashheater</a></p>
     {#if isDesktop()}
+      <StartWithComputer />
       <div class="row upd">
         <button onclick={() => openInBrowser('/')}>Open in browser</button>
       </div>

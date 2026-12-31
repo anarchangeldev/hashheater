@@ -558,9 +558,17 @@ pub fn mark_update_restart() {
 
 /// True (once) if an update restarted HashHeater in the last 15 minutes.
 pub fn take_update_restart() -> bool {
-    let Some(p) = update_marker() else { return false };
-    let Ok(text) = std::fs::read_to_string(&p) else { return false };
-    let _ = std::fs::remove_file(&p);
+    let restarted = restarted_by_update();
+    if let Some(p) = update_marker() {
+        let _ = std::fs::remove_file(p);
+    }
+
+    restarted
+}
+
+/// The same, only looked at: the next one asking gets the same answer.
+pub fn restarted_by_update() -> bool {
+    let Some(text) = update_marker().and_then(|p| std::fs::read_to_string(p).ok()) else { return false };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     text.trim().parse::<u64>().is_ok_and(|t| t <= now && now - t < 15 * 60)
 }

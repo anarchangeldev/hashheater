@@ -4,6 +4,7 @@
 //! - Runs the engine and local server itself, or attaches to an already
 //!   running `hashheater serve`. If that server goes away, the app starts its
 //!   own within a few seconds — it never sits on demo data.
+//! - Starts with the computer when the user said yes: hidden, in the tray.
 //! - Updates: checks GitHub Releases on start; the dashboard shows an
 //!   "update available" banner and Settings → About has "Check for updates".
 //!   Packages are verified against the public key in tauri.conf.json before
@@ -29,12 +30,21 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = w.set_focus();
     }
 }
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 /// 7878, or `HASHHEATER_PORT` (development: run a second app next to the real one).
 fn port() -> u16 {
     std::env::var("HASHHEATER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7878)
+}
+
+/// Given when the computer starts the app: no window, only the tray.
+const IN_BACKGROUND: &str = "--background";
+
+/// A test copy, running next to the real one.
+fn is_dev() -> bool {
+    std::env::var_os("HASHHEATER_HOME").is_some() || std::env::var_os("HASHHEATER_PORT").is_some()
 }
 
 /// A backend this app started itself.
@@ -118,13 +128,33 @@ fn open_data_folder(app: tauri::AppHandle) -> Result<(), String> {
 /// Window title that tells test and simulated instances apart from the real one.
 fn window_title() -> String {
     let sim = std::env::args().any(|a| a == "--sim");
-    let dev = std::env::var_os("HASHHEATER_HOME").is_some() || std::env::var_os("HASHHEATER_PORT").is_some();
-    match (dev, sim) {
+    match (is_dev(), sim) {
         (true, true) => format!("HashHeater — dev, simulated (port {})", port()),
         (true, false) => format!("HashHeater — dev (port {})", port()),
         (false, true) => "HashHeater — simulated".into(),
         (false, false) => "HashHeater".into(),
     }
+}
+
+/// Whether the computer starts HashHeater when the user logs in.
+#[tauri::command]
+fn autostart(app: tauri::AppHandle) -> Result<bool, String> {
+    if is_dev() {
+        return Err("a test copy doesn't start with the computer".into());
+    }
+
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+/// Turn that on or off; answers what it is now.
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, on: bool) -> Result<bool, String> {
+    if autostart(app.clone())? != on {
+        let login = app.autolaunch();
+        if on { login.enable() } else { login.disable() }.map_err(|e| e.to_string())?;
+    }
+
+    autostart(app)
 }
 
 #[derive(Serialize)]
@@ -166,7 +196,15 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
+/// Started with the computer: no window. An update starts the app again
+/// with the same arguments, but then somebody is looking at it.
+fn starts_hidden(args: impl IntoIterator<Item = String>, after_update: bool) -> bool {
+    args.into_iter().any(|a| a == IN_BACKGROUND) && !after_update
+}
+
 fn main() {
+    // Before the engine starts: it uses the update's marker up.
+    let hidden = starts_hidden(std::env::args(), hashheater_core::config::restarted_by_update());
     let core = Arc::new(Core::default());
     if let Err(e) = core.ensure() {
         eprintln!("HashHeater could not start: {e}");
@@ -195,13 +233,16 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::Builder::new().arg(IN_BACKGROUND).build())
         .manage(core)
         .invoke_handler(tauri::generate_handler![
             start_core,
             check_update,
             install_update,
             open_in_browser,
-            open_data_folder
+            open_data_folder,
+            autostart,
+            set_autostart
         ])
         .setup(move |app| {
             let url = format!("http://localhost:{}/", port());
@@ -210,6 +251,7 @@ fn main() {
                 .inner_size(1180.0, 820.0)
                 .min_inner_size(420.0, 520.0)
                 .initialization_script(&init)
+                .visible(!hidden)
                 .build()?;
             // A heater keeps heating with its window closed: it lives in the
             // tray, and Quit there really stops it.
@@ -252,4 +294,18 @@ fn main() {
                 let _ = app;
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_start_with_the_computer_is_hidden() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+
+        assert!(starts_hidden(args(&["hashheater-gui", "--background"]), false));
+        assert!(!starts_hidden(args(&["hashheater-gui"]), false));
+        assert!(!starts_hidden(args(&["hashheater-gui", "--background"]), true), "just updated: show it");
+    }
 }

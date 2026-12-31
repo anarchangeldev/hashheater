@@ -7,6 +7,8 @@ fn main() {
         "install_update",
         "open_in_browser",
         "open_data_folder",
+        "autostart",
+        "set_autostart",
     ])))
     .expect("tauri build script failed");
 }
