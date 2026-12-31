@@ -182,6 +182,15 @@
             <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
           {/if}
           {#if correctMsg}<div class="small note">{correctMsg}</div>{/if}
+          {#if snap.room.learned && Math.abs(snap.room.learned.offset_c) >= 0.1}
+            <div class="small muted" title="Each 📍 correction teaches the model; the forecast includes this">
+              Learned from {snap.room.learned.corrections} correction{snap.room.learned.corrections === 1 ? '' : 's'}: the room settles
+              {Math.abs(snap.room.learned.offset_c).toFixed(1)} °C {snap.room.learned.offset_c > 0 ? 'warmer' : 'colder'} than its description suggests.
+            </div>
+          {/if}
+          {#if snap.room.outdoor_source === 'weather' && snap.room.outdoor_c != null}
+            <div class="small muted">Outdoors {snap.room.outdoor_c.toFixed(1)} °C (weather)</div>
+          {/if}
           {#if snap.room.away}
             <div class="small muted">Away: this machine heats no room right now (Settings → Room).</div>
           {:else if snap.room.peers?.length}

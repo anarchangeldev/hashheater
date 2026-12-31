@@ -92,6 +92,8 @@ pub struct Engine {
     /// The work session running now (mining, folding, heat), saved now and then.
     session: Option<hashheater_core::storage::WorkSession>,
     session_saved: Option<Instant>,
+    /// Outdoor temperature from the weather, when turned on.
+    weather: hashheater_core::weather::WeatherHandle,
     /// How much the base temperature could explain the next correction's
     /// error (see `LearnedOffset`); kept here, saved with each correction.
     learn_weight: Option<f64>,
@@ -234,6 +236,14 @@ impl Engine {
             manager = manager.with_workload(Mode::Science, Box::new(fah));
         }
         let workload = manager.shared();
+        let weather = hashheater_core::weather::WeatherHandle::default();
+        if !demo {
+            let cfg = config.clone();
+            hashheater_core::weather::spawn_fetcher(
+                move || cfg.read().map(|c| c.weather.clone()).unwrap_or_default(),
+                weather.clone(),
+            );
+        }
         (
             Self {
                 hub,
@@ -254,6 +264,7 @@ impl Engine {
                 session_saved: None,
                 learn_weight: None,
                 disturbed: false,
+                weather,
             },
             rx,
         )
@@ -284,6 +295,11 @@ impl Engine {
     }
 
     /// Mining profitability and switching state, for the API.
+    /// What the weather fetcher knows.
+    pub fn weather(&self) -> hashheater_core::weather::WeatherHandle {
+        self.weather.clone()
+    }
+
     pub fn mining(&self) -> MiningHandle {
         self.mining.clone()
     }
@@ -330,7 +346,16 @@ impl Engine {
 
             let devices = self.hub.poll();
             let providers = self.hub.statuses();
-            let config = self.config.read().map(|c| c.clone()).unwrap_or_default();
+            let mut config = self.config.read().map(|c| c.clone()).unwrap_or_default();
+            // Outdoors: the weather when it's on and fresh, else the setting.
+            let outdoor = if config.weather.enabled {
+                self.weather.lock().ok().and_then(|w| w.outdoor_c(unix_now()))
+            } else {
+                None
+            };
+            if let Some(c) = outdoor {
+                config.room.surroundings.outdoor_c = c;
+            }
 
             // No room thermometer yet: advance the model's own estimate.
             let activity = self.activity.get();
@@ -400,6 +425,9 @@ impl Engine {
             let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity, &peers);
             if let Some(w) = workload {
                 snap.workload = w;
+            }
+            if outdoor.is_some() {
+                snap.room.outdoor_source = "weather";
             }
             snap.room.correction = self.correction.as_ref().filter(|c| now - c.at < CORRECTION_MAX_AGE).map(|c| {
                 hashheater_core::snapshot::SharedCorrection {

@@ -321,12 +321,15 @@ pub struct Config {
     pub room_sensor: RoomSensorConfig,
     /// Heat load intensity and the component guard's limits.
     pub workload: crate::workload::WorkloadConfig,
+    /// Outdoor temperature from the weather (off until a place is set).
+    pub weather: crate::weather::WeatherConfig,
 }
 
 impl Config {
     /// Basic sanity limits so a typo can't break the physics.
     pub fn validate(&self) -> Result<(), String> {
         self.workload.validate()?;
+        self.weather.validate()?;
         let g = &self.room.geometry;
         for (name, v, lo, hi) in [
             ("room width", g.width_m, 0.5, 100.0),

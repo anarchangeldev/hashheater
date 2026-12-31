@@ -76,6 +76,11 @@ export interface Room {
   heat_sources?: { source: 'space_heater' | 'people' | 'cat' | 'fleet'; watts: number }[]
   /** This machine isn't in a heated room right now. */
   away?: boolean
+  /** What 📍 corrections taught (this machine only). */
+  learned?: { offset_c: number; weight: number; corrections: number }
+  /** Outdoor temperature the model uses now and where it comes from. */
+  outdoor_c?: number
+  outdoor_source?: 'weather' | 'setting'
   /** Other machines of the fleet in the same room; their heat counts. */
   peers?: { name: string; heat_w: number }[]
   other_heat_w?: number

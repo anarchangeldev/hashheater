@@ -77,6 +77,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     }
     let workload = engine.workload();
     let mining = engine.mining();
+    let weather = engine.weather();
     let science = engine.science();
     engine.spawn();
 
@@ -92,6 +93,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         workload,
         mining,
         science,
+        weather,
     };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());

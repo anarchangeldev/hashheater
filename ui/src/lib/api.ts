@@ -66,6 +66,7 @@ export interface CoreConfig {
   }
   heat: { rest_of_system_w: number; psu_efficiency: number; case_airflow_cfm: number }
   electricity: { price_per_kwh: number; currency: string }
+  weather?: WeatherConfig
   room_sensor?: { sensor_id: string | null; offset_c?: number; calibrations?: number }
   workload?: {
     intensity_pct: number
@@ -254,6 +255,29 @@ export interface FleetStatus {
 /** `approve`: networks the user left ticked (omit = all found here). */
 export const setFleet = async (enabled: boolean, approve?: string[]): Promise<FleetStatus> =>
   (await call('PUT', '/api/fleet', approve ? { enabled, approve } : { enabled })).json()
+export interface WeatherConfig {
+  enabled: boolean
+  label: string
+  latitude: number
+  longitude: number
+}
+export interface WeatherStatus {
+  enabled: boolean
+  label: string
+  outdoor_c: number | null
+  fetched_at: number | null
+  error: string | null
+  /** The exact request this machine sends (rounded coordinates only). */
+  sent: string | null
+}
+export const getWeather = async (): Promise<WeatherStatus> => (await call('GET', '/api/weather')).json()
+/** City search through Open-Meteo's geocoding (only when you search). */
+export async function searchPlace(name: string): Promise<{ name: string; country?: string; admin1?: string; latitude: number; longitude: number }[]> {
+  const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name=${encodeURIComponent(name)}`)
+  if (!r.ok) throw new Error(`search failed (${r.status})`)
+  return ((await r.json()) as { results?: [] }).results ?? []
+}
+
 /** A room as other machines can copy it (no people, no cat). Mirrors core RoomDescription. */
 export interface RoomDescription {
   name: string

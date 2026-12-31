@@ -108,6 +108,8 @@ pub struct AppState {
     pub mining: hashheater_core::workload::miner::MiningHandle,
     /// Folding@home client details (`None` with simulated hardware).
     pub science: Option<hashheater_core::workload::folding::FoldingHandle>,
+    /// Outdoor temperature from the weather.
+    pub weather: hashheater_core::weather::WeatherHandle,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -129,6 +131,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/api/sessions", get(sessions))
+        .route("/api/weather", get(weather_status))
         .route("/metrics", get(metrics));
 
     let app = match ui {
@@ -207,6 +210,8 @@ fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
     c.workload.mining = c.workload.mining.redacted();
     c.room.presence = Default::default();
     c.room.learned = Default::default();
+    // Where this machine is.
+    c.weather = Default::default();
     // Approved networks name the home router's MAC, which can locate a home.
     c.fleet.networks.clear();
     let mut v = full_config_json(&c);
@@ -252,6 +257,7 @@ async fn put_config(
         if !is_local(&peer) {
             new.room.presence = current.room.presence;
             new.room.learned = current.room.learned;
+            new.weather = current.weather.clone();
         }
         // Mining (wallet, miner binary) changes only through /api/workload/mining.
         new.workload.mining = current.workload.mining.clone();
@@ -660,6 +666,26 @@ async fn history(State(st): State<AppState>, Query(q): Query<HistoryQuery>) -> R
     }
 }
 
+/// The weather as this machine sees it (where it's for stays local).
+async fn weather_status(State(st): State<AppState>, peer: Peer) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let Ok(w) = st.weather.lock().map(|w| w.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let cfg = st.config.read().map(|c| c.weather.clone()).unwrap_or_default();
+    Json(serde_json::json!({
+        "enabled": cfg.enabled,
+        "label": cfg.label,
+        "outdoor_c": w.outdoor_c(now),
+        "fetched_at": w.fetched_at,
+        "error": w.error,
+        "sent": cfg.enabled.then(|| cfg.url()),
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 struct SessionsQuery {
     limit: Option<usize>,
@@ -804,6 +830,7 @@ mod tests {
             .shared(),
             mining: Default::default(),
             science: None,
+            weather: Default::default(),
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),
@@ -1050,6 +1077,12 @@ mod tests {
             c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
             c.fleet.networks = vec!["10.9.8.0/24 via de:ad:be:ef:00:01".into()];
             c.room.learned = hashheater_core::config::LearnedOffset { offset_c: 4.6271, weight: 0.5, corrections: 7 };
+            c.weather = hashheater_core::weather::WeatherConfig {
+                enabled: true,
+                label: "Secret-Town".into(),
+                latitude: 12.3456,
+                longitude: 65.4321,
+            };
         }
         {
             let mut m = state.mining.lock().unwrap();
@@ -1087,6 +1120,8 @@ mod tests {
             "/api/workload/science/status",
             "/api/history?series=heat_w",
             "/api/events",
+            "/api/weather",
+            "/api/sessions",
             "/metrics",
         ];
         for route in routes {
@@ -1102,6 +1137,9 @@ mod tests {
                 "hidden-launcher",
                 "de:ad:be:ef",
                 "4.6271",
+                "Secret-Town",
+                "12.3456",
+                "65.4321",
             ] {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }

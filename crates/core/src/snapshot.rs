@@ -16,6 +16,10 @@ pub struct RoomState {
     /// Other machines of the fleet in the same room, whose heat is counted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<RoomPeer>,
+    /// Outdoor temperature the model uses now, °C.
+    pub outdoor_c: f64,
+    /// Where it comes from: "weather" or "setting".
+    pub outdoor_source: &'static str,
     /// What 📍 corrections taught (this machine only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learned: Option<crate::config::LearnedOffset>,
@@ -185,6 +189,8 @@ impl Snapshot {
                 away: r.away,
                 peers: peers.to_vec(),
                 correction: None,
+                outdoor_c: r.surroundings.outdoor_c,
+                outdoor_source: "setting",
                 learned: (r.learned.corrections > 0).then_some(r.learned),
                 width_m: r.geometry.width_m,
                 length_m: r.geometry.length_m,

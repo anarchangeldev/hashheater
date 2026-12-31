@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, type CoreConfig, type RoomDescription } from './api'
+  import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, updateConfig, getWeather, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
 
   import RoomBox from './RoomBox.svelte'
@@ -207,9 +207,57 @@
   let error = $state('')
   let tokenInput = $state('')
   let hasToken = $state(Boolean(getToken()))
-  let core: CoreConfig | null = null
+  let core = $state<CoreConfig | null>(null)
   let timer: ReturnType<typeof setTimeout> | undefined
   let flash: ReturnType<typeof setTimeout> | undefined
+
+  // What corrections taught the room (local only).
+  const learned = $derived((core?.room as { learned?: { offset_c: number; corrections: number } } | undefined)?.learned ?? null)
+  async function resetLearned() {
+    try {
+      core = await updateConfig((c) => ({ ...c, room: { ...c.room, learned: { offset_c: 0, weight: 0, corrections: 0 } } }))
+    } catch (e) {
+      copyMsg = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  // Weather: a place picked by the user; off until then.
+  const weatherCfg = $derived<WeatherConfig | null>(core ? (core.weather ?? { enabled: false, label: '', latitude: 0, longitude: 0 }) : null)
+  let weather = $state<WeatherStatus | null>(null)
+  let placeQuery = $state('')
+  let places = $state<{ name: string; country?: string; admin1?: string; latitude: number; longitude: number }[]>([])
+  let placeMsg = $state('')
+  const sentCoords = $derived(weather?.sent ? (weather.sent.split('?')[1] ?? '').split('&').slice(0, 2).join(', ') : '')
+  async function loadWeather() {
+    try {
+      weather = await getWeather()
+    } catch {
+      weather = null
+    }
+  }
+  async function findPlace() {
+    placeMsg = ''
+    try {
+      places = await searchPlace(placeQuery.trim())
+      if (!places.length) placeMsg = 'Nothing found; try the nearest bigger town.'
+    } catch (e) {
+      placeMsg = e instanceof Error ? e.message : String(e)
+    }
+  }
+  function pickPlace(p: { name: string; latitude: number; longitude: number }) {
+    places = []
+    placeQuery = ''
+    saveWeather({ enabled: true, label: p.name, latitude: Math.round(p.latitude * 10) / 10, longitude: Math.round(p.longitude * 10) / 10 })
+  }
+  async function saveWeather(w: WeatherConfig) {
+    placeMsg = ''
+    try {
+      core = await updateConfig((c) => ({ ...c, weather: w }))
+      setTimeout(loadWeather, 3000)
+    } catch (e) {
+      placeMsg = e instanceof Error ? e.message : String(e)
+    }
+  }
 
   async function loadFromCore() {
     try {
@@ -251,6 +299,7 @@
   onMount(() => {
     if (live) loadFromCore()
     if (live) loadFleetRooms()
+    if (live) loadWeather()
     // #settings/walls opens the page at that section.
     const sub = location.hash.split('/')[1]
     if (sub) setTimeout(() => jump(sub), 50)
@@ -369,7 +418,13 @@
         </select>
       </label>
     </div>
-    <p class="muted small">Only a first guess. With calibration HashHeater learns your room from measurements.</p>
+    <p class="muted small">Only a first guess. Every 📍 Correct teaches HashHeater how your room really behaves.</p>
+    {#if learned?.corrections}
+      <p class="small">
+        Learned from {learned.corrections} correction{learned.corrections === 1 ? '' : 's'}: {learned.offset_c >= 0 ? '+' : ''}{learned.offset_c.toFixed(1)} °C on top of the description.
+        <button class="linkish" onclick={resetLearned}>Forget it</button>
+      </p>
+    {/if}
   </section>
 
   <section class="card" id="set-temps">
@@ -511,7 +566,32 @@
     <div class="row">
       <label>Space heater power <span><input type="number" min="0" max="10000" step="50" bind:value={settings.space_heater_w} /> W</span></label>
     </div>
-    <p class="muted small">Outdoor temperature from the weather and calibration from your 📍 corrections are coming; until then these are your estimates.</p>
+    <h4>Outdoor temperature from the weather</h4>
+    {#if weatherCfg}
+      <label class="inline-check"><input type="checkbox" checked={weatherCfg.enabled} disabled={!weatherCfg.label} onchange={(e) => saveWeather({ ...weatherCfg!, enabled: e.currentTarget.checked })} /> Use the weather for "outdoors" (hourly, from Open-Meteo)</label>
+      <div class="row">
+        <label>Place <span><input maxlength="80" placeholder="your city" bind:value={placeQuery} onkeydown={(e) => e.key === 'Enter' && findPlace()} /> <button class="ghost" onclick={findPlace} disabled={!placeQuery.trim()}>Find</button></span></label>
+      </div>
+      {#if places.length}
+        <ul class="fleet-rooms">
+          {#each places as p (`${p.latitude},${p.longitude}`)}
+            <li><button class="linkish" onclick={() => pickPlace(p)}>{p.name}{p.admin1 ? `, ${p.admin1}` : ''}{p.country ? `, ${p.country}` : ''}</button></li>
+          {/each}
+        </ul>
+      {/if}
+      {#if weatherCfg.label}
+        <p class="small">
+          {weatherCfg.label}{#if weather?.outdoor_c != null}: <b>{weather.outdoor_c.toFixed(1)} °C</b> now{/if}{#if weather?.fetched_at} · updated {Math.round((Date.now() / 1000 - weather.fetched_at) / 60)} min ago{/if}{#if weather?.error} · <span class="warn">{weather.error}</span>{/if}
+        </p>
+      {/if}
+      <p class="muted small">
+        Only this machine asks, once an hour, with the place rounded to about 10 km{#if sentCoords} ({sentCoords}){/if}. The place name stays here and is never shown to other machines. Searching sends what you type to Open-Meteo's geocoding.
+        Without internet the last reading counts for 48 hours, then the outdoor value above.
+        <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo.com</a> · <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">Location data based on GeoNames</a>
+      </p>
+      {#if placeMsg}<p class="warn small">{placeMsg}</p>{/if}
+    {/if}
+
   </section>
 
   <section class="card" id="set-sensor">
