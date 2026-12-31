@@ -8,6 +8,7 @@
 use super::miner::{AutoSwitch, MiningConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -148,21 +149,60 @@ pub struct Quotes {
     /// Kryptex account stats by (coin, account), when asked for.
     pub accounts: Vec<(String, String, KryptexAccount)>,
     pub error: Option<String>,
+    /// When each source (see [`source`]) last answered.
+    arrived: BTreeMap<String, Instant>,
+}
+
+/// Names of the sources: each fails, and runs out, on its own.
+mod source {
+    use super::{KryptexAccount, KryptexPool, Pool};
+
+    pub const BTC: &str = "btc";
+
+    pub fn rate(r: &(Pool, String, f64)) -> String {
+        format!("{:?}", r.0)
+    }
+    pub fn pool(p: &(String, KryptexPool)) -> String {
+        format!("pool/{}", p.0)
+    }
+    pub fn coin(c: &(String, f64)) -> String {
+        format!("coin/{}", c.0)
+    }
+    pub fn account(a: &(String, String, KryptexAccount)) -> String {
+        format!("account/{}/{}", a.0, a.1)
+    }
 }
 
 impl Quotes {
+    /// Everything in here has just arrived.
+    fn arrived_at(mut self, now: Instant) -> Quotes {
+        let mut names: Vec<String> = self.rates.iter().map(source::rate).collect();
+        names.extend(self.kryptex.iter().map(source::pool));
+        names.extend(self.coin_prices.iter().map(source::coin));
+        names.extend(self.accounts.iter().map(source::account));
+        names.extend(self.btc_price.map(|_| source::BTC.to_string()));
+        self.arrived = names.into_iter().map(|name| (name, now)).collect();
+
+        self
+    }
+
     /// These, with what is missing taken from the last ones: one failed
-    /// request must not make a profile look worthless. `complete`: how long
-    /// ago everything arrived. Three missed refreshes and the old ones go.
-    fn or_last(mut self, last: Quotes, complete: Duration, wanted: &Wanted) -> Quotes {
-        if complete > wanted.refresh * 3 {
-            return self;
-        }
-        fill(&mut self.rates, last.rates, |a, b| a.0 == b.0);
-        fill(&mut self.kryptex, last.kryptex, |a, b| a.0 == b.0);
-        fill(&mut self.coin_prices, last.coin_prices, |a, b| a.0 == b.0);
-        self.fetched = self.fetched.or(last.fetched);
-        self.btc_price = self.btc_price.or(last.btc_price);
+    /// request must not make a profile look worthless. What a source said
+    /// goes after three missed refreshes.
+    fn or_last(mut self, mut last: Quotes, now: Instant, wanted: &Wanted) -> Quotes {
+        let fresh = |t: &Instant| now.saturating_duration_since(*t) <= wanted.refresh * 3;
+        last.arrived.retain(|_, t| fresh(t));
+        let known = &last.arrived;
+        last.accounts.retain(|(coin, account, _)| wanted.accounts.iter().any(|w| w.0 == *coin && w.1 == *account));
+
+        fill(&mut self.rates, last.rates, known, source::rate);
+        fill(&mut self.kryptex, last.kryptex, known, source::pool);
+        fill(&mut self.coin_prices, last.coin_prices, known, source::coin);
+        fill(&mut self.accounts, last.accounts, known, source::account);
+        self.btc_price = self.btc_price.or(last.btc_price.filter(|_| known.contains_key(source::BTC)));
+        self.fetched = self.fetched.or(last.fetched.filter(fresh));
+        last.arrived.append(&mut self.arrived);
+        self.arrived = last.arrived;
 
         self
     }
@@ -173,10 +213,13 @@ impl Quotes {
     }
 }
 
-/// Add those of `last` that `now` has nothing for.
-fn fill<T>(now: &mut Vec<T>, last: Vec<T>, same: impl Fn(&T, &T) -> bool) {
-    let missing: Vec<T> = last.into_iter().filter(|l| !now.iter().any(|n| same(n, l))).collect();
-    now.extend(missing);
+/// Add what the `known` sources said last where `now` has nothing from them.
+fn fill<T>(now: &mut Vec<T>, last: Vec<T>, known: &BTreeMap<String, Instant>, source: impl Fn(&T) -> String) {
+    let has: Vec<String> = now.iter().map(&source).collect();
+    now.extend(last.into_iter().filter(|l| {
+        let s = source(l);
+        known.contains_key(&s) && !has.contains(&s)
+    }));
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -637,7 +680,6 @@ impl Drop for PriceFeed {
 
 fn feed_loop(state: Arc<Mutex<FeedState>>, alive: Arc<AtomicBool>, fetch: Fetch) {
     let mut last: Option<(Instant, Wanted, bool)> = None; // when, for what, ok
-    let mut complete = Instant::now();
     loop {
         let wanted = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -657,13 +699,11 @@ fn feed_loop(state: Arc<Mutex<FeedState>>, alive: Arc<AtomicBool>, fetch: Fetch)
         if due {
             let q = fetch_quotes(&wanted, fetch.as_ref());
             let ok = q.error.is_none();
-            if ok {
-                complete = Instant::now();
-            }
+            let now = Instant::now();
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             // Asked in a currency nobody wants any more: ask again.
             if s.wanted.currency == wanted.currency {
-                s.quotes = q.or_last(std::mem::take(&mut s.quotes), complete.elapsed(), &wanted);
+                s.quotes = q.arrived_at(now).or_last(std::mem::take(&mut s.quotes), now, &wanted);
             }
             last = Some((Instant::now(), wanted, ok));
         }
@@ -1188,13 +1228,36 @@ mod tests {
 
     #[test]
     fn prices_of_a_source_that_stays_down_run_out() {
-        let old =
-            Quotes { btc_price: Some(2e6), rates: vec![(Pool::Zpool, "kawpow".into(), 1.0)], ..Default::default() };
-        let partly = || Quotes { btc_price: Some(3e6), ..Default::default() };
+        let start = Instant::now();
+        let after = |min: u64| start + Duration::from_secs(min * 60);
+        let zpool = || Quotes { rates: vec![(Pool::Zpool, "kawpow".into(), 1.0)], ..Default::default() };
+        let btc = || Quotes { btc_price: Some(3e6), ..Default::default() };
         let wanted = Wanted { refresh: Duration::from_secs(600), ..Default::default() };
-        let q = partly().or_last(old.clone(), Duration::from_secs(1200), &wanted);
+        let old = Quotes { btc_price: Some(2e6), ..zpool() }.arrived_at(start);
+
+        // Only the BTC price comes from now on.
+        let q = (1..=3).fold(old, |last, n| btc().arrived_at(after(n * 10)).or_last(last, after(n * 10), &wanted));
         assert_eq!((q.btc_price, q.rate(Pool::Zpool, "kawpow")), (Some(3e6), Some(1.0)));
-        assert!(partly().or_last(old, Duration::from_secs(1801), &wanted).rates.is_empty());
+        let q = btc().arrived_at(after(40)).or_last(q, after(40), &wanted);
+        assert!(q.rates.is_empty());
+
+        // A source that never answers doesn't take that away from the others.
+        let q = Quotes::default().arrived_at(after(50)).or_last(q, after(50), &wanted);
+        assert_eq!(q.btc_price, Some(3e6));
+    }
+
+    #[test]
+    fn account_figures_stay_over_a_failed_refresh_while_they_are_wanted() {
+        let now = Instant::now();
+        let account =
+            |c: &str| (c.to_string(), "me".to_string(), KryptexAccount { unpaid: Some(1.5), ..Default::default() });
+        let old = Quotes { accounts: vec![account("prl")], ..Default::default() }.arrived_at(now);
+        let refresh = Duration::from_secs(600);
+        let asked = Wanted { refresh, accounts: vec![("prl".into(), "me".into())], ..Default::default() };
+
+        assert_eq!(Quotes::default().or_last(old.clone(), now, &asked).accounts, [account("prl")]);
+        let turned_off = Wanted { refresh, ..Default::default() };
+        assert!(Quotes::default().or_last(old, now, &turned_off).accounts.is_empty());
     }
 
     #[test]
