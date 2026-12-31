@@ -2,7 +2,7 @@
   // The room as a box you can click: each wall, the floor and the ceiling
   // show what's behind them; windows and doors sit on their wall.
   import { settings, type Boundary, type BoundaryKind } from './settings.svelte'
-  import { KIND_LABEL, PRESETS, SPOTS, behind, isOpening, onSpot, resolveAreas, setKind, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
+  import { KIND_LABEL, PRESETS, SPOTS, behind, firstArea, isOpening, onSpot, resolveAreas, setKind, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
 
   let { changed }: { changed: () => void } = $props()
 
@@ -157,10 +157,9 @@
   function addOpening(name: string) {
     const p = PRESETS.find((x) => x.name === name)
     if (!p) return
-    const door = p.group === 'Door'
     settings.boundaries = [
       ...settings.boundaries,
-      { name: p.name, kind: p.kind, face: 'wall', side: picked.side, area_m2: door ? 1.8 : 1.5, u_value: p.u, opening: true },
+      { name: p.name, kind: p.kind, face: 'wall', side: picked.side, area_m2: firstArea(settings.room, settings.boundaries, p), u_value: p.u, opening: true },
     ]
     changed()
   }
