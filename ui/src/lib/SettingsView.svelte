@@ -19,6 +19,9 @@
     { id: 'fleet', label: 'Fleet' },
     { id: 'about', label: 'About' },
   ])
+  /** The same as in the terminal; one set elsewhere stays. */
+  const CURRENCIES = ['CZK', 'EUR', 'USD', 'GBP', 'PLN', 'CHF', 'SEK', 'HUF']
+  const currencies = $derived(CURRENCIES.includes(settings.currency) ? CURRENCIES : [settings.currency, ...CURRENCIES])
   // Not `pc`: that is what was detected on this machine.
   const EDITS: (keyof Settings)[] = ['price_per_kwh', 'currency']
 
@@ -94,7 +97,11 @@
     <h3>⚡ Electricity</h3>
     <div class="row">
       <label>Price per kWh <span><input type="number" step="0.01" bind:value={settings.price_per_kwh} /></span></label>
-      <label>Currency <input class="short" maxlength="3" bind:value={settings.currency} /></label>
+      <label>Currency
+        <select class="short" bind:value={settings.currency}>
+          {#each currencies as c (c)}<option>{c}</option>{/each}
+        </select>
+      </label>
     </div>
     <p class="muted small">Spot prices (ENTSO-E, OTE, aWATTar, Nord Pool…) and time-of-use tariffs are coming.</p>
   </section>
@@ -164,7 +171,7 @@
 </SettingsForm>
 
 <style>
-  input.short { width: 80px; text-transform: uppercase; }
+  select.short { width: 100px; }
   input.token { width: 340px; }
   .upd { margin-top: 12px; }
   button.ver { all: unset; cursor: default; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
