@@ -21,7 +21,13 @@ pub fn start(path: &Path) {
     };
 
     let log = tracing_subscriber::fmt().with_max_level(level).with_ansi(false).with_writer(Mutex::new(file)).finish();
-    let _ = tracing::subscriber::set_global_default(log);
+    if tracing::subscriber::set_global_default(log).is_ok() {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            tracing::error!("{} broke: {p}", std::thread::current().name().unwrap_or("a thread"));
+            before(p);
+        }));
+    }
 }
 
 struct LogFile {

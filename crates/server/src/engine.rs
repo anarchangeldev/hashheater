@@ -757,9 +757,31 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    /// Stopped or broken: the last snapshot must not go on looking live, here
+    /// or on the other machines. (The load stops by itself: its lease runs out.)
+    fn drop(&mut self) {
+        let _ = self.tx.send(None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_engine_that_broke_leaves_no_numbers_behind() {
+        let (engine, latest) = Engine::new(SensorHub::simulated(), true, Settings::default(), None);
+        let ticks = std::sync::atomic::AtomicU32::new(0);
+        let engine = engine.with_members(Box::new(move || {
+            let before = ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(before < 1, "broken on purpose");
+            Vec::new()
+        }));
+
+        assert!(engine.spawn().join().is_err());
+        assert!(latest.borrow().is_none(), "the last numbers would look live for ever");
+    }
     use crate::fleet::Member;
     use hashheater_core::config::RoomConfig;
 
