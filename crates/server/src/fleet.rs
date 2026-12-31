@@ -96,9 +96,7 @@ impl Fleet {
             IpAddr::V4(v4) => format!("{v4}:{port}"),
             IpAddr::V6(v6) => format!("[{v6}]:{port}"),
         };
-        // The address comes from the LAN: follow no redirects anywhere else.
-        let agent: ureq::Agent =
-            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(4))).max_redirects(0).build().into();
+        let agent = lan_agent(Duration::from_secs(4));
         let body = agent
             .get(format!("http://{host}/api/room"))
             .call()?
@@ -268,9 +266,18 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
     Ok(Running { fleet, daemon, fullname, stop })
 }
 
+/// For talking to other machines on the network. No redirects: a member must
+/// not choose where this machine sends requests.
+fn lan_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(timeout)).max_redirects(0).build().into()
+}
+
+fn poll_agent() -> ureq::Agent {
+    lan_agent(Duration::from_millis(1500))
+}
+
 fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
-    let agent: ureq::Agent =
-        ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(1500))).build().into();
+    let agent = poll_agent();
     loop {
         std::thread::sleep(POLL_EVERY);
         if stop.load(Ordering::Relaxed) {
@@ -314,7 +321,13 @@ fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_jso
         IpAddr::V4(v4) => format!("{v4}:{port}"),
         IpAddr::V6(v6) => format!("[{v6}]:{port}"),
     };
-    let body = agent.get(format!("http://{host}/api/snapshot")).call()?.body_mut().read_to_string()?;
+    let body = agent
+        .get(format!("http://{host}/api/snapshot"))
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_to_string()?;
     Ok(serde_json::from_str(&body)?)
 }
 
@@ -342,5 +355,37 @@ mod tests {
         merge_addrs(&mut known, ["192.168.1.20".parse().unwrap()]);
         let expected: Vec<IpAddr> = vec!["192.168.1.20".parse().unwrap(), "2001:db8::5".parse().unwrap()];
         assert_eq!(known, expected);
+    }
+
+    /// Answers every request on a loopback port with `response`.
+    fn answer_with(response: String) -> u16 {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let _ = s.read(&mut [0u8; 2048]);
+                let _ = s.write_all(response.as_bytes());
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_member_cannot_send_the_poller_somewhere_else() {
+        // "Somewhere else" could be this machine's own API, which tells
+        // localhost more than it tells the network.
+        let secret = r#"{"people":3}"#;
+        let own = answer_with(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{secret}",
+            secret.len()
+        ));
+        let here: IpAddr = "127.0.0.1".parse().unwrap();
+        assert_eq!(fetch(&poll_agent(), here, own).unwrap()["people"], 3, "the setup works");
+        let member = answer_with(format!(
+            "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{own}/api/config\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        ));
+        let got = fetch(&poll_agent(), here, member);
+        assert!(got.is_err(), "followed the redirect: {got:?}");
     }
 }
