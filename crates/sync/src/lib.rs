@@ -1275,7 +1275,7 @@ mod tests {
 
     #[test]
     fn a_restored_backup_stays_in_its_room() {
-        let mut net = joined(2);
+        let mut net = joined(3);
         let backup = net.nodes[0].f.s.clone();
         net.act(0, |f, now| (f.set_me("Machine 0", Some("r2"), false, now), ()));
         net.run(4);
@@ -1284,6 +1284,7 @@ mod tests {
         net.link_all();
         net.run(4);
 
+        // Both others still held the record from after the backup.
         assert_eq!(net.nodes[1].f.machine("m0").room.as_deref(), Some("r1"));
         assert!(!net.nodes[0].f.same_profile(), "its own past is no other machine");
         net.assert_same();
