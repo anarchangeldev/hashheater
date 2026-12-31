@@ -66,6 +66,26 @@ room can be set from a machine with the fleet password, not from others.
 Room geometry is visible for now; whether it should be for fleet members only
 is still open.
 
+## An MQTT broker (off until you set one)
+
+A broker is another machine, so it gets what other machines may see and
+nothing that is hidden above: the room temperature and how sure it is, the
+target, the heat, the mode and intensity, the guard and why work last
+stopped, and the temperatures of this PC. Never who is in the room, the room's
+name, the weather place, anything of mining or Folding@home accounts, or of
+the fleet. Topics carry this install's random id and the machine's name.
+
+Where the broker is and how to log in are kept in a file of their own
+(`mqtt-broker` beside the API token, for this user only), not in the settings.
+They are set, shown and forgotten on this machine only, with the token; the
+password is never shown again, and other machines don't learn whether there
+is a broker at all. The log says neither.
+
+The connection to the broker is not encrypted (TLS comes when the MQTT
+library can use the cryptography HashHeater already ships). So the broker has
+to be this machine or one on the home network, anyone on that network could
+read the broker password, and HashHeater takes no commands from the broker.
+
 ## What goes out to the internet
 
 Nothing about this machine, the room or the people in it. HashHeater has no
@@ -85,6 +105,8 @@ server of its own and sends no statistics. These are all the requests it makes:
 
 A Philips Hue bridge (off until paired) is asked on the home network only: at
 the private address you give or that mDNS finds, never through Philips' cloud.
+
+The MQTT broker above is on your home network, not on the internet.
 
 Like any request, they show your public IP address to that service. The miner,
 an earnings script of yours and the Folding@home client are programs of their
