@@ -16,18 +16,18 @@
   import type { Snapshot } from './lib/types'
 
   type Tab = 'heater' | 'room' | 'fleet' | 'workload' | 'devices' | 'settings'
-  const TABS: { id: Tab; label: string; ready: boolean }[] = [
-    { id: 'heater', label: 'Heater', ready: true },
-    { id: 'room', label: 'Room', ready: true },
-    { id: 'fleet', label: 'Fleet', ready: true },
-    { id: 'workload', label: 'Workload', ready: true },
-    { id: 'devices', label: 'Devices', ready: true },
-    { id: 'settings', label: 'Settings', ready: true },
+  const TABS: { id: Tab; label: string }[] = [
+    { id: 'heater', label: 'Heater' },
+    { id: 'room', label: 'Room' },
+    { id: 'fleet', label: 'Fleet' },
+    { id: 'workload', label: 'Workload' },
+    { id: 'devices', label: 'Devices' },
+    { id: 'settings', label: 'Settings' },
   ]
 
   const fromHash = (): Tab => {
     const h = location.hash.slice(1).split('/')[0] as Tab
-    return TABS.some((t) => t.id === h && t.ready) ? h : 'heater'
+    return TABS.some((t) => t.id === h) ? h : 'heater'
   }
   let tab = $state<Tab>(fromHash())
   function onHash() {
@@ -69,11 +69,7 @@
     <div class="brand">🔥 <b>HashHeater</b></div>
     <nav>
       {#each TABS as t (t.id)}
-        {#if t.ready}
-          <a class={['tab', { active: tab === t.id }]} href="#{t.id}">{t.label}</a>
-        {:else}
-          <span class="tab soon" title="Coming soon">{t.label}</span>
-        {/if}
+        <a class={['tab', { active: tab === t.id }]} href="#{t.id}">{t.label}</a>
       {/each}
     </nav>
     {#if !live && isDesktop()}<span class="pill">core not running</span><button class="start" disabled={starting} onclick={start}>{starting ? 'Starting…' : 'Start HashHeater'}</button>{#if startError}<span class="error" role="alert">{startError}</span>{/if}
@@ -86,20 +82,20 @@
   <StartWithComputer ask />
   {#if live && !form.core && form.loadError}<p class="error" role="alert">HashHeater's settings couldn't be read: {form.loadError}. Trying again…</p>{/if}
 
-  {#if !snap && (tab === 'heater' || tab === 'devices')}
-    <p class="waiting">Waiting for HashHeater… The numbers appear by themselves once it answers.</p>
-  {:else if tab === 'heater'}
-    <HeaterView {snap} baseC={snap?.room.base_c ?? settings.base_c} {live} />
-  {:else if tab === 'workload'}
+  {#if tab === 'workload'}
     <WorkloadView {snap} {live} />
-  {:else if tab === 'devices'}
-    <DevicesView {snap} />
   {:else if tab === 'fleet'}
     <FleetView {live} />
   {:else if tab === 'room'}
     <RoomView {live} {snap} />
   {:else if tab === 'settings'}
     <SettingsView {live} {version} />
+  {:else if !snap}
+    <p class="waiting">Waiting for HashHeater… The numbers appear by themselves once it answers.</p>
+  {:else if tab === 'devices'}
+    <DevicesView {snap} />
+  {:else}
+    <HeaterView {snap} baseC={snap.room.base_c ?? settings.base_c} {live} />
   {/if}
 
   <footer class="ver">HashHeater {version}</footer>
@@ -113,8 +109,6 @@
   .tab { color: var(--muted); padding: 6px 14px; border-radius: 999px; border: 1px solid transparent; text-decoration: none; }
   .tab:hover { color: var(--text); }
   .tab.active { color: var(--text); border-color: var(--line); background: var(--panel); }
-  .tab.soon { opacity: 0.45; cursor: default; }
-  .tab.soon:hover { color: var(--muted); }
   .ver { margin-top: 32px; text-align: center; font-size: 0.75rem; color: var(--line); }
   .waiting { padding: 32px 8px; color: var(--muted); }
   .start { font: inherit; font-size: 0.8rem; border: none; border-radius: 999px; padding: 4px 12px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; }

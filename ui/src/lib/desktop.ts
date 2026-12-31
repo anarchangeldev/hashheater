@@ -19,7 +19,6 @@ export interface UpdateInfo {
   available: boolean
   current: string
   version: string | null
-  notes: string | null
 }
 
 export const startCore = () => invoke<void>('start_core')

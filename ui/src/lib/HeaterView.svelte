@@ -8,12 +8,12 @@
   import { Note } from './note.svelte'
   import { observeRoom, setActivity, startProvider } from './api'
 
-  let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
+  let { snap, baseC, live }: { snap: Snapshot; baseC: number; live: boolean } = $props()
 
   const MODE_ICON: Record<string, string> = { heat: '🔥', science: '🧬', mining: '⛏️' }
   /** What the workload is doing right now, for a line under the big number. */
   const working = $derived.by(() => {
-    const wl = snap?.workload
+    const wl = snap.workload
     if (!wl || wl.mode === 'off') return null
     const mi = wl.modes?.find((x) => x.mode === wl.mode)
     const first = (wl.stats ?? mi?.stats ?? [])[0]
@@ -47,10 +47,10 @@
     p.availability.state === 'unavailable'
       ? `${p.availability.reason}${p.availability.hint ? ' — ' + p.availability.hint : ''}${p.action ? ' (click for options)' : ''}`
       : 'available'
-  const openProv = $derived(snap?.providers.find((p) => p.id === provOpen && isOff(p)) ?? null)
+  const openProv = $derived(snap.providers.find((p) => p.id === provOpen && isOff(p)) ?? null)
   $effect(() => {
     // Close the panel once the source is available.
-    if (provOpen && snap?.providers.find((p) => p.id === provOpen)?.availability.state === 'available') provOpen = null
+    if (provOpen && snap.providers.find((p) => p.id === provOpen)?.availability.state === 'available') provOpen = null
   })
 
   // "It's actually X °C in here" — a one-off correction, not a setting.
@@ -59,17 +59,17 @@
   const roomNote = new Note()
 
   function startCorrect() {
-    observed = snap ? Math.round(snap.room.current_c * 10) / 10 : 21
+    observed = Math.round(snap.room.current_c * 10) / 10
     roomNote.clear()
     correcting = true
   }
 
   let activityBusy = $state(false)
   async function toggleActivity(key: 'airing' | 'space_heater' | 'cat') {
-    if (!snap?.room.activity) return
+    if (!snap.room.activity) return
     await changeActivity({ [key]: !snap.room.activity[key] })
   }
-  const watts = (src: string) => snap?.room.heat_sources?.find((h) => h.source === src)?.watts ?? 0
+  const watts = (src: string) => snap.room.heat_sources?.find((h) => h.source === src)?.watts ?? 0
   async function changeActivity(change: Parameters<typeof setActivity>[0]) {
     activityBusy = true
     roomNote.clear()
@@ -96,11 +96,10 @@
   const w = (r: Reading | null | undefined) => (r ? Math.round(r.value) : null)
   const est = (r: Reading | null | undefined) => r?.quality === 'estimated'
 
-  const heatW = $derived(snap?.heat.heat_w.value ?? 0)
+  const heatW = $derived(snap.heat.heat_w.value)
   const intensity = $derived(heatW / 500)
-  const exhaustC = $derived(snap && snap.heat.exhaust_delta_k != null ? snap.room.current_c + snap.heat.exhaust_delta_k : null)
+  const exhaustC = $derived(snap.heat.exhaust_delta_k != null ? snap.room.current_c + snap.heat.exhaust_delta_k : null)
   const progress = $derived.by(() => {
-    if (!snap) return 0
     const { current_c, target_c } = snap.room
     const span = target_c - baseC
     return span <= 0 ? 1 : Math.max(0, Math.min(1, (current_c - baseC) / span))
@@ -108,172 +107,170 @@
 </script>
 
 <div>
-  {#if snap}
-    <section class="hero">
-      <Flame {intensity} />
-      <div class="hero-text">
-        <div class="label">Heating your room with</div>
-        <div class="big num">{Math.round(heatW)}<span class="unit">W</span>{#if est(snap.heat.heat_w)}<span class="est">est.</span>{/if}</div>
-        <div class="breakdown muted num">
-          {#if snap.heat.rest_w.quality === 'measured'}whole computer {w(snap.heat.components_w)} W{:else}components {w(snap.heat.components_w)} W · rest ~{w(snap.heat.rest_w)} W{/if} · PSU loss ~{w(snap.heat.psu_loss_w)} W
-        </div>
-        {#if working}
-          <a class="working" href="#workload/{working.mode}">
-            <span class={['dot', working.state]}></span>{working.text}
-          </a>
+  <section class="hero">
+    <Flame {intensity} />
+    <div class="hero-text">
+      <div class="label">Heating your room with</div>
+      <div class="big num">{Math.round(heatW)}<span class="unit">W</span>{#if est(snap.heat.heat_w)}<span class="est">est.</span>{/if}</div>
+      <div class="breakdown muted num">
+        {#if snap.heat.rest_w.quality === 'measured'}whole computer {w(snap.heat.components_w)} W{:else}components {w(snap.heat.components_w)} W · rest ~{w(snap.heat.rest_w)} W{/if} · PSU loss ~{w(snap.heat.psu_loss_w)} W
+      </div>
+      {#if working}
+        <a class="working" href="#workload/{working.mode}">
+          <span class={['dot', working.state]}></span>{working.text}
+        </a>
+      {/if}
+    </div>
+  </section>
+
+  <section class="grid">
+    <article class="card">
+      <h3>💨 Exhaust air</h3>
+      {#if exhaustC != null}
+        <div class="value num">{exhaustC.toFixed(1)} °C</div>
+        <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room{snap.heat.airflow_cfm ? ` · ~${Math.round(snap.heat.airflow_cfm)} CFM` : ''}</div>
+      {:else}
+        <div class="muted">airflow unknown</div>
+      {/if}
+    </article>
+
+    <article class="card room">
+      <h3>🏠 Room</h3>
+      <div class="value num">{snap.room.current_c.toFixed(1)}{#if snap.room.doubt_c != null}<span class="muted small" title="An estimate: nine times out of ten the room is within this. A 📍 Correct makes it smaller.">&nbsp;± {snap.room.doubt_c.toFixed(1)}</span>{/if} °C <span class="muted small">→ {snap.room.target_c.toFixed(1)} °C</span></div>
+      <div class="bar"><div class="fill" style="width: {progress * 100}%"></div></div>
+      <div class="muted">
+        {#if snap.forecast.time_to_target_s == null && snap.room.current_c > snap.forecast.equilibrium_c + 0.3}
+          At this power the room cools to {snap.forecast.equilibrium_c.toFixed(1)} °C — below the target. Get a blanket 🧣
+        {:else if snap.forecast.time_to_target_s == null}
+          Can't reach target at this power — max {snap.forecast.equilibrium_c.toFixed(1)} °C. Get a blanket 🧣
+        {:else if snap.forecast.time_to_target_s === 0}
+          Target reached 🎉
+        {:else}
+          Target in <b>{duration(snap.forecast.time_to_target_s)}</b> · max {snap.forecast.equilibrium_c.toFixed(1)} °C
         {/if}
       </div>
-    </section>
-
-    <section class="grid">
-      <article class="card">
-        <h3>💨 Exhaust air</h3>
-        {#if exhaustC != null}
-          <div class="value num">{exhaustC.toFixed(1)} °C</div>
-          <div class="muted">+{snap.heat.exhaust_delta_k?.toFixed(1)} °C above room{snap.heat.airflow_cfm ? ` · ~${Math.round(snap.heat.airflow_cfm)} CFM` : ''}</div>
-        {:else}
-          <div class="muted">airflow unknown</div>
-        {/if}
-      </article>
-
-      <article class="card room">
-        <h3>🏠 Room</h3>
-        <div class="value num">{snap.room.current_c.toFixed(1)}{#if snap.room.doubt_c != null}<span class="muted small" title="An estimate: nine times out of ten the room is within this. A 📍 Correct makes it smaller.">&nbsp;± {snap.room.doubt_c.toFixed(1)}</span>{/if} °C <span class="muted small">→ {snap.room.target_c.toFixed(1)} °C</span></div>
-        <div class="bar"><div class="fill" style="width: {progress * 100}%"></div></div>
-        <div class="muted">
-          {#if snap.forecast.time_to_target_s == null && snap.room.current_c > snap.forecast.equilibrium_c + 0.3}
-            At this power the room cools to {snap.forecast.equilibrium_c.toFixed(1)} °C — below the target. Get a blanket 🧣
-          {:else if snap.forecast.time_to_target_s == null}
-            Can't reach target at this power — max {snap.forecast.equilibrium_c.toFixed(1)} °C. Get a blanket 🧣
-          {:else if snap.forecast.time_to_target_s === 0}
-            Target reached 🎉
-          {:else}
-            Target in <b>{duration(snap.forecast.time_to_target_s)}</b> · max {snap.forecast.equilibrium_c.toFixed(1)} °C
-          {/if}
-        </div>
-        <div class="muted small">
-          {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
-          {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{snap.room.name ? ` · ${snap.room.name}` : ''} · <a class="edit" href="#room/walls" title="Walls, windows and what's behind them">edit room</a>
-        </div>
-        {#if snap.room.sensor_estimate}
-          <div class="muted small est-line">
-            {#if snap.room.sensor_estimate.room_c != null}
-              ≈ {snap.room.sensor_estimate.room_c.toFixed(1)} °C from {snap.room.sensor_estimate.label} (estimate, calibrated {snap.room.sensor_estimate.calibrations}×)
-            {:else}
-              Sensor {snap.room.sensor_estimate.label} reads {snap.room.sensor_estimate.sensor_c.toFixed(1)} °C — calibrate it with 📍 Correct
-            {/if}
-          </div>
-        {/if}
-        {#if live}
-          {#if correcting}
-            <form class="correct" onsubmit={(e) => { e.preventDefault(); sendCorrect() }}>
-              <span class="muted small">It's actually</span>
-              <input type="number" step="0.1" bind:value={observed} />
-              <span class="muted small">°C</span>
-              <button type="submit">Set</button>
-              <button type="button" class="ghost" onclick={() => (correcting = false)}>Cancel</button>
-            </form>
-          {:else}
-            <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
-          {/if}
-          {#if roomNote.said}<div class={['small', 'note', { bad: !roomNote.said.ok }]} role="status">{roomNote.said.text}</div>{/if}
-          {#if snap.room.uncertain_after_h != null}
-            <div class="small note">≈ A guess: HashHeater was off or asleep for {Math.round(snap.room.uncertain_after_h)} h. A 📍 Correct sets it right and teaches the model.</div>
-          {:else if snap.room.ask_correction}
-            <div class="small muted">A 📍 Correct now would help the model learn your room.</div>
-          {/if}
-          {#if snap.room.learned && Math.abs(snap.room.learned.offset_c) >= 0.1}
-            <div class="small muted" title="Each 📍 correction teaches the model; the forecast includes this">
-              Learned from {snap.room.learned.corrections} correction{snap.room.learned.corrections === 1 ? '' : 's'}: the room settles
-              {Math.abs(snap.room.learned.offset_c).toFixed(1)} °C {snap.room.learned.offset_c > 0 ? 'warmer' : 'colder'} than its description suggests.
-            </div>
-          {/if}
-          {#if snap.room.outdoor_source === 'weather' && snap.room.outdoor_c != null}
-            <div class="small muted">Outdoors {snap.room.outdoor_c.toFixed(1)} °C (weather)</div>
-          {/if}
-          {#if snap.room.away}
-            <div class="small muted">Away: this machine heats no room right now (Settings → Room).</div>
-          {:else if snap.room.peers?.length}
-            <div class="small muted">Also heating this room: {snap.room.peers.map((p) => `${p.name} ${Math.round(p.heat_w)} W`).join(', ')}</div>
-          {:else if watts('fleet') >= 1}
-            <div class="small muted">🖥️ Other computers in this room +{Math.round(watts('fleet'))} W</div>
-          {/if}
-          {#if snap.room.activity}
-            <div class="acts">
-              <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>
-              <button class={['act', { on: snap.room.activity.space_heater }]} disabled={activityBusy} onclick={() => toggleActivity('space_heater')} title="Your portable heater is running — its power is added to the room's heat">🔥 Space heater{snap.room.activity.space_heater && watts('space_heater') ? ` +${Math.round(watts('space_heater'))} W` : ''}</button>
-              <span class="people" title="People in the room warm it too (~70 W each, sitting). Only your fleet sees it: not in metrics, hidden from other computers on the network.">
-                🧑
-                {#each [0, 1, 2, 3] as n}
-                  <button class={['act', 'num', { on: (snap.room.activity.people ?? 0) === n || (n === 3 && (snap.room.activity.people ?? 0) > 3) }]} disabled={activityBusy} onclick={() => changeActivity({ people: n === 3 ? Math.max(3, snap?.room.activity?.people ?? 0) : n })}>{n === 3 ? '3+' : n}</button>
-                {/each}
-              </span>
-              <button class={['cat-toggle', { on: snap.room.activity.cat }]} disabled={activityBusy} onclick={() => toggleActivity('cat')} aria-label="Cat in the room" title={snap.room.activity.cat ? 'Cat counted in the model — click to remove' : 'Is the cat here? (it counts, a little)'}>🐈</button>
-            </div>
-            {#if snap.room.activity.cat}
-              <div class="small cat-line">🐈 Cat +{Math.round(watts('cat'))} W (counted in the model)</div>
-            {/if}
-            {#if (snap.room.activity.people ?? 0) > 0}
-              <div class="small muted">🧑 {snap.room.activity.people} {snap.room.activity.people === 1 ? 'person' : 'people'} +{Math.round(watts('people'))} W</div>
-            {/if}
-          {/if}
-        {/if}
-      </article>
-
-      <article class="card">
-        <h3>✨ That's like…</h3>
-        <ul class="fun">
-          {#each comparisons(heatW) as c}
-            <li><span>{c.icon}</span>{c.text}</li>
-          {/each}
-        </ul>
-      </article>
-    </section>
-
-    <section class="devices">
-      {#each snap.devices.filter((d) => d.kind === 'cpu' || d.kind === 'gpu') as d (d.id)}
-        <article class="card device">
-          <div class="dev-head">
-            <span class="kind">{d.kind.toUpperCase()}</span>
-            <span class="name">{d.name}</span>
-          </div>
-          <div class="stats num">
-            {#if d.power_w}<div><small>power</small><b>{w(d.power_w)} W</b>{#if est(d.power_w)}<span class="est">est.</span>{/if}</div>{/if}
-            {#if d.temp_c}<div class={warmth(d, snap.workload?.limits)}><small>temp</small><b>{w(d.temp_c)} °C</b></div>{/if}
-            {#if d.load_pct != null}<div><small>load</small><b>{Math.round(d.load_pct)} %</b></div>{/if}
-            {#if d.fan_pct != null}<div><small>fan</small><b>{Math.round(d.fan_pct)} %</b></div>{/if}
-          </div>
-          {#if d.power_limit_w && d.power_w}
-            <div class="bar thin"><div class="fill" style="width: {Math.min(100, (d.power_w.value / d.power_limit_w) * 100)}%"></div></div>
-            <div class="muted small">{Math.round(d.power_w.value)} / {Math.round(d.power_limit_w)} W limit</div>
-          {/if}
-        </article>
-      {/each}
-    </section>
-
-    <section class="providers">
-      {#each snap.providers as p (p.id)}
-        {#if isOff(p) && p.action && live}
-          <button class={['prov', 'off', 'fix', { open: provOpen === p.id }]} title={provTip(p)} onclick={() => (provOpen = provOpen === p.id ? null : p.id)}>
-            ○ {p.label}
-          </button>
-        {:else}
-          <span class={['prov', { off: isOff(p) }]} title={provTip(p)}>{isOff(p) ? '○' : '●'} {p.label}</span>
-        {/if}
-      {/each}
-    </section>
-    {#if openProv?.action}
-      <div class="prov-panel" role="dialog" aria-label={openProv.label}>
-        <p>{openProv.availability.state === 'unavailable' ? openProv.availability.reason : ''}.</p>
-        {#if openProv.action.kind === 'start'}
-          <button class="primary" disabled={provBusy} onclick={() => startProv(openProv!.id)}>{provBusy ? 'Waiting for Windows…' : openProv.action.label}</button>
-          {#if openProv.action.note}<p class="muted small">{openProv.action.note}</p>{/if}
-        {:else}
-          <a class="primary" href={openProv.action.url} target="_blank" rel="noopener noreferrer">{openProv.action.label} ↗</a>
-        {/if}
-        {#if provNote.said}<p class={provNote.said.ok ? 'good small' : 'bad small'}>{provNote.said.text}</p>{/if}
+      <div class="muted small">
+        {snap.room.width_m} × {snap.room.length_m} × {snap.room.height_m} m ·
+        {(snap.room.width_m * snap.room.length_m * snap.room.height_m).toFixed(1)} m³ · τ {snap.forecast.time_constant_h.toFixed(1)} h{snap.room.name ? ` · ${snap.room.name}` : ''} · <a class="edit" href="#room/walls" title="Walls, windows and what's behind them">edit room</a>
       </div>
-    {/if}
+      {#if snap.room.sensor_estimate}
+        <div class="muted small est-line">
+          {#if snap.room.sensor_estimate.room_c != null}
+            ≈ {snap.room.sensor_estimate.room_c.toFixed(1)} °C from {snap.room.sensor_estimate.label} (estimate, calibrated {snap.room.sensor_estimate.calibrations}×)
+          {:else}
+            Sensor {snap.room.sensor_estimate.label} reads {snap.room.sensor_estimate.sensor_c.toFixed(1)} °C — calibrate it with 📍 Correct
+          {/if}
+        </div>
+      {/if}
+      {#if live}
+        {#if correcting}
+          <form class="correct" onsubmit={(e) => { e.preventDefault(); sendCorrect() }}>
+            <span class="muted small">It's actually</span>
+            <input type="number" step="0.1" bind:value={observed} />
+            <span class="muted small">°C</span>
+            <button type="submit">Set</button>
+            <button type="button" class="ghost" onclick={() => (correcting = false)}>Cancel</button>
+          </form>
+        {:else}
+          <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
+        {/if}
+        {#if roomNote.said}<div class={['small', 'note', { bad: !roomNote.said.ok }]} role="status">{roomNote.said.text}</div>{/if}
+        {#if snap.room.uncertain_after_h != null}
+          <div class="small note">≈ A guess: HashHeater was off or asleep for {Math.round(snap.room.uncertain_after_h)} h. A 📍 Correct sets it right and teaches the model.</div>
+        {:else if snap.room.ask_correction}
+          <div class="small muted">A 📍 Correct now would help the model learn your room.</div>
+        {/if}
+        {#if snap.room.learned && Math.abs(snap.room.learned.offset_c) >= 0.1}
+          <div class="small muted" title="Each 📍 correction teaches the model; the forecast includes this">
+            Learned from {snap.room.learned.corrections} correction{snap.room.learned.corrections === 1 ? '' : 's'}: the room settles
+            {Math.abs(snap.room.learned.offset_c).toFixed(1)} °C {snap.room.learned.offset_c > 0 ? 'warmer' : 'colder'} than its description suggests.
+          </div>
+        {/if}
+        {#if snap.room.outdoor_source === 'weather' && snap.room.outdoor_c != null}
+          <div class="small muted">Outdoors {snap.room.outdoor_c.toFixed(1)} °C (weather)</div>
+        {/if}
+        {#if snap.room.away}
+          <div class="small muted">Away: this machine heats no room right now (Settings → Room).</div>
+        {:else if snap.room.peers?.length}
+          <div class="small muted">Also heating this room: {snap.room.peers.map((p) => `${p.name} ${Math.round(p.heat_w)} W`).join(', ')}</div>
+        {:else if watts('fleet') >= 1}
+          <div class="small muted">🖥️ Other computers in this room +{Math.round(watts('fleet'))} W</div>
+        {/if}
+        {#if snap.room.activity}
+          <div class="acts">
+            <button class={['act', { on: snap.room.activity.airing }]} disabled={activityBusy} onclick={() => toggleActivity('airing')} title="A window is wide open — the model counts the extra heat loss and the log notes it for calibration">🪟 {snap.room.activity.airing ? 'Airing…' : 'Airing'}</button>
+            <button class={['act', { on: snap.room.activity.space_heater }]} disabled={activityBusy} onclick={() => toggleActivity('space_heater')} title="Your portable heater is running — its power is added to the room's heat">🔥 Space heater{snap.room.activity.space_heater && watts('space_heater') ? ` +${Math.round(watts('space_heater'))} W` : ''}</button>
+            <span class="people" title="People in the room warm it too (~70 W each, sitting). Only your fleet sees it: not in metrics, hidden from other computers on the network.">
+              🧑
+              {#each [0, 1, 2, 3] as n}
+                <button class={['act', 'num', { on: (snap.room.activity.people ?? 0) === n || (n === 3 && (snap.room.activity.people ?? 0) > 3) }]} disabled={activityBusy} onclick={() => changeActivity({ people: n === 3 ? Math.max(3, snap.room.activity?.people ?? 0) : n })}>{n === 3 ? '3+' : n}</button>
+              {/each}
+            </span>
+            <button class={['cat-toggle', { on: snap.room.activity.cat }]} disabled={activityBusy} onclick={() => toggleActivity('cat')} aria-label="Cat in the room" title={snap.room.activity.cat ? 'Cat counted in the model — click to remove' : 'Is the cat here? (it counts, a little)'}>🐈</button>
+          </div>
+          {#if snap.room.activity.cat}
+            <div class="small cat-line">🐈 Cat +{Math.round(watts('cat'))} W (counted in the model)</div>
+          {/if}
+          {#if (snap.room.activity.people ?? 0) > 0}
+            <div class="small muted">🧑 {snap.room.activity.people} {snap.room.activity.people === 1 ? 'person' : 'people'} +{Math.round(watts('people'))} W</div>
+          {/if}
+        {/if}
+      {/if}
+    </article>
+
+    <article class="card">
+      <h3>✨ That's like…</h3>
+      <ul class="fun">
+        {#each comparisons(heatW) as c}
+          <li><span>{c.icon}</span>{c.text}</li>
+        {/each}
+      </ul>
+    </article>
+  </section>
+
+  <section class="devices">
+    {#each snap.devices.filter((d) => d.kind === 'cpu' || d.kind === 'gpu') as d (d.id)}
+      <article class="card device">
+        <div class="dev-head">
+          <span class="kind">{d.kind.toUpperCase()}</span>
+          <span class="name">{d.name}</span>
+        </div>
+        <div class="stats num">
+          {#if d.power_w}<div><small>power</small><b>{w(d.power_w)} W</b>{#if est(d.power_w)}<span class="est">est.</span>{/if}</div>{/if}
+          {#if d.temp_c}<div class={warmth(d, snap.workload?.limits)}><small>temp</small><b>{w(d.temp_c)} °C</b></div>{/if}
+          {#if d.load_pct != null}<div><small>load</small><b>{Math.round(d.load_pct)} %</b></div>{/if}
+          {#if d.fan_pct != null}<div><small>fan</small><b>{Math.round(d.fan_pct)} %</b></div>{/if}
+        </div>
+        {#if d.power_limit_w && d.power_w}
+          <div class="bar thin"><div class="fill" style="width: {Math.min(100, (d.power_w.value / d.power_limit_w) * 100)}%"></div></div>
+          <div class="muted small">{Math.round(d.power_w.value)} / {Math.round(d.power_limit_w)} W limit</div>
+        {/if}
+      </article>
+    {/each}
+  </section>
+
+  <section class="providers">
+    {#each snap.providers as p (p.id)}
+      {#if isOff(p) && p.action && live}
+        <button class={['prov', 'off', 'fix', { open: provOpen === p.id }]} title={provTip(p)} onclick={() => (provOpen = provOpen === p.id ? null : p.id)}>
+          ○ {p.label}
+        </button>
+      {:else}
+        <span class={['prov', { off: isOff(p) }]} title={provTip(p)}>{isOff(p) ? '○' : '●'} {p.label}</span>
+      {/if}
+    {/each}
+  </section>
+  {#if openProv?.action}
+    <div class="prov-panel" role="dialog" aria-label={openProv.label}>
+      <p>{openProv.availability.state === 'unavailable' ? openProv.availability.reason : ''}.</p>
+      {#if openProv.action.kind === 'start'}
+        <button class="primary" disabled={provBusy} onclick={() => startProv(openProv!.id)}>{provBusy ? 'Waiting for Windows…' : openProv.action.label}</button>
+        {#if openProv.action.note}<p class="muted small">{openProv.action.note}</p>{/if}
+      {:else}
+        <a class="primary" href={openProv.action.url} target="_blank" rel="noopener noreferrer">{openProv.action.label} ↗</a>
+      {/if}
+      {#if provNote.said}<p class={provNote.said.ok ? 'good small' : 'bad small'}>{provNote.said.text}</p>{/if}
+    </div>
   {/if}
 </div>
 
