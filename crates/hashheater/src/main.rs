@@ -4,6 +4,8 @@ use hashheater_core::physics::{Construction, Insulation, RoomGeometry, RoomModel
 use hashheater_core::sensors::{Availability, Quality, Reading, SensorHub};
 use hashheater_core::settings::Settings;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -267,16 +269,31 @@ fn serve(
         println!("   ⚠ fleet: {e}");
     }
 
-    let router = built.router;
+    let (router, engine) = (built.router, built.engine);
+    let broke = Arc::new(AtomicBool::new(false));
+    let tell = broke.clone();
     rt.block_on(async move {
         axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
+            .with_graceful_shutdown(async move {
+                let broke = async {
+                    while !engine.is_finished() {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                };
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = broke => tell.store(true, Ordering::Relaxed),
+                }
             })
             .await?;
         anyhow::Ok(())
     })?;
     built.fleet.set_enabled(false, hashheater_server::lan::Approve::Nothing); // withdraw the mDNS record on exit (not saved)
+    anyhow::ensure!(
+        !broke.load(Ordering::Relaxed),
+        "HashHeater's engine broke; hashheater.log in the data folder says where"
+    );
+
     Ok(())
 }
 

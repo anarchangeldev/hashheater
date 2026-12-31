@@ -17,7 +17,7 @@ use hashheater_server::lan::{Approve, FleetControl};
 use hashheater_server::{app, UiSource};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -50,8 +50,20 @@ fn is_dev() -> bool {
 /// A backend this app started itself.
 struct Owned {
     fleet: Arc<FleetControl>,
-    _runtime: tokio::runtime::Runtime,
+    engine: std::thread::JoinHandle<()>,
+    started: Instant,
+    runtime: tokio::runtime::Runtime,
 }
+
+impl Owned {
+    fn stop(self) {
+        self.fleet.set_enabled(false, Approve::Nothing); // mDNS goodbye
+        self.runtime.shutdown_timeout(Duration::from_secs(2));
+    }
+}
+
+/// An engine that breaks right after every start isn't started over and over.
+const RESTART_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Core {
@@ -62,6 +74,9 @@ impl Core {
     /// Make sure a HashHeater answers on our port: ours, or someone else's.
     fn ensure(&self) -> anyhow::Result<()> {
         let mut owned = self.owned.lock().map_err(|_| anyhow::anyhow!("lock"))?;
+        if let Some(broken) = owned.take_if(|o| o.engine.is_finished() && o.started.elapsed() > RESTART_AFTER) {
+            broken.stop();
+        }
         if owned.is_some() || app::already_running(port()) {
             return Ok(());
         }
@@ -86,14 +101,14 @@ impl Core {
                 eprintln!("server stopped: {e}");
             }
         });
-        *owned = Some(Owned { fleet: built.fleet, _runtime: runtime });
+        *owned = Some(Owned { fleet: built.fleet, engine: built.engine, started: Instant::now(), runtime });
         Ok(())
     }
 
     fn shutdown(&self) {
         if let Ok(mut o) = self.owned.lock() {
             if let Some(o) = o.take() {
-                o.fleet.set_enabled(false, Approve::Nothing); // mDNS goodbye
+                o.stop();
             }
         }
     }

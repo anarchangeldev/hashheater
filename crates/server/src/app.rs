@@ -41,6 +41,8 @@ pub struct Built {
     pub sync: Option<Arc<crate::room_sync::RoomSync>>,
     /// The fleet links of this instance.
     pub link: Option<Arc<crate::fleet_link::Hub>>,
+    /// Ends only when the engine broke, or when nobody listens any more.
+    pub engine: std::thread::JoinHandle<()>,
 }
 
 /// Load config, open history, start the engine thread and build the router.
@@ -120,7 +122,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         Some(s) => engine.with_sync(s.clone()),
         None => engine,
     };
-    engine.spawn();
+    let engine = engine.spawn();
 
     let state = AppState {
         latest,
@@ -146,7 +148,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         // `--lan` is explicit consent for the networks we're on now (this run only).
         fleet.set_enabled(true, crate::lan::Approve::AllHere);
     }
-    Ok(Built { router, db_path, token_path, token, fleet, sync, link })
+    Ok(Built { router, db_path, token_path, token, fleet, sync, link, engine })
 }
 
 /// Stable random id for this install's mDNS host name (`hashheater-<id>.local`).
