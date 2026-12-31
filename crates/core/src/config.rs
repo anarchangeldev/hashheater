@@ -175,6 +175,19 @@ pub struct Presence {
     pub cat: bool,
 }
 
+impl Presence {
+    /// As many as the switch in the app allows.
+    pub const MAX_PEOPLE: u8 = 20;
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.people > Self::MAX_PEOPLE {
+            return Err(format!("at most {} people", Self::MAX_PEOPLE));
+        }
+
+        Ok(())
+    }
+}
+
 impl Default for RoomConfig {
     fn default() -> Self {
         Self {
@@ -448,7 +461,7 @@ fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
 /// to its default. Checking and repairing both go through this list.
 type Part = (&'static str, fn(&Config) -> Result<(), String>, fn(&mut Config));
 
-const PARTS: [Part; 9] = [
+const PARTS: [Part; 10] = [
     ("guard limits", |c| c.workload.guard.validate(), |c| c.workload.guard = Default::default()),
     ("Folding@home", |c| c.workload.folding.validate(), |c| c.workload.folding = Default::default()),
     ("mining", |c| c.workload.mining.validate(), |c| c.workload.mining = Default::default()),
@@ -463,6 +476,7 @@ const PARTS: [Part; 9] = [
     ),
     ("weather", |c| c.weather.validate(), |c| c.weather = Default::default()),
     ("what the room learned", |c| c.room.learned.validate(), |c| c.room.learned = Default::default()),
+    ("who is in the room", |c| c.room.presence.validate(), |c| c.room.presence = Default::default()),
     ("room", |c| c.room.validate(), |c| c.room = Default::default()),
     ("this PC", Config::validate_heat, |c| c.heat = Default::default()),
     ("electricity", Config::validate_electricity, |c| c.electricity = Default::default()),
@@ -795,6 +809,18 @@ mod tests {
         assert_eq!(config.electricity.currency, "EUR");
         assert_eq!(std::fs::read_to_string(dir.join("config.unrepaired.json")).unwrap(), file);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn too_many_people_in_the_file_cost_nothing_but_themselves() {
+        let mut c: Config = serde_json::from_str(r#"{"room":{"name":"Office","presence":{"people":200}}}"#).unwrap();
+        assert!(c.validate().is_err());
+
+        assert_eq!(c.repair(), ["who is in the room"]);
+
+        assert_eq!((c.room.name.as_str(), c.room.presence.people), ("Office", 0));
+        c.room.presence.people = Presence::MAX_PEOPLE;
+        assert_eq!(c.validate(), Ok(()));
     }
 
     #[test]
