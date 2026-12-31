@@ -59,6 +59,8 @@ struct Peer {
     discovered: Option<Instant>,
     /// The machine's stable id (from its mDNS record).
     id: Option<String>,
+    /// Another port and id announced under its name while it was answering.
+    moved: Option<(u16, Option<String>)>,
 }
 
 impl Peer {
@@ -66,20 +68,32 @@ impl Peer {
         self.last_good.is_some_and(|t| t.elapsed() < ONLINE_FOR)
     }
 
-    /// What an announcement under its name says.
+    /// What an announcement under its name says. Anybody can announce any
+    /// name, so a machine that answers stays where it is until it doesn't.
     fn announced(&mut self, addrs: impl Iterator<Item = IpAddr>, port: u16, version: Option<&str>, id: Option<&str>) {
         // Address records can arrive in several events; keep them all.
         merge_addrs(&mut self.addrs, addrs);
-        self.port = port;
-        self.version = version.map(str::to_owned);
-        self.id =
-            id.filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_owned);
         self.discovered = Some(Instant::now());
+        let id =
+            id.filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_owned);
+        if self.online() {
+            self.moved = Some((port, id));
+            return;
+        }
+
+        (self.port, self.id) = (port, id);
+        self.version = version.map(str::to_owned);
     }
 
     /// No answer in a whole round.
     fn gave_up(&mut self) {
         self.error = Some("not answering".into());
+        if self.online() {
+            return;
+        }
+        if let Some((port, id)) = self.moved.take() {
+            (self.port, self.id) = (port, id);
+        }
     }
 
     /// It sent `snap` from `ip`.
@@ -550,6 +564,25 @@ mod tests {
         assert!(began.elapsed() < wait * 4, "the round took {:?}", began.elapsed());
         let silent = &fleet.peers.read().unwrap()["silent"];
         assert_eq!((silent.last_good, silent.error.as_deref()), (None, Some("not answering")));
+    }
+
+    #[test]
+    fn an_announcement_does_not_move_a_machine_that_answers() {
+        let ip = |last| IpAddr::V4(Ipv4Addr::new(192, 168, 1, last));
+        let mut desk = Peer::default();
+        desk.announced([ip(10)].into_iter(), 7878, Some("1.0.0"), Some("desk"));
+        desk.answered(ip(10), serde_json::json!({}));
+        let is = |p: &Peer| (p.addrs[0], p.port, p.id.clone());
+
+        desk.announced([ip(66)].into_iter(), 6666, Some("6.6.6"), Some("other"));
+        assert_eq!(is(&desk), (ip(10), 7878, Some("desk".into())));
+        assert_eq!(desk.version.as_deref(), Some("1.0.0"));
+
+        // It stopped answering: it may really have started again elsewhere.
+        desk.last_good = Instant::now().checked_sub(ONLINE_FOR);
+        desk.gave_up();
+        assert_eq!((desk.port, desk.id.as_deref()), (6666, Some("other")));
+        assert!(desk.addrs.contains(&ip(66)) && desk.addrs.contains(&ip(10)));
     }
 
     #[test]
