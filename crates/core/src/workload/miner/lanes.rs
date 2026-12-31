@@ -1,6 +1,7 @@
 //! Mining as a workload: the GPU and CPU lanes, restarts and the pause for games.
 
 use super::*;
+use crate::workload::gaming::{scan_once, GamePause, GameWatch, GateChange, PauseGate};
 
 /// A miner binary that was there and then wasn't.
 pub(super) const BINARY_GONE: &str = "miner binary disappeared — an antivirus may have quarantined it";
@@ -26,8 +27,8 @@ pub struct MiningWorkload {
     /// When each lane's miner last started.
     started_at: [Option<Instant>; 2],
     was_started: [bool; 2],
-    games: crate::workload::gaming::GameWatch,
-    gate: crate::workload::gaming::PauseGate,
+    games: GameWatch,
+    gate: PauseGate,
     events: Vec<WorkloadEvent>,
 }
 
@@ -66,8 +67,8 @@ impl MiningWorkload {
             failed: [None, None],
             started_at: [None; 2],
             was_started: [false; 2],
-            games: crate::workload::gaming::GameWatch::new(),
-            gate: crate::workload::gaming::PauseGate::default(),
+            games: GameWatch::new(),
+            gate: PauseGate::default(),
             events: Vec::new(),
         }
     }
@@ -139,6 +140,11 @@ impl MiningWorkload {
         r
     }
 
+    /// The saved settings of the pause for games.
+    fn gaming(&self) -> GamePause {
+        self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default()
+    }
+
     fn lane_name(i: usize) -> &'static str {
         if i == 0 {
             "Miner"
@@ -160,7 +166,7 @@ impl MiningWorkload {
     /// The only place lanes start: `may_start` is set only after the guard
     /// said yes this tick (from `start` and `renew`), never from `poll`.
     pub(super) fn supervise(&mut self, now: Instant, may_start: bool) {
-        let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
+        let gaming = self.gaming();
         // Look at running programs only while Mining is on.
         self.games.want(if self.on { Some(&gaming) } else { None });
         let resume_after = gaming.resume_after();
@@ -169,7 +175,7 @@ impl MiningWorkload {
         let known = !gaming.enabled || !self.on || self.games.scanned();
         let change = if known { self.gate.update(game, resume_after, now) } else { None };
         match change {
-            Some(crate::workload::gaming::GateChange::Paused(g)) => {
+            Some(GateChange::Paused(g)) => {
                 let was = self.started();
                 self.main.stop();
                 self.cpu.stop();
@@ -178,7 +184,7 @@ impl MiningWorkload {
                     self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
                 }
             }
-            Some(crate::workload::gaming::GateChange::Resumed) if self.on => {
+            Some(GateChange::Resumed) if self.on => {
                 self.event("workload.mining.resume", "Mining resumes: the game was closed".into());
             }
             _ => {}
@@ -270,12 +276,9 @@ impl Workload for MiningWorkload {
         // The watcher only runs while Mining is on: look once now, so no
         // miner starts during a game.
         if !self.gate.paused() {
-            let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
-            if let Some(g) = crate::workload::gaming::scan_once(&gaming) {
-                let resume_after = gaming.resume_after();
-                if let Some(crate::workload::gaming::GateChange::Paused(g)) =
-                    self.gate.update(Some(g), resume_after, Instant::now())
-                {
+            let gaming = self.gaming();
+            if let Some(g) = scan_once(&gaming) {
+                if let Some(GateChange::Paused(g)) = self.gate.update(Some(g), gaming.resume_after(), Instant::now()) {
                     self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
                 }
             }
@@ -345,7 +348,7 @@ impl Workload for MiningWorkload {
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
         let now = Instant::now();
-        let resume_after = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default().resume_after();
+        let resume_after = self.gaming().resume_after();
         let paused = (self.on && self.gate.paused()).then(|| GamePaused {
             game: self.games.game().or_else(|| self.gate.game().map(str::to_string)),
             resume_in_s: self.gate.resume_in(resume_after, now),
