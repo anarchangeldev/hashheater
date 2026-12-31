@@ -761,6 +761,28 @@ fn worker(shared: Arc<Shared>, addr: SocketAddr, marker: Option<PathBuf>) {
     }
 }
 
+/// Take in what the client sent within the read timeout, if anything. A
+/// closed, broken or long silent connection is an error.
+fn receive(ws: &mut Socket, state: &mut Value, last_msg: &mut Instant) -> Result<(), String> {
+    match ws.read() {
+        Ok(tungstenite::Message::Text(t)) => {
+            *last_msg = Instant::now();
+            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                apply_message(state, v);
+            }
+        }
+        Ok(tungstenite::Message::Close(_)) => return Err("Folding@home client closed the connection".into()),
+        Ok(_) => *last_msg = Instant::now(),
+        Err(tungstenite::Error::Io(e))
+            if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    if last_msg.elapsed() > SILENCE {
+        return Err("Folding@home client went silent".into());
+    }
+    Ok(())
+}
+
 /// One connection: mirror the state, follow the lease. Returns on error or exit.
 fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<PathBuf>) -> Result<(), String> {
     let mut state = Value::Null;
@@ -772,22 +794,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
     let mut last_resources: Option<(Value, Instant)> = None;
     send(ws, &json!({"cmd": "wus", "enable": true}))?;
     loop {
-        match ws.read() {
-            Ok(tungstenite::Message::Text(t)) => {
-                last_msg = Instant::now();
-                if let Ok(v) = serde_json::from_str::<Value>(&t) {
-                    apply_message(&mut state, v);
-                }
-            }
-            Ok(tungstenite::Message::Close(_)) => return Err("Folding@home client closed the connection".into()),
-            Ok(_) => last_msg = Instant::now(),
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if last_msg.elapsed() > SILENCE {
-            return Err("Folding@home client went silent".into());
-        }
+        receive(ws, &mut state, &mut last_msg)?;
         let have_state = state.get("info").is_some();
         let mut view = if have_state { summarize(&state) } else { ClientView::default() };
         let mut g = shared.lock();
