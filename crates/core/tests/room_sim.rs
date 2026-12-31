@@ -9,6 +9,7 @@
 
 use hashheater_core::config::{LearnedOffset, RoomActivity, RoomConfig};
 use hashheater_core::physics::{Boundary, BoundaryKind, RoomGeometry, Surroundings, AIR_W_PER_M3H_K};
+use hashheater_core::room::replay::{replay, Moment};
 use std::f64::consts::TAU;
 
 const STEP_S: f64 = 300.0;
@@ -174,31 +175,18 @@ fn estimate(room: &Room, app: App) -> (Vec<f64>, LearnedOffset) {
 
 /// The same, with what the app had learned at each step.
 fn estimate_and_learned(room: &Room, app: App) -> (Vec<f64>, Vec<LearnedOffset>) {
-    let mut config = room.described.clone();
-    config.person_w = PERSON_W;
-    let activity = RoomActivity { people: room.people, ..Default::default() };
-    let mut thermal = config.thermal(activity);
-    let mut shown = thermal.base_c;
-    let (mut out, mut learned) = (Vec::with_capacity(N), Vec::with_capacity(N));
-    for i in 0..N {
-        if i % 12 == 0 && app.weather {
-            config.surroundings.outdoor_c = room.outdoor[i];
-            thermal = config.thermal(activity);
-        }
-        let heat = room.machine_w[i] + thermal.extra_heat_w;
-        shown = thermal.model.temperature_after(shown, thermal.base_c, heat, STEP_S);
-        config.learned.advance(STEP_S, &thermal.model);
-        out.push(shown);
-        learned.push(config.learned);
-        if let Some(typed) = room.typed[i] {
-            if app.learning {
-                config.learned.learn(typed - shown, false);
-                thermal = config.thermal(activity);
-            }
-            shown = typed;
-        }
-    }
-    (out, learned)
+    let start_c = room.described.thermal(RoomActivity::default()).base_c;
+    let past: Vec<Moment> = (0..N)
+        .map(|i| Moment { typed_c: room.typed[i], ..moment(room, i, app.weather.then(|| room.outdoor[i / 12 * 12])) })
+        .collect();
+
+    replay(&room.described, start_c, &past, app.learning).into_iter().map(|s| (s.room_c, s.learned)).unzip()
+}
+
+fn moment(room: &Room, i: usize, outdoor_c: Option<f64>) -> Moment {
+    let heat_w = room.machine_w[i] + room.people as f64 * PERSON_W;
+
+    Moment { seconds: STEP_S, heat_w, outdoor_c, ..Default::default() }
 }
 
 /// Typical error (RMS) after the first four days while the computer runs.
@@ -264,22 +252,14 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
 fn drift_after_hand_over(room: &Room, offset: impl Fn(LearnedOffset) -> LearnedOffset) -> f64 {
     let from = 10 * DAY;
     let (main, learned) = estimate_and_learned(room, App { weather: true, learning: true });
-    let mut config = room.described.clone();
-    config.person_w = PERSON_W;
-    config.learned = offset(learned[from]);
-    let activity = RoomActivity { people: room.people, ..Default::default() };
-    let mut shown = main[from];
-    let mut most = 0.0_f64;
+    let config = RoomConfig { learned: offset(learned[from]), ..room.described.clone() };
     // Until somebody corrects it: from then on they are the same again.
-    for i in (from + 1..from + DAY).take_while(|&i| room.typed[i - 1].is_none()) {
-        config.surroundings.outdoor_c = room.outdoor[(i - 6) / 12 * 12 + 6];
-        let thermal = config.thermal(activity);
-        let heat = room.machine_w[i] + thermal.extra_heat_w;
-        shown = thermal.model.temperature_after(shown, thermal.base_c, heat, STEP_S);
-        most = most.max((shown - main[i]).abs());
-    }
+    let until = (from + 1..from + DAY).find(|&i| room.typed[i - 1].is_some()).unwrap_or(from + DAY);
+    let past: Vec<Moment> =
+        (from + 1..until).map(|i| moment(room, i, Some(room.outdoor[(i - 6) / 12 * 12 + 6]))).collect();
 
-    most
+    let shown = replay(&config, main[from], &past, false);
+    shown.iter().zip(&main[from + 1..]).map(|(s, m)| (s.room_c - m).abs()).fold(0.0, f64::max)
 }
 
 #[test]

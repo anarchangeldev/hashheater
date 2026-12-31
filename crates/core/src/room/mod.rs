@@ -2,4 +2,5 @@
 
 pub mod groups;
 pub mod learning;
+pub mod replay;
 pub mod report;
