@@ -214,7 +214,7 @@ impl Drop for GameWatch {
 fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new();
-    let mut last = Instant::now() - SCAN_EVERY;
+    let mut last: Option<Instant> = None;
     loop {
         let cfg = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,8 +228,8 @@ fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
                 }
             }
         };
-        if last.elapsed() >= SCAN_EVERY {
-            last = Instant::now();
+        if last.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
+            last = Some(Instant::now());
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,

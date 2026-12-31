@@ -187,8 +187,9 @@ struct Carried {
     started: Instant,
     last_activity: RoomActivity,
     last_tick: Instant,
-    last_record: Instant,
-    last_downsample: Instant,
+    /// `None` until done for the first time.
+    last_record: Option<Instant>,
+    last_downsample: Option<Instant>,
 }
 
 /// Reads the fleet's current members.
@@ -348,8 +349,8 @@ impl Engine {
             started: now,
             last_activity: self.activity.get(),
             last_tick: now,
-            last_record: now - RECORD_EVERY,
-            last_downsample: now - DOWNSAMPLE_EVERY,
+            last_record: None,
+            last_downsample: None,
         }
     }
 
@@ -668,12 +669,13 @@ impl Engine {
 
     /// History every five seconds, thinned out every hour.
     fn keep_records(&mut self, carried: &mut Carried, snap: &Snapshot, now: Instant, ts: f64) {
-        if now - carried.last_record >= RECORD_EVERY {
-            carried.last_record = now;
+        let due = |last: Option<Instant>, every| last.is_none_or(|t| now - t >= every);
+        if due(carried.last_record, RECORD_EVERY) {
+            carried.last_record = Some(now);
             self.record(ts as i64, snap);
         }
-        if now - carried.last_downsample >= DOWNSAMPLE_EVERY {
-            carried.last_downsample = now;
+        if due(carried.last_downsample, DOWNSAMPLE_EVERY) {
+            carried.last_downsample = Some(now);
             if let Some(store) = self.store.as_mut() {
                 if let Err(e) = store.downsample(ts as i64) {
                     tracing::warn!("downsample failed: {e}");
@@ -1115,6 +1117,20 @@ mod tests {
         assert!(remote_correction(&members, &room, false, now, now - Duration::from_secs(10), None).is_none());
         let old = vec![member("mac", true, snap(corr("e", 21.0, 3600.0), 20.0, false))];
         assert!(remote_correction(&old, &room, false, now + Duration::from_secs(7200), start, None).is_none());
+    }
+
+    /// Right after Windows starts there is no "an hour ago".
+    #[test]
+    fn it_starts_with_the_computer() {
+        let mut boot = Instant::now();
+        for bit in (0..64).rev() {
+            boot = boot.checked_sub(Duration::from_secs(1 << bit)).unwrap_or(boot);
+        }
+        let store = Store::open_in_memory().unwrap();
+        let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
+        let mut carried = e.begin(boot, 1000.0);
+        e.step(&mut carried, boot, 1000.0);
+        assert!(e.store.as_ref().unwrap().latest("room_c").unwrap().is_some(), "recorded from the first step");
     }
 
     #[test]
