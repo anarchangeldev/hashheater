@@ -255,26 +255,26 @@ mod tests {
     use crate::caller::private_event;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
-    use hashheater_core::sensors::{Availability, DeviceKind, SensorHub};
+    use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
+    use hashheater_core::snapshot::Snapshot;
     use hashheater_core::workload::{Mode, Workload, WorkloadKind, WorkloadManager};
     use http_body_util::BodyExt;
     use serde_json::json;
     use tower::ServiceExt;
 
+    /// A snapshot of simulated hardware.
+    fn simulated(
+        devices: Vec<DeviceSample>,
+        hub: &SensorHub,
+        activity: hashheater_core::config::RoomActivity,
+    ) -> Snapshot {
+        Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0, activity, &[], 0.0)
+    }
+
     fn state_with_snapshot() -> AppState {
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
-        let snap = hashheater_core::snapshot::Snapshot::build(
-            0.0,
-            true,
-            devices,
-            hub.statuses(),
-            &Config::default(),
-            20.0,
-            Default::default(),
-            &[],
-            0.0,
-        );
+        let snap = simulated(devices, &hub, Default::default());
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
         let guard = Arc::new(Guard::new(vec![], "x".repeat(48)));
@@ -663,17 +663,7 @@ mod tests {
         assert!(work.status().stopped.unwrap().reason.contains("someone"), "the marker is in the status");
         state.workload = work.shared();
         let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
-        let snap = hashheater_core::snapshot::Snapshot::build(
-            0.0,
-            true,
-            devices,
-            hub.statuses(),
-            &Config::default(),
-            20.0,
-            activity,
-            &[],
-            0.0,
-        );
+        let snap = simulated(devices, &hub, activity);
         assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx);
