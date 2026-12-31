@@ -19,6 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Room temperatures that are taken from another machine.
@@ -455,13 +456,6 @@ impl Replica {
         v.into_iter().map(|(id, _)| id).collect()
     }
 
-    /// The first of a room's [`order`](Self::order) that is there now.
-    pub fn leader(&self, room: &str) -> Option<String> {
-        let here = |id: &String| *id == self.me || self.peers.get(id).is_some_and(|p| p.here);
-
-        self.order(room).into_iter().find(here)
-    }
-
     // ------------------------------------------------------------ log
 
     /// Something happened on this machine. Ignored when `data` is larger than
@@ -653,6 +647,29 @@ impl Replica {
         self.awake_since = now.mono_ms;
     }
 
+    /// The last beat of another machine, if it is there now.
+    fn heard(&self, id: &str, now: Now) -> Option<&Beat> {
+        let (beat, at) = self.peers.get(id).filter(|p| p.here)?.beat.as_ref()?;
+
+        (now.mono_ms - at <= SILENT_MS).then_some(beat)
+    }
+
+    /// The machine whose temperature counts in `room`, as seen from here.
+    pub fn source(&self, room: &str, now: Now) -> Option<String> {
+        let order = self.order(room);
+        let ranked = order.iter().enumerate().filter_map(|(place, id)| {
+            let (settled, guess, correction) = if *id == self.me {
+                (self.settled, self.guess, &self.s.room.correction)
+            } else {
+                self.heard(id, now).map(|b| (b.settled, b.guess, &b.correction))?
+            };
+            // Newest correction first, then who kept running, then the user's order.
+            settled.then_some(((correction, !guess, Reverse(place)), id))
+        });
+        // With nobody to go by, the own estimate is the best there is.
+        ranked.max().map(|(_, id)| id).or_else(|| order.iter().find(|id| **id == self.me)).cloned()
+    }
+
     /// Call every ~2 s with the own model's temperature and heat.
     pub fn tick(&mut self, temp_c: f64, heat_w: f64, now: Now) -> Tick {
         if now.mono_ms - self.last_tick > SLEEP_GAP_MS {
@@ -663,52 +680,26 @@ impl Replica {
         let room = me.room.filter(|_| !me.away);
         let order = room.as_deref().map(|r| self.order(r)).unwrap_or_default();
 
-        let mut best: Option<((&Stamp, bool, usize), &str, f64)> = None;
         let mut others_w = 0.0;
         let mut silent = Vec::new();
-        for (place, id) in order.iter().enumerate() {
-            let (beat, fresh) = if *id == self.me {
-                (None, true)
-            } else {
-                let p = self.peers.get(id);
-                let b = p.and_then(|p| p.beat.as_ref());
-                let age = b.map_or(i64::MAX, |(_, at)| now.mono_ms - at);
-                if age <= HEAT_HOLD_MS {
-                    others_w += b.map_or(0.0, |(b, _)| b.heat_w);
-                }
-                (b.map(|(b, _)| b), p.is_some_and(|p| p.here) && age <= SILENT_MS)
-            };
-            if !fresh {
-                silent.push(id.clone());
-                continue;
+        for id in order.iter().filter(|id| **id != self.me) {
+            if let Some((b, at)) = self.peers.get(id).and_then(|p| p.beat.as_ref()) {
+                others_w += if now.mono_ms - at <= HEAT_HOLD_MS { b.heat_w } else { 0.0 };
             }
-            let (settled, guess, correction, temp) = match beat {
-                Some(b) => (b.settled, b.guess, &b.correction, b.temp_c),
-                None => (self.settled, self.guess, &self.s.room.correction, temp_c),
-            };
-            // Newest correction first, then who kept running, then the user's order.
-            let rank = (correction, !guess, usize::MAX - place);
-            if settled && best.is_none_or(|(b, ..)| rank > b) {
-                best = Some((rank, id, temp));
+            if self.heard(id, now).is_none() {
+                silent.push(id.clone());
             }
         }
 
-        let mut adopt_c = None;
-        let mut source = self.me.clone();
-        let mut correction = None;
-        if let Some(((c, known, _), id, temp)) = best {
-            if id != self.me {
-                adopt_c = Some(temp);
-                source = id.to_string();
-                correction = Some((c.clone(), !known));
-            }
-        }
+        let source = room.and_then(|r| self.source(&r, now)).unwrap_or_else(|| self.me.clone());
+        let followed = self.heard(&source, now).cloned(); // none when it's this machine
+        let adopt_c = followed.as_ref().map(|b| b.temp_c);
         let awake_ms = now.mono_ms - self.awake_since;
-        if let Some((c, guess)) = correction {
-            self.changes.save |= self.s.room.correction != c;
-            self.s.room.correction = c;
+        if let Some(b) = followed {
+            self.changes.save |= self.s.room.correction != b.correction;
+            self.s.room.correction = b.correction;
             self.settled = true;
-            self.guess = guess;
+            self.guess = b.guess;
         } else {
             // Nobody to learn from: the own estimate is the best there is.
             self.settled |= awake_ms >= SILENT_MS;
@@ -978,6 +969,20 @@ mod tests {
         net.run(60);
         assert_eq!(net.source(1), "m0");
         assert_eq!((net.nodes[0].temp, net.nodes[1].temp), (23.5, 23.5));
+    }
+
+    #[test]
+    fn the_machine_named_is_the_one_followed() {
+        let mut net = joined(2);
+        let saved = net.nodes[0].f.s.clone();
+        net.stop(0);
+        net.run(3600);
+        net.start(0, saved, "log-m0", 5.0);
+        net.link_all();
+        net.run(2);
+
+        assert_eq!(net.source(1), "m1", "the main one asks first");
+        assert_eq!(net.nodes[1].f.source("r1", net.now(1)).as_deref(), Some("m1"));
     }
 
     #[test]

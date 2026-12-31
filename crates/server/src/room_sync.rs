@@ -39,7 +39,7 @@ pub struct CatalogueMachine {
     pub away: bool,
     /// Chosen as the room's main machine.
     pub main: bool,
-    /// Its temperature counts first right now (main, or first stand-in).
+    /// Its temperature counts right now.
     pub leads: bool,
     pub you: bool,
 }
@@ -460,7 +460,8 @@ impl RoomSync {
     /// The fleet's rooms with who is in them and who leads, for the Rooms
     /// list.
     pub fn catalogue(&self) -> Catalogue {
-        let Ok(i) = self.inner.lock() else { return Catalogue::default() };
+        let Ok(mut i) = self.inner.lock() else { return Catalogue::default() };
+        let now = Self::now(&mut i);
         let me = self.hub.id().to_string();
         let machines = i.r.machines();
         let mine = machines.iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room.clone());
@@ -468,7 +469,7 @@ impl RoomSync {
             i.r.rooms()
                 .into_iter()
                 .map(|(id, name)| {
-                    let leader = i.r.leader(&id);
+                    let source = i.r.source(&id, now);
                     let roles = i.r.roles(&id);
                     let in_room = machines
                         .iter()
@@ -478,7 +479,7 @@ impl RoomSync {
                             name: m.name.clone(),
                             away: m.away,
                             main: roles.main.as_deref() == Some(mid.as_str()),
-                            leads: leader.as_ref() == Some(mid),
+                            leads: source.as_ref() == Some(mid),
                             you: *mid == me,
                         })
                         .collect();
