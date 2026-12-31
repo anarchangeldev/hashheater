@@ -16,6 +16,13 @@ pub struct RoomState {
     /// Other machines of the fleet in the same room, whose heat is counted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<RoomPeer>,
+    /// The estimate is a guess: HashHeater was off or asleep this many
+    /// hours since the last correction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain_after_h: Option<f64>,
+    /// A 📍 correction now would teach the model something.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ask_correction: bool,
     /// Outdoor temperature the model uses now, °C.
     pub outdoor_c: f64,
     /// Where it comes from: "weather" or "setting".
@@ -189,6 +196,8 @@ impl Snapshot {
                 away: r.away,
                 peers: peers.to_vec(),
                 correction: None,
+                uncertain_after_h: None,
+                ask_correction: false,
                 outdoor_c: r.surroundings.outdoor_c,
                 outdoor_source: "setting",
                 learned: (r.learned.corrections > 0).then_some(r.learned),

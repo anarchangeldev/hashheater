@@ -99,6 +99,11 @@ pub struct Engine {
     learn_weight: Option<f64>,
     /// Airing or the space heater since the last correction: don't learn from it.
     disturbed: bool,
+    /// Hours HashHeater was off or asleep since the last correction (the
+    /// estimate is a guess until the next one).
+    uncertain_after_h: Option<f64>,
+    /// Unix seconds of the last correction (from the event log at start).
+    last_correction_ts: Option<f64>,
 }
 
 /// A stopped session that starts again within this long (an update, a
@@ -264,6 +269,8 @@ impl Engine {
                 session_saved: None,
                 learn_weight: None,
                 disturbed: false,
+                uncertain_after_h: None,
+                last_correction_ts: None,
                 weather,
             },
             rx,
@@ -321,6 +328,12 @@ impl Engine {
 
     fn run(mut self) {
         let mut room_c = self.resume_room_estimate();
+        self.last_correction_ts = self
+            .store
+            .as_ref()
+            .and_then(|s| s.recent_events(2000).ok())
+            .and_then(|ev| ev.into_iter().find(|e| e.kind == "room.observed").map(|e| e.ts as f64));
+        let mut last_unix = unix_now();
         // Corrections made before this start are not taken over.
         let started = Instant::now();
         let mut last_activity = self.activity.get();
@@ -341,7 +354,9 @@ impl Engine {
                 return;
             }
             let now = Instant::now();
-            let dt = (now - last_tick).as_secs_f64();
+            // A tick is about a second; anything longer was sleep (counted
+            // below from the wall clock, without this machine's heat).
+            let dt = (now - last_tick).as_secs_f64().min(10.0);
             last_tick = now;
 
             let devices = self.hub.poll();
@@ -366,12 +381,22 @@ impl Engine {
             let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
             let heat_w = pc_heat.value + thermal.extra_heat_w;
             let base = thermal.base_c;
-            let current = room_c.unwrap_or(base);
+            let mut current = room_c.unwrap_or(base);
             let ts = unix_now();
+            // The machine slept (a Mac's monotonic clock stops then): the room
+            // cooled meanwhile with no heat from here.
+            let slept = (ts - last_unix) - dt;
+            last_unix = ts;
+            if slept > 30.0 {
+                current = thermal.model.temperature_after(current, base, thermal.extra_heat_w, slept);
+                if slept > 6.0 * 3600.0 {
+                    self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + slept / 3600.0);
+                }
+            }
             // What corrections teach: time gives the base temperature its say.
             let mut learned = config.room.learned;
             learned.weight = self.learn_weight.unwrap_or(learned.weight);
-            learned.advance(dt, &thermal.model);
+            learned.advance(dt + slept.max(0.0), &thermal.model);
             self.learn_weight = Some(learned.weight);
             if activity.airing || activity.space_heater {
                 self.disturbed = true;
@@ -429,6 +454,12 @@ impl Engine {
             if outdoor.is_some() {
                 snap.room.outdoor_source = "weather";
             }
+            snap.room.uncertain_after_h = self.uncertain_after_h;
+            // Ask quietly when a correction would teach something: the base
+            // has had its say and none for 3 days, or after a long gap.
+            let quiet_for = self.last_correction_ts.map(|t| ts - t).unwrap_or(f64::INFINITY);
+            snap.room.ask_correction =
+                self.uncertain_after_h.is_some() || (learned.weight > 0.8 && quiet_for > 3.0 * 86_400.0);
             snap.room.correction = self.correction.as_ref().filter(|c| now - c.at < CORRECTION_MAX_AGE).map(|c| {
                 hashheater_core::snapshot::SharedCorrection {
                     id: c.id.clone(),
@@ -540,10 +571,13 @@ impl Engine {
     /// Continue from the last stored room estimate instead of starting over.
     /// While the app was closed the PC was (as far as we know) not heating,
     /// so the room cooled towards its base temperature in the meantime.
-    fn resume_room_estimate(&self) -> Option<f64> {
+    fn resume_room_estimate(&mut self) -> Option<f64> {
         let store = self.store.as_ref()?;
         let last = store.latest("room_c").ok()??;
         let gap = (unix_now() - last.ts as f64).max(0.0);
+        if gap > 6.0 * 3600.0 {
+            self.uncertain_after_h = Some(gap / 3600.0);
+        }
         if gap > 7.0 * 86_400.0 {
             return None; // too old to mean anything
         }
@@ -554,6 +588,8 @@ impl Engine {
 
     /// A correction teaches the room how far off its description is.
     fn learn_from_correction(&mut self, mut learned: hashheater_core::config::LearnedOffset, error_c: f64) {
+        self.uncertain_after_h = None;
+        self.last_correction_ts = Some(unix_now());
         learned.learn(error_c, self.disturbed);
         self.disturbed = false;
         self.learn_weight = Some(learned.weight);

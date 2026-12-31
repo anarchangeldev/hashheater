@@ -182,6 +182,11 @@
             <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
           {/if}
           {#if correctMsg}<div class="small note">{correctMsg}</div>{/if}
+          {#if snap.room.uncertain_after_h != null}
+            <div class="small note">≈ A guess: HashHeater was off or asleep for {Math.round(snap.room.uncertain_after_h)} h. A 📍 Correct sets it right and teaches the model.</div>
+          {:else if snap.room.ask_correction}
+            <div class="small muted">A 📍 Correct now would help the model learn your room.</div>
+          {/if}
           {#if snap.room.learned && Math.abs(snap.room.learned.offset_c) >= 0.1}
             <div class="small muted" title="Each 📍 correction teaches the model; the forecast includes this">
               Learned from {snap.room.learned.corrections} correction{snap.room.learned.corrections === 1 ? '' : 's'}: the room settles
