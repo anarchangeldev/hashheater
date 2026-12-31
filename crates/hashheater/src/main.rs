@@ -31,6 +31,10 @@ enum Command {
         /// How many days back to look
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..))]
         days: u16,
+        /// Run the stored history through today's model instead of taking
+        /// what was shown then
+        #[arg(long)]
+        replay: bool,
     },
     /// Print live heat readings every second
     Watch {
@@ -118,16 +122,28 @@ fn detect(sim: bool) {
     }
 }
 
-fn model_report(days: u16) -> anyhow::Result<()> {
+fn model_report(days: u16, again: bool) -> anyhow::Result<()> {
     use hashheater_core::room::learning::{CORRECTED, DESCRIBED};
-    use hashheater_core::room::report::Report;
+    use hashheater_core::room::{replay::Past, report::Report};
     use hashheater_core::storage::{default_db_path, Store};
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     let from = now - i64::from(days) * 86_400;
     let events = match default_db_path().filter(|p| p.exists()) {
         Some(p) => {
             let s = Store::open_read_only(&p)?;
-            [s.events_of(CORRECTED, 0)?, s.events_of(DESCRIBED, 0)?].concat()
+            let described = s.events_of(DESCRIBED, 0)?;
+            let typed = if again {
+                let config = match hashheater_core::config::default_config_path() {
+                    Some(p) => hashheater_core::config::Config::load(&p)?,
+                    None => Default::default(),
+                };
+                // Only since the room is described as it is now.
+                let from = described.iter().map(|e| e.ts).max().map_or(from, |d| d.max(from));
+                Past::stored(&s, from)?.map(|past| past.estimated_again(&config.room)).unwrap_or_default()
+            } else {
+                s.events_of(CORRECTED, 0)?
+            };
+            [typed, described].concat()
         }
         None => Vec::new(),
     };
@@ -371,7 +387,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Detect => detect(cli.sim),
         Command::Token => println!("{}", hashheater_server::app::token()?),
-        Command::ModelReport { days } => model_report(days)?,
+        Command::ModelReport { days, replay } => model_report(days, replay)?,
         Command::Watch { room, room_temp, target } => watch(cli.sim, parse_room(&room)?, room_temp, target),
         Command::Serve { port, lan, allow_hosts, ui_dir, no_history } => {
             serve(cli.sim, port, lan, allow_hosts, ui_dir, no_history)?

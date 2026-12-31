@@ -172,7 +172,8 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 
 ### Phase 6 — Room intelligence
 - ✅ The room model learns an offset from corrections; `hashheater
-  model-report` says how far off the estimates were ·
+  model-report` says how far off the estimates were, with `--replay` as
+  today's model would have made them ·
   ✅ "±" next to the estimate · 🔴 learning more than the offset
 - 🟠 Two-node model (air + walls)
 - ✅ Separate boundaries instead of one base temperature: outdoors (outer
