@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Saved settings (`workload.mining.gaming`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,19 +136,22 @@ fn process_name(p: &sysinfo::Process) -> String {
         .unwrap_or_else(|| p.name().to_string_lossy().into_owned())
 }
 
-/// One scan right now (for the start of Mining: no miner during a game).
-pub fn scan_once(cfg: &GamePause) -> Option<String> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    if !cfg.enabled {
-        return None;
-    }
-    let mut sys = System::new();
+/// Refresh the process list in `sys` and return the first game running.
+fn scan(sys: &mut System, cfg: &GamePause) -> Option<String> {
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
     );
     sys.processes().values().find_map(|p| is_game(&process_name(p), p.exe(), cfg))
+}
+
+/// One scan right now (for the start of Mining: no miner during a game).
+pub fn scan_once(cfg: &GamePause) -> Option<String> {
+    if !cfg.enabled {
+        return None;
+    }
+    scan(&mut System::new(), cfg)
 }
 
 #[derive(Default)]
@@ -227,7 +231,6 @@ impl Drop for GameWatch {
 }
 
 fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut sys = System::new();
     let mut last: Option<Instant> = None;
     loop {
@@ -245,12 +248,7 @@ fn watch_loop(state: Arc<Mutex<WatchState>>, alive: Arc<AtomicBool>) {
         };
         if last.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
             last = Some(Instant::now());
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
-            );
-            let game = sys.processes().values().find_map(|p| is_game(&process_name(p), p.exe(), &cfg));
+            let game = scan(&mut sys, &cfg);
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.game = game;
             s.scanned = true;
