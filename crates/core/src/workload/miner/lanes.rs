@@ -31,8 +31,6 @@ pub struct MiningWorkload {
     events: Vec<WorkloadEvent>,
 }
 
-/// How long a lane that failed to start waits before the next try.
-pub(super) const LANE_RETRY: Duration = Duration::from_secs(60);
 /// Longest wait between tries of a miner that keeps quitting.
 pub(super) const LANE_RETRY_MAX: Duration = Duration::from_secs(600);
 /// A miner that ran this long counts as fine again (tries reset).
@@ -127,8 +125,7 @@ impl MiningWorkload {
                 self.attempts[i] = self.attempts[i].saturating_add(1);
                 self.last_error[i] = Some(e.to_string());
                 self.failed[i] = Some(self.lanes()[i].chosen().clone());
-                let wait = if self.on { backoff(self.attempts[i]) } else { LANE_RETRY };
-                self.retry_at[i] = Some(now + wait);
+                self.retry_at[i] = Some(now + backoff(self.attempts[i]));
             }
         }
         r
@@ -151,8 +148,10 @@ impl MiningWorkload {
         });
     }
 
-    /// Restart lanes that quit, pause for games; called from `poll`.
-    pub(super) fn supervise(&mut self, now: Instant) {
+    /// Notice lanes that quit, pause for games, and start lanes that are due.
+    /// The only place lanes start: `may_start` is set only after the guard
+    /// said yes this tick (from `start` and `renew`), never from `poll`.
+    pub(super) fn supervise(&mut self, now: Instant, may_start: bool) {
         let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
         // Look at running programs only while Mining is on.
         self.games.want(if self.on { Some(&gaming) } else { None });
@@ -207,7 +206,7 @@ impl MiningWorkload {
                 self.forget_tries(i);
             }
         }
-        if !self.on || self.gate.paused() {
+        if !may_start || !self.on || self.gate.paused() {
             return;
         }
         let Some(lease) = self.lease.filter(|l| now < *l) else { return };
@@ -279,34 +278,17 @@ impl Workload for MiningWorkload {
                 }
             }
         }
-        if self.gate.paused() {
-            // A game runs: Mining is on, the miners wait.
-            self.on = true;
-            return Ok(());
-        }
-        let mut first_err = None;
-        let mut any = false;
-        for i in 0..2 {
-            if !Self::ready(self.lanes()[i]) {
-                continue;
-            }
-            match self.start_lane(i, lease, Instant::now()) {
-                Ok(()) => any = true,
-                Err(e) => {
-                    first_err.get_or_insert(e);
-                }
+        // Nothing could run here: say why (a game running is no reason).
+        if !self.gate.paused() && !self.lanes().iter().any(|w| Self::ready(w)) {
+            match self.main.availability() {
+                Availability::Unavailable { reason, .. } => anyhow::bail!("{reason}"),
+                _ => anyhow::bail!("no miner is ready"),
             }
         }
-        let r = match (any, first_err) {
-            (true, _) => Ok(()),
-            (false, Some(e)) => Err(e),
-            (false, None) => self.main.start(1.0, lease),
-        };
-        if r.is_ok() {
-            self.on = true;
-            self.was_started = [self.main.started(), self.cpu.started()];
-        }
-        r
+        // On: the lanes start in `supervise`, each when its try is due.
+        self.on = true;
+        self.supervise(Instant::now(), true);
+        Ok(())
     }
 
     fn set_intensity(&mut self, _intensity: f64) {}
@@ -315,6 +297,8 @@ impl Workload for MiningWorkload {
         self.lease = Some(until);
         self.main.renew(until);
         self.cpu.renew(until);
+        // Called after the guard said yes: lanes that are due may start now.
+        self.supervise(Instant::now(), true);
     }
 
     fn stop(&mut self) {
@@ -350,7 +334,7 @@ impl Workload for MiningWorkload {
         self.cpu.poll();
         // Mining is on: start a lane that became ready, whose profile
         // changed, or whose miner quit (with growing waits); pause for games.
-        self.supervise(Instant::now());
+        self.supervise(Instant::now(), false);
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
         let now = Instant::now();

@@ -463,18 +463,61 @@ mod tests {
 
         for (attempt, wait_s) in [(1, 30), (2, 60), (3, 120)] {
             until_ended(&w);
-            w.supervise(now);
+            w.supervise(now, true);
             let wait = w.retry_at[0].expect("a retry is planned").saturating_duration_since(now);
             assert_eq!((w.attempts[0], wait.as_secs()), (attempt, wait_s));
 
             now += wait - Duration::from_secs(1);
-            w.supervise(now);
+            w.supervise(now, true);
             assert!(w.retry_at[0].is_some(), "not before its time (try {attempt})");
 
             now += Duration::from_secs(2);
-            w.supervise(now);
+            w.supervise(now, true);
             assert!(w.retry_at[0].is_none(), "started again when the wait was over (try {attempt})");
         }
+    }
+
+    #[test]
+    fn a_miner_that_cannot_start_waits_its_backoff_not_the_managers_retry() {
+        // A file that is there but is no program: every start fails.
+        let dir = std::env::temp_dir().join(format!("hh-not-a-miner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("miner.txt");
+        std::fs::write(&bin, "not a program").unwrap();
+        let mut ctx = shell_context("", no_games());
+        ctx.mining.profiles[0].binary = Some(bin);
+        ctx.mining.profiles[0].extra_args = vec!["--run".into()];
+        let mut w = MiningWorkload::new(Box::new(move || ctx.clone()));
+        w.poll();
+
+        let now = Instant::now();
+        w.start(1.0, now + Duration::from_secs(3600)).expect("on: the lane waits for its next try");
+
+        assert!(w.started(), "the manager renews instead of calling start again");
+        assert_eq!(w.attempts[0], 1);
+        let wait = w.retry_at[0].expect("a retry is planned").saturating_duration_since(now);
+        assert!((29..=30).contains(&wait.as_secs()), "{wait:?}");
+        w.renew(now + Duration::from_secs(3600));
+        assert_eq!(w.attempts[0], 1, "not tried again before its time");
+        w.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn polling_starts_no_miner_before_the_guard_has_looked() {
+        let mut w = shell_mining("exit 3", no_games());
+        w.poll();
+        w.start(1.0, Instant::now() + Duration::from_secs(3600)).unwrap();
+        until_ended(&w);
+        w.supervise(Instant::now(), false);
+        w.retry_at[0] = Some(Instant::now()); // due now
+
+        w.poll(); // what the manager does before the guard check
+
+        assert!(!w.lanes()[0].started() && w.retry_at[0].is_some(), "waits for renew, after the guard");
+        w.renew(Instant::now() + Duration::from_secs(3600));
+        assert!(w.retry_at[0].is_none(), "started once the guard said yes");
+        w.stop();
     }
 
     #[test]
@@ -500,7 +543,8 @@ mod tests {
         // Other arguments need another process: at once, and not as a failed try.
         setup.lock().unwrap().mining.profiles[0].extra_args.push("# changed".into());
         w.poll();
-        assert!(w.lanes()[0].started(), "started again in the same poll");
+        w.renew(Instant::now() + Duration::from_secs(3600)); // the same tick, after the guard
+        assert!(w.lanes()[0].started(), "started again in the same tick");
         assert_eq!((w.attempts[0], w.retry_at[0], restarts(&mut w)), (0, None, 0));
         w.stop();
     }
@@ -514,7 +558,7 @@ mod tests {
         let now = Instant::now();
         w.start(1.0, now + Duration::from_secs(3600)).unwrap();
         until_ended(&w);
-        w.supervise(now);
+        w.supervise(now, true);
         assert_eq!((w.attempts[0], w.retry_at[0].is_some()), (1, true), "the wrong setup waits for its retry");
 
         // A new name is not a correction.
@@ -529,6 +573,7 @@ mod tests {
         let long = "sleep 30";
         *setup.lock().unwrap().mining.profiles[0].extra_args.last_mut().unwrap() = long.into();
         w.poll();
+        w.renew(Instant::now() + Duration::from_secs(3600));
 
         assert!(w.lanes()[0].started());
         assert_eq!((w.attempts[0], w.retry_at[0]), (0, None));
