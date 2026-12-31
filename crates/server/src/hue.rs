@@ -14,14 +14,14 @@ use hashheater_core::smart::hue::{self, Bridge, Hue, Key, PairError, ReadError, 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Lamps and temperatures are asked this often, s.
-pub const READ_EVERY_S: f64 = 30.0;
-/// Rooms and devices are asked this often, s.
-pub const MAP_EVERY_S: f64 = 300.0;
-/// A reading older than this counts for nothing, s.
-pub const FRESH_FOR_S: f64 = 120.0;
+/// Lamps and temperatures are asked this often.
+pub const READ_EVERY: Duration = Duration::from_secs(30);
+/// Rooms and devices are asked this often.
+pub const MAP_EVERY: Duration = Duration::from_secs(300);
+/// A reading older than this counts for nothing.
+pub const FRESH_FOR: Duration = Duration::from_secs(120);
 
 /// What is asked of a bridge.
 pub trait Reads {
@@ -39,11 +39,12 @@ impl Reads for Hue {
     }
 }
 
-/// What the polling found, for the engine and the routes.
+/// What the polling found, for the engine and the routes. Its times are
+/// the monotonic clock's: a wall clock set back doesn't silence Hue.
 #[derive(Debug, Clone, Default)]
 pub struct Polled {
-    /// The latest reading and when it was read, unix seconds.
-    pub seen: Option<(Seen, f64)>,
+    /// The latest reading and when it was read.
+    pub seen: Option<(Seen, Instant)>,
     /// The bridge's rooms, (id, name), to choose from.
     pub rooms: Vec<(String, String)>,
     /// Why the last round gave nothing (cleared by the next good one).
@@ -54,8 +55,8 @@ pub struct Polled {
 
 impl Polled {
     /// The latest reading, if it is fresh at `now`.
-    pub fn fresh(&self, now: f64) -> Option<&Seen> {
-        self.seen.as_ref().filter(|(_, at)| (now - at).abs() <= FRESH_FOR_S).map(|(seen, _)| seen)
+    pub fn fresh(&self, now: Instant) -> Option<&Seen> {
+        self.seen.as_ref().filter(|(_, at)| now.saturating_duration_since(*at) <= FRESH_FOR).map(|(seen, _)| seen)
     }
 }
 
@@ -63,21 +64,23 @@ impl Polled {
 #[derive(Debug, Default)]
 pub struct Poller {
     map: Option<RoomMap>,
-    next_map: f64,
-    next_read: f64,
+    /// `None`: now.
+    next_map: Option<Instant>,
+    next_read: Option<Instant>,
 }
 
 impl Poller {
-    /// Ask what is due at `now` (unix seconds) for the Hue room `room_id`,
-    /// and tell `out`. The bridge is asked without `out` held. `false`
-    /// once polling has to stop.
-    pub fn round(&mut self, bridge: &dyn Reads, room_id: &str, now: f64, out: &Published) -> bool {
-        if now >= self.next_map {
+    /// Ask what is due at `now` for the Hue room `room_id`, and tell
+    /// `out`. The bridge is asked without `out` held. `false` once polling
+    /// has to stop.
+    pub fn round(&mut self, bridge: &dyn Reads, room_id: &str, now: Instant, out: &Published) -> bool {
+        let due = |next: Option<Instant>| next.is_none_or(|t| now >= t);
+        if due(self.next_map) {
             // Soon again if it fails.
-            self.next_map = now + READ_EVERY_S;
+            self.next_map = Some(now + READ_EVERY);
             match bridge.read_map() {
                 Ok(map) => {
-                    self.next_map = now + MAP_EVERY_S;
+                    self.next_map = Some(now + MAP_EVERY);
                     let rooms = map.rooms.iter().map(|r| (r.id.clone(), r.name.clone())).collect();
                     out.tell(|p| p.rooms = rooms);
                     self.map = Some(map);
@@ -90,13 +93,14 @@ impl Poller {
             }
         }
         let Some(map) = &self.map else { return true };
-        if now < self.next_read {
+        if !due(self.next_read) {
             return true;
         }
-        self.next_read = now + READ_EVERY_S;
+        self.next_read = Some(now + READ_EVERY);
         match bridge.read_now() {
             Ok(reading) => {
-                let seen = Seen::new(map, &reading, room_id, now as i64);
+                // The bridge's own times are wall-clock times.
+                let seen = Seen::new(map, &reading, room_id, unix_now() as i64);
                 out.tell(|p| (p.seen, p.error) = (Some((seen, now)), None));
 
                 true
@@ -107,7 +111,7 @@ impl Poller {
 
     /// Ask again at the next round.
     pub fn again(&mut self) {
-        self.next_read = 0.0;
+        self.next_read = None;
     }
 }
 
@@ -158,11 +162,22 @@ fn connect_pinned(cfg: &HueConfig) -> Option<Box<dyn Reads + Send>> {
 }
 
 /// What pairing gives: the key, the certificate to pin and the bridge's id.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Paired {
     pub key: Key,
     pub pin: [u8; 32],
     pub bridge_id: String,
+}
+
+impl std::fmt::Debug for Paired {
+    /// The key and the certificate's hash show as `<redacted>`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Paired")
+            .field("key", &self.key)
+            .field("pin", &"<redacted>")
+            .field("bridge_id", &self.bridge_id)
+            .finish()
+    }
 }
 
 /// Pairs with the bridge at a private address, under a machine name.
@@ -238,6 +253,8 @@ pub struct HueLink {
     again: Arc<AtomicBool>,
     connect: Connect,
     pair: Pair,
+    /// A simulated machine never polls.
+    demo: bool,
 }
 
 impl Default for HueLink {
@@ -250,7 +267,13 @@ impl HueLink {
     /// One that reaches bridges through `connect` (a stand-in in tests).
     pub fn with_connect(connect: Connect) -> Self {
         let pair = Arc::new(pair_pinned);
-        Self { polled: Default::default(), running: Default::default(), again: Default::default(), connect, pair }
+        let (polled, running, again) = Default::default();
+        Self { polled, running, again, connect, pair, demo: false }
+    }
+
+    /// One for a simulated machine: it never polls.
+    pub fn demo(self) -> Self {
+        Self { demo: true, ..self }
     }
 
     /// One that pairs through `pair` (a stand-in in tests).
@@ -269,7 +292,7 @@ impl HueLink {
     }
 
     /// The latest reading, if it is fresh at `now`.
-    pub fn fresh(&self, now: f64) -> Option<Seen> {
+    pub fn fresh(&self, now: Instant) -> Option<Seen> {
         self.polled.lock().unwrap_or_else(PoisonError::into_inner).fresh(now).cloned()
     }
 
@@ -281,9 +304,11 @@ impl HueLink {
     /// (Re)start polling with the settings as they are, from scratch. Only
     /// a paired bridge with Hue on is asked; `false` otherwise.
     pub fn start(&self, settings: &Settings) -> bool {
-        self.stop();
+        // Held throughout: of two starts at once, the second stops the first.
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        self.halt(running.take());
         let cfg = settings.read(|c| c.smart.hue.clone());
-        if !(cfg.enabled && cfg.paired()) {
+        if self.demo || !(cfg.enabled && cfg.paired()) {
             return false;
         }
         let Some(bridge) = (self.connect)(&cfg) else {
@@ -304,7 +329,7 @@ impl HueLink {
                 if again.swap(false, Ordering::SeqCst) {
                     poller.again();
                 }
-                if !poller.round(bridge.as_ref(), cfg.room_id.as_deref().unwrap_or_default(), unix_now(), &out) {
+                if !poller.round(bridge.as_ref(), cfg.room_id.as_deref().unwrap_or_default(), Instant::now(), &out) {
                     break;
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -312,7 +337,7 @@ impl HueLink {
         };
         match std::thread::Builder::new().name("hashheater-hue".into()).spawn(poll) {
             Ok(thread) => {
-                *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(Running { stop, thread });
+                *running = Some(Running { stop, thread });
                 true
             }
             Err(e) => {
@@ -324,7 +349,12 @@ impl HueLink {
 
     /// Stop polling and forget what it found.
     pub fn stop(&self) {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        self.halt(running.take());
+    }
+
+    /// Tell `running` to stop and forget what was found.
+    fn halt(&self, running: Option<Running>) {
         let mut polled = self.polled.lock().unwrap_or_else(PoisonError::into_inner);
         // Under the lock the thread publishes with: nothing it read comes after.
         if let Some(r) = running {
@@ -335,7 +365,7 @@ impl HueLink {
 
     /// As if the thread had just read `seen` at `at`.
     #[cfg(test)]
-    pub(crate) fn publish(&self, seen: Seen, at: f64) {
+    pub(crate) fn publish(&self, seen: Seen, at: Instant) {
         self.polled.lock().unwrap().seen = Some((seen, at));
     }
 
@@ -349,17 +379,19 @@ impl HueLink {
 /// the room sensor and calibrated like the others. It borrows the Board
 /// kind, which has no guard limit and no power: it never stops a load and
 /// adds nothing to this computer's heat.
-pub fn thermometer(seen: &Seen) -> Option<DeviceSample> {
-    let (id, temp_c) = (seen.sensor_id.as_ref()?, seen.temperature_c?);
-    let mut d = DeviceSample::new(format!("{}{id}", hue::DEVICE_PREFIX), DeviceKind::Board, "Hue sensor");
-    d.temp_c = Some(hashheater_core::sensors::Reading::measured(temp_c));
+pub fn thermometers(seen: &Seen) -> Vec<DeviceSample> {
+    let thermometer = |(id, temp_c): &(String, f64)| {
+        let mut d = DeviceSample::new(format!("{}{id}", hue::DEVICE_PREFIX), DeviceKind::Board, "Hue sensor");
+        d.temp_c = Some(hashheater_core::sensors::Reading::measured(*temp_c));
+        d
+    };
 
-    Some(d)
+    seen.temperatures.iter().map(thermometer).collect()
 }
 
 /// What the lamps lit tell the room model: that somebody is probably in.
 pub fn hints(seen: &Seen) -> Hints {
-    Hints { somebody: seen.somebody_hint(), ..Hints::default() }
+    Hints { somebody: seen.somebody_hint() }
 }
 
 pub(crate) fn unix_now() -> f64 {
@@ -415,6 +447,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// A moment `s` seconds after the tests' first.
+    pub(crate) fn at(s: f64) -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *START.get_or_init(Instant::now) + Duration::from_secs_f64(s)
+    }
+
     fn published() -> Published {
         Published { polled: Default::default(), stop: Default::default() }
     }
@@ -428,39 +466,39 @@ pub(crate) mod tests {
         let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
 
         for t in 0..600 {
-            assert!(poller.round(&bridge, ROOM, 1_000_000.0 + t as f64, &out));
+            assert!(poller.round(&bridge, ROOM, at(1_000_000.0 + t as f64), &out));
         }
 
         assert_eq!((bridge.reads.load(Ordering::SeqCst), bridge.maps.load(Ordering::SeqCst)), (20, 2));
         let p = polled(&out);
-        let (seen, at) = p.seen.clone().unwrap();
-        assert_eq!((seen.lit, seen.temperature_c, at), (1, Some(21.5), 1_000_570.0));
+        let (seen, when) = p.seen.clone().unwrap();
+        assert_eq!((seen.lit, seen.temperatures, when), (1, vec![("temp-made-up-1".into(), 21.5)], at(1_000_570.0)));
         assert_eq!(p.rooms.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["Office", "Kitchen"]);
     }
 
     #[test]
     fn a_busy_bridge_keeps_the_last_reading_which_still_gets_older() {
         let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
-        poller.round(&bridge, ROOM, 1000.0, &out);
+        poller.round(&bridge, ROOM, at(1000.0), &out);
         bridge.fail.lock().unwrap().extend(std::iter::repeat_n(ReadError::SkipRound, 4));
 
         for t in 1001..=1121 {
-            poller.round(&bridge, ROOM, t as f64, &out);
+            poller.round(&bridge, ROOM, at(t as f64), &out);
         }
 
         let p = polled(&out);
-        assert_eq!((p.seen.as_ref().map(|(_, at)| *at), p.error.clone()), (Some(1000.0), None));
-        assert!(p.fresh(1120.0).is_some());
-        assert!(p.fresh(1121.0).is_none(), "older than two minutes: gone, not frozen");
+        assert_eq!((p.seen.as_ref().map(|(_, when)| *when), p.error.clone()), (Some(at(1000.0)), None));
+        assert!(p.fresh(at(1120.0)).is_some());
+        assert!(p.fresh(at(1121.0)).is_none(), "older than two minutes: gone, not frozen");
     }
 
     #[test]
     fn a_changed_bridge_stops_polling_until_paired_again() {
         let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
-        poller.round(&bridge, ROOM, 1000.0, &out);
+        poller.round(&bridge, ROOM, at(1000.0), &out);
         bridge.fail.lock().unwrap().push(ReadError::BridgeChanged);
 
-        assert!(!poller.round(&bridge, ROOM, 1030.0, &out));
+        assert!(!poller.round(&bridge, ROOM, at(1030.0), &out));
 
         let p = polled(&out);
         assert_eq!((p.error.as_deref(), p.halted), (Some("the bridge changed, pair again"), true));
@@ -471,7 +509,7 @@ pub(crate) mod tests {
         let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
         bridge.fail.lock().unwrap().push(ReadError::KeyRejected);
 
-        assert!(!poller.round(&bridge, ROOM, 1000.0, &out), "not asked every 30 s for ever");
+        assert!(!poller.round(&bridge, ROOM, at(1000.0), &out), "not asked every 30 s for ever");
 
         let p = polled(&out);
         assert!(p.error.as_deref().is_some_and(|e| e.ends_with("pair again")), "{:?}", p.error);
@@ -483,9 +521,9 @@ pub(crate) mod tests {
         let (bridge, out, mut poller) = (StandIn::default(), published(), Poller::default());
         bridge.fail.lock().unwrap().push(ReadError::Other("made-up hiccup".into()));
 
-        assert!(poller.round(&bridge, ROOM, 1000.0, &out));
+        assert!(poller.round(&bridge, ROOM, at(1000.0), &out));
         assert!(polled(&out).error.unwrap().contains("made-up hiccup"));
-        poller.round(&bridge, ROOM, 1030.0, &out);
+        poller.round(&bridge, ROOM, at(1030.0), &out);
 
         assert_eq!(polled(&out).error, None, "a good round clears it");
     }
@@ -503,6 +541,66 @@ pub(crate) mod tests {
         assert!(link.polled().error.unwrap().ends_with("pair again"));
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(bridge.reads.load(Ordering::SeqCst), 1, "asked once, not again");
+    }
+
+    /// A stand-in whose copies count how many threads still hold one.
+    struct Held(StandIn, Arc<AtomicU32>);
+
+    impl Reads for Held {
+        fn read_map(&self) -> Result<RoomMap, ReadError> {
+            self.0.read_map()
+        }
+        fn read_now(&self) -> Result<Reading, ReadError> {
+            self.0.read_now()
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.1.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn starts_at_once_leave_one_thread_and_stopping_ends_it() {
+        let (alive, settings) = (Arc::new(AtomicU32::new(0)), Settings::default());
+        settings.set(paired).unwrap();
+        let held = alive.clone();
+        let link = HueLink::with_connect(Arc::new(move |_: &HueConfig| {
+            held.fetch_add(1, Ordering::SeqCst);
+            // Slow, so that the starts overlap.
+            std::thread::sleep(Duration::from_millis(20));
+            Some(Box::new(Held(StandIn::default(), held.clone())) as Box<dyn Reads + Send>)
+        }));
+
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| link.start(&settings));
+            }
+        });
+        assert!(until(|| alive.load(Ordering::SeqCst) == 1), "one thread polls: {}", alive.load(Ordering::SeqCst));
+        link.stop();
+
+        assert!(until(|| alive.load(Ordering::SeqCst) == 0), "none is left asking the old bridge");
+    }
+
+    #[test]
+    fn a_simulated_machine_never_polls() {
+        let (asked, bridge, settings) = (Arc::new(AtomicU32::new(0)), StandIn::default(), Settings::default());
+        settings.set(paired).unwrap();
+        let link = counting(&asked, &bridge).demo();
+
+        assert!(!link.start(&settings));
+
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert!(!link.is_running());
+    }
+
+    #[test]
+    fn the_pinned_hash_never_shows_in_debug() {
+        let paired = Paired { key: Key::new("made-up-application-key-0003"), pin: [0xab; 32], bridge_id: "b".into() };
+        let shown = format!("{paired:?}");
+        assert!(!shown.contains("171") && !shown.contains("made-up-application-key"), "{shown}");
     }
 
     fn counting(asked: &Arc<AtomicU32>, bridge: &StandIn) -> HueLink {
@@ -572,7 +670,7 @@ pub(crate) mod tests {
 
         assert!(until(|| bridge.reads.load(Ordering::SeqCst) == 1), "asked right away");
         assert_eq!(bridge.maps.load(Ordering::SeqCst), 1, "the rooms too, right after pairing");
-        assert!(link.is_running() && link.fresh(unix_now()).is_some());
+        assert!(link.is_running() && link.fresh(Instant::now()).is_some());
     }
 
     #[test]
@@ -581,12 +679,12 @@ pub(crate) mod tests {
         settings.set(paired).unwrap();
         let link = counting(&asked, &bridge);
         assert!(link.start(&settings));
-        assert!(until(|| link.fresh(unix_now()).is_some()));
+        assert!(until(|| link.fresh(Instant::now()).is_some()));
 
         link.stop();
 
         assert!(until(|| !link.is_running()), "the thread ends");
-        assert!(link.fresh(unix_now()).is_none() && link.polled().rooms.is_empty());
+        assert!(link.fresh(Instant::now()).is_none() && link.polled().rooms.is_empty());
     }
 
     #[test]

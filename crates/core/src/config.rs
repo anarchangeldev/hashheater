@@ -185,8 +185,6 @@ pub struct RoomActivity {
 /// who was entered.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Hints {
-    /// Heat of the lamps lit in the room, W.
-    pub lights_w: f64,
     /// A lamp is lit: somebody is probably in the room.
     pub somebody: bool,
 }
@@ -200,7 +198,7 @@ impl Hints {
 
     /// Nothing hinted.
     pub fn none(&self) -> bool {
-        self.lights_w <= 0.0 && !self.somebody
+        !self.somebody
     }
 }
 
@@ -323,12 +321,9 @@ impl RoomConfig {
     }
 
     /// The room model this machine steps with: [`RoomConfig::thermal`]
-    /// with what the smart home hints (somebody in, the lamps' heat).
+    /// with what the smart home hints (somebody in).
     pub fn thermal_here(&self, activity: RoomActivity, hints: Hints) -> Thermal {
-        let mut t = self.thermal(hints.activity(activity));
-        t.add(crate::smart::hue::LIGHTS, hints.lights_w);
-
-        t
+        self.thermal(hints.activity(activity))
     }
 
     /// What the description comes down to, for telling two of them apart.
