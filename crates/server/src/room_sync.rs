@@ -887,6 +887,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// The fleet's weather place is one no machine takes: each keeps its own.
+    pub(crate) fn nobody_takes_the_weather(s: &RoomSync) {
+        let mut i = s.inner.lock().unwrap();
+        let now = RoomSync::now(&mut i);
+        i.r.set(WEATHER_KEY, serde_json::Value::Null, now);
+    }
+
     /// The weather was switched on on a machine in `room`.
     pub(crate) fn others_turn_the_weather_on(s: &RoomSync, room: &str) {
         let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
