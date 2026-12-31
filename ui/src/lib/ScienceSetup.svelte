@@ -217,7 +217,7 @@
     <section class="card">
       <h3>Work units</h3>
       {#if fd.units.length}
-        <table>
+        <div class="wide"><table>
           <thead>
             <tr><th>Project</th><th>On</th><th>State</th><th class="prog">Progress</th><th class="r">PPD</th><th class="r">ETA</th><th class="r">Credit</th><th class="r" title="Time the unit has been computed, all runs together">Computed for</th></tr>
           </thead>
@@ -241,8 +241,7 @@
               </tr>
             {/each}
           </tbody>
-        </table>
-      <WorkHistory mode="science" />
+        </table></div>
         <p class="muted small">Project numbers open what the unit researches. Credit is the base points; finishing early adds a bonus (with a passkey).</p>
       {:else}
         <p class="muted">No work units right now{#if active} — the client is asking for work{/if}.</p>
@@ -321,6 +320,9 @@
     </div>
   {/if}
 
+  <!-- Also with the client closed: what it did before is still ours. -->
+  <section class="card"><WorkHistory mode="science" {live} /></section>
+
   <p class="muted small foot">
     HashHeater only tells the client to fold or pause. Turning Science off — or HashHeater closing, crashing or the guard
     tripping — pauses it; the current work unit continues later.
@@ -349,7 +351,9 @@
   .stats { list-style: none; padding: 0; margin: 6px 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  /* A phone scrolls the table, not the page. */
+  .wide { overflow-x: auto; }
+  table { width: 100%; white-space: nowrap; border-collapse: collapse; font-size: 0.88rem; }
   th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
   td { padding: 7px 8px; border-bottom: 1px dashed var(--panel-2); vertical-align: top; }
   .r { text-align: right; }
@@ -360,11 +364,11 @@
   .bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--ember-2)); }
   .dev { font-size: 0.7rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--muted); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
-  .kv { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
+  .kv { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 0.9rem; }
   .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
   .kv li span { color: var(--muted); }
   .kv li b { text-align: right; font-weight: 500; }
-  .kv select { font: inherit; font-size: 0.85rem; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
+  .kv select { min-width: 0; font: inherit; font-size: 0.85rem; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; }
   details { margin-top: 4px; }
   summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   .fields { display: grid; gap: 6px; margin: 10px 0; max-width: 460px; }

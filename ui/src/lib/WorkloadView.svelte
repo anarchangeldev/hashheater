@@ -5,6 +5,7 @@
   import { fmtWorkStat } from './fun'
   import ScienceSetup from './ScienceSetup.svelte'
   import MiningSetup from './MiningSetup.svelte'
+  import WorkHistory from './WorkHistory.svelte'
   import type { DeviceSample, GuardLimits, Snapshot, WorkloadMode } from './types'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
@@ -354,6 +355,7 @@
       </section>
     </div>
     {:else}
+    <section class="card"><WorkHistory mode="heat" {live} /></section>
     <section class="card note">
       <h3>What the heat load does — honestly</h3>
       <ul>

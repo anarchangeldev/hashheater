@@ -78,7 +78,7 @@
       </tbody>
     </table></div>
 
-    {#if all.some((s) => s.currency && s.currency !== cur)}
+    {#if money && all.some((s) => s.currency && s.currency !== cur)}
       <p class="muted small">Only money in {cur} is added up. What was estimated in another currency is in the sessions below.</p>
     {/if}
 
