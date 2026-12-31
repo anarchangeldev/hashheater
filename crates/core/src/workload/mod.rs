@@ -702,6 +702,8 @@ impl WorkloadManager {
         let lease = now + std::time::Duration::from_secs_f64(self.limits.stale_after_s);
         let want = mode != Mode::Off && self.guard_state.is_ok();
         let intensity = self.intensity;
+        // What the work adds is told against the idle machine: look at that first.
+        let idle_known = self.baseline_w.is_some() || heat_w.is_none();
         if want {
             let failed = self.state == RunState::Failed;
             let Some(w) = self.slot_mut(mode) else { return };
@@ -709,7 +711,7 @@ impl WorkloadManager {
                 w.set_intensity(intensity);
                 w.renew(lease);
                 self.state = if w.running() { RunState::Running } else { RunState::Waiting };
-            } else if !failed {
+            } else if !failed && idle_known {
                 let label = w.label();
                 match w.start(intensity, lease) {
                     Ok(()) => {
@@ -873,10 +875,14 @@ mod tests {
         vec![d]
     }
 
+    /// A manager that has seen the idle machine once, like any that runs.
     fn setup() -> (WorkloadManager, Probe, Instant) {
         let p = Probe::default();
-        let m = WorkloadManager::new(Box::new(Fake(p.clone(), 0.0)), &WorkloadConfig::default());
-        (m, p, Instant::now())
+        let mut m = WorkloadManager::new(Box::new(Fake(p.clone(), 0.0)), &WorkloadConfig::default());
+        let t0 = Instant::now();
+        tick(&mut m, 50.0, t0, 100.0);
+
+        (m, p, t0)
     }
 
     fn tick(m: &mut WorkloadManager, t: f64, at: Instant, heat: f64) {
@@ -945,6 +951,18 @@ mod tests {
         m.tick(&d, None, &WorkloadConfig::default(), t0 + Duration::from_secs(12), 0.0);
         assert_eq!(m.status().state, RunState::Paused);
         assert_eq!(p.stops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn work_resumed_at_the_start_knows_what_it_adds() {
+        let cfg = WorkloadConfig { on_start: OnStart::Resume, last_mode: Mode::Heat, ..Default::default() };
+        let mut m = WorkloadManager::new(Box::new(Fake(Probe::default(), 0.0)), &cfg);
+        let t0 = Instant::now();
+        for (s, heat) in [(0, 80.0), (1, 80.0), (2, 140.0)] {
+            tick(&mut m, 50.0, t0 + Duration::from_secs(s), heat);
+        }
+        assert_eq!(m.status().state, RunState::Running);
+        assert_eq!(m.status().added_w.expect("the idle machine was seen").value, 60.0);
     }
 
     #[test]
@@ -1043,8 +1061,9 @@ mod tests {
 
     #[test]
     fn gpu_workload_runs_without_a_cpu_temperature() {
-        let (m, heat, t0) = setup();
-        let gp = Probe::default();
+        // Not `setup`: this machine never had one.
+        let (heat, gp, t0) = (Probe::default(), Probe::default(), Instant::now());
+        let m = WorkloadManager::new(Box::new(Fake(heat.clone(), 0.0)), &WorkloadConfig::default());
         let mut m = m.with_workload(Mode::Mining, Box::new(GpuFake(Fake(gp.clone(), 0.0))));
         let cfg = WorkloadConfig::default();
         m.tick(&gpu_box(60.0), None, &cfg, t0, 0.0);
