@@ -10,7 +10,11 @@ const TOO_SOON_S: i64 = 3 * 3600;
 
 /// Whether somebody can have read `temp_c` off a thermometer in a room.
 pub fn check_typed(temp_c: f64) -> Result<(), String> {
-    crate::config::check_ranges(&[("the temperature", temp_c, -30.0, 50.0)])
+    if !(-30.0..=50.0).contains(&temp_c) {
+        return Err("the temperature must be between -30 and 50 °C".into());
+    }
+
+    Ok(())
 }
 
 /// What is logged with a correction. `from`: the machine it was typed on,

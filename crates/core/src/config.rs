@@ -403,7 +403,7 @@ pub struct Config {
 }
 
 /// (what it is, value, lowest, highest)
-pub(crate) fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
+fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
     for &(name, v, lo, hi) in values {
         if !(v.is_finite() && (lo..=hi).contains(&v)) {
             return Err(format!("{name} must be between {lo} and {hi}"));

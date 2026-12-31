@@ -872,7 +872,8 @@ pub(crate) mod tests {
         let mut other = Replica::new("other", "other-log", Saved::default(), now);
         change(&mut other, Now { utc_ms: now.utc_ms + 1000, ..now });
         i.r.connected("other");
-        for (_, msg) in other.connected("this") {
+        let greeting = other.connected("this");
+        for (_, msg) in greeting.into_iter().chain(other.tick(24.0, 0.0, now).out) {
             i.r.receive("other", msg, now);
         }
     }
@@ -882,6 +883,27 @@ pub(crate) mod tests {
         let mut i = s.inner.lock().unwrap();
         let now = RoomSync::now(&mut i);
         i.r.set(WEATHER_KEY, serde_json::Value::Null, now);
+    }
+
+    #[test]
+    fn the_rooms_list_names_the_machine_that_is_followed() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let id = s.my_room().unwrap();
+        another_machine(&s, |other, now| {
+            other.set_me("Other", Some(&id), false, now);
+            other.corrected(now);
+        });
+
+        let leads = || {
+            let machines = s.catalogue().rooms.remove(0).machines.into_iter();
+            machines.filter(|m| m.leads).map(|m| m.name).collect::<Vec<_>>()
+        };
+
+        assert_eq!(leads(), ["Other"], "corrected last, though it joined last");
+        assert_eq!(s.step(&mut room, &mut act, 20.0, 0.0, true).tick.unwrap().adopt_c, Some(24.0));
+        assert_eq!(leads(), ["A"], "taken over by the first in the order");
     }
 
     /// The weather was switched on on a machine in `room`.

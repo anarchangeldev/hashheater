@@ -4,6 +4,7 @@
 //! - `events`: every notification, delivered or not — shown on the dashboard
 //!   and re-sendable later
 
+use crate::room::learning::HISTORY;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -324,13 +325,14 @@ impl Store {
 
     /// What learning goes by since `from`, oldest first.
     pub fn room_history(&self, from: i64) -> anyhow::Result<Vec<Event>> {
-        let mut events = Vec::new();
-        for kind in crate::room::learning::HISTORY {
-            events.extend(self.events_of(kind, from)?);
-        }
-        events.sort_by_key(|e| (e.ts, e.id));
+        let kinds = HISTORY.map(|kind| format!("'{kind}'")).join(", ");
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, ts, level, kind, message, data, delivered FROM events
+             WHERE kind IN ({kinds}) AND ts >= ?1 ORDER BY ts, id"
+        ))?;
+        let rows = st.query_map(params![from], row_to_event)?;
 
-        Ok(events)
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Newest first.
