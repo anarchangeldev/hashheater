@@ -286,13 +286,35 @@ impl MinerWorkload {
     /// Pick the profile to run and publish the state for the UI.
     fn choose(&mut self, now: Instant, ts: f64) {
         let mining = self.ctx.mining.clone();
-        let quotes = if mining.prices.enabled {
-            self.feed.want(&mining, &self.ctx.currency, mining.prices.refresh_min);
+        let quotes = self.quotes(&mining);
+        let (states, not_ready) = self.profile_states(&mining, &quotes, now);
+        let previous = self.switcher.current().map(str::to_string);
+        let pick = self.pick(&mining, &states, now);
+        let active = pick.as_ref().map(|(id, _)| id.clone());
+        self.note_switch(previous, pick, &states, ts);
+        self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
+        self.cfg_not_ready = not_ready.into_iter().find(|(id, _)| active.as_ref() == Some(id)).and_then(|(_, r)| r);
+        self.publish(&mining, active, states, &quotes, now);
+    }
+
+    /// Ask for prices when allowed, and what is known of them.
+    fn quotes(&mut self, mining: &MiningConfig) -> Quotes {
+        if mining.prices.enabled {
+            self.feed.want(mining, &self.ctx.currency, mining.prices.refresh_min);
             self.feed.quotes()
         } else {
             self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh_min);
             Quotes::default()
-        };
+        }
+    }
+
+    /// How each profile does: ready or why not, and what it would earn.
+    fn profile_states(
+        &mut self,
+        mining: &MiningConfig,
+        quotes: &Quotes,
+        now: Instant,
+    ) -> (Vec<ProfileState>, Vec<(String, Option<NotReady>)>) {
         let mut states = Vec::new();
         let mut not_ready = Vec::new();
         for p in &mining.profiles {
@@ -317,7 +339,7 @@ impl MinerWorkload {
                 m.hashrate_hs.or(p.hashrate_hs),
                 m.hashrate_hs.is_some(),
                 m.power_w.or(p.power_w),
-                &quotes,
+                quotes,
                 self.ctx.price_per_kwh,
             );
             if matches!(p.revenue, Revenue::Script { .. }) {
@@ -339,8 +361,12 @@ impl MinerWorkload {
                 account,
             });
         }
-        let previous = self.switcher.current().map(str::to_string);
-        let pick = match mining.switching {
+        (states, not_ready)
+    }
+
+    /// The profile to run, and why: the one chosen by hand, or the best paid.
+    fn pick(&mut self, mining: &MiningConfig, states: &[ProfileState], now: Instant) -> Option<(String, String)> {
+        match mining.switching {
             Switching::Manual => {
                 let sel = mining.selected.as_deref();
                 let id = sel
@@ -360,8 +386,17 @@ impl MinerWorkload {
                     .collect();
                 self.switcher.decide(&scored, &mining.auto, now)
             }
-        };
-        let active = pick.as_ref().map(|(id, _)| id.clone());
+        }
+    }
+
+    /// Tell of a switch to another profile (the event and the last switch).
+    fn note_switch(
+        &mut self,
+        previous: Option<String>,
+        pick: Option<(String, String)>,
+        states: &[ProfileState],
+        ts: f64,
+    ) {
         if let Some((to, reason)) = &pick {
             if previous.as_deref() != Some(to.as_str()) {
                 let name = |id: &str| states.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone());
@@ -383,8 +418,17 @@ impl MinerWorkload {
                     Some(SwitchInfo { ts, from: previous.clone(), to: to.clone(), reason: reason.clone() });
             }
         }
-        self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
-        self.cfg_not_ready = not_ready.into_iter().find(|(id, _)| active.as_ref() == Some(id)).and_then(|(_, r)| r);
+    }
+
+    /// The state the UI reads.
+    fn publish(
+        &mut self,
+        mining: &MiningConfig,
+        active: Option<String>,
+        states: Vec<ProfileState>,
+        quotes: &Quotes,
+        now: Instant,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.switching = mining.switching;
         st.active = active;
