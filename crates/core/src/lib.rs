@@ -7,6 +7,7 @@
 pub const VERSION: &str = env!("HASHHEATER_VERSION");
 
 pub mod config;
+pub mod fleet_sync;
 pub mod heat;
 pub mod physics;
 pub mod sensors;
