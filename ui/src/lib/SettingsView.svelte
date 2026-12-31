@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, putConfig, setToken, toCore, tokenFromApp, updateConfig, getWeather, patchRoom, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
-  import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
+  import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Settings, type Side } from './settings.svelte'
+  import { mergeEdits, same } from './merge'
 
   import RoomBox from './RoomBox.svelte'
   import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
@@ -309,6 +310,17 @@
     if (live && !core) loadFromCore()
   })
 
+  /** Show what changed elsewhere; what's being typed right now stays. */
+  function showSaved(edited: CoreConfig, saved: CoreConfig) {
+    const typed = toCore($state.snapshot(settings) as Settings, saved)
+    const shown = fromCore(typed)
+    const next = fromCore(mergeEdits(edited, typed, saved))
+    for (const k of Object.keys(next) as (keyof Settings)[]) {
+      if (!same(shown[k], next[k])) Object.assign(settings, { [k]: next[k] })
+    }
+    saveSettings()
+  }
+
   async function push() {
     if (!live || !core) {
       saveState = 'local'
@@ -320,9 +332,13 @@
     }
     saveState = 'saving'
     try {
-      // Start from the core's latest, so parts this page doesn't edit stay as they are now.
+      // Send only what was edited here, on top of the core's latest: another
+      // window or another machine may have changed the rest meanwhile.
+      const edited = toCore($state.snapshot(settings) as Settings, core)
       const fresh = await getConfig().catch(() => core!)
-      core = await putConfig(toCore(settings, fresh))
+      const saved = await putConfig(mergeEdits(toCore(fromCore(core), core), edited, fresh))
+      core = saved
+      showSaved(edited, saved)
       saveState = 'saved'
       clearTimeout(flash)
       flash = setTimeout(() => (saveState = 'idle'), 1500)
