@@ -100,9 +100,9 @@
         {:else}
           <button class="ghost" onclick={() => act(async () => (shown = await showPassword()))}>Show the password</button>
         {/if}
-        <button class="ghost" disabled={busy} onclick={() => confirm('Leave the fleet? This machine stops sharing with the others; they keep what they have.') && act(leaveFleet)}>Leave the fleet</button>
+        <button class="ghost" disabled={busy} onclick={() => confirm('Leave the fleet? This machine stops sharing with the others; they keep what they have.') && act(async () => { shown = null; await leaveFleet() })}>Leave the fleet</button>
       </div>
-      <p class="muted small">The easy way to add a machine: on it, choose "Ask to join" and approve here. The password is the fallback.</p>
+      <p class="muted small">The easy way to add a machine: on it, choose "Ask … to let this machine in" and approve here. The password is the fallback.</p>
     {:else}
       <h3>🔐 Join or start a fleet</h3>
       {#if joining.state === 'compare'}
@@ -125,7 +125,7 @@
           <p class="muted small">Ask a machine that's already in the fleet to let this one in. Both screens will show the same 6 digits.</p>
           <div class="row">
             {#each others as m (m.name)}
-              <button disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to join</button>
+              <button disabled={busy} onclick={() => act(() => askToJoin(m.name))}>Ask {m.name} to let this machine in</button>
             {/each}
           </div>
         {/if}
