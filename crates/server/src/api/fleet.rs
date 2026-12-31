@@ -16,7 +16,11 @@ pub(crate) struct FleetView {
 }
 
 pub(crate) async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
-    let status = st.fleet.status();
+    // It may ask the system about the networks: not on the async threads.
+    let control = st.fleet.clone();
+    let Ok(status) = tokio::task::spawn_blocking(move || control.status()).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     let me = st.latest.borrow().clone();
     let mut members = vec![fleet::Member {
         name: status.name.clone(),

@@ -188,6 +188,12 @@ fn usable(ip: &IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v4) if v4.is_private())
 }
 
+/// This machine's own announcement coming back: its name with its id (or
+/// with none). Another machine that happens to have the same name is not.
+fn is_own(instance: &str, id: Option<&str>, me: &str, own_id: &str) -> bool {
+    instance == me && id.is_none_or(|id| id == own_id)
+}
+
 /// Whether one more machine fits. A full list gives up the oldest entry
 /// that never answered, so the ones that did are never crowded out.
 fn make_room(peers: &mut HashMap<String, Peer>) -> bool {
@@ -241,13 +247,13 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
 
     let events = daemon.browse(SERVICE)?;
     let peers = fleet.peers.clone();
-    let me = name.clone();
+    let (me, own_id) = (name.clone(), service_id.to_string());
     // Ends when the daemon shuts down (the channel closes).
     std::thread::Builder::new().name("hashheater-fleet-mdns".into()).spawn(move || {
         while let Ok(ev) = events.recv() {
             if let ServiceEvent::ServiceResolved(info) = ev {
                 let instance = info.get_fullname().trim_end_matches(SERVICE).trim_end_matches('.').to_string();
-                if instance == me {
+                if is_own(&instance, info.get_property_val_str("id"), &me, &own_id) {
                     continue;
                 }
                 if let Ok(mut map) = peers.write() {
@@ -381,6 +387,14 @@ mod tests {
         assert_eq!(silent.len(), MAX_PEERS - 1);
         assert!(!silent.contains_key(&format!("s{}", MAX_PEERS - 1)), "the oldest silent one went");
         assert_eq!(answering.len(), MAX_PEERS);
+    }
+
+    #[test]
+    fn another_machine_with_the_same_name_is_not_this_one() {
+        assert!(is_own("desk", Some("11111111"), "desk", "11111111"));
+        assert!(is_own("desk", None, "desk", "11111111"));
+        assert!(!is_own("desk", Some("22222222"), "desk", "11111111"));
+        assert!(!is_own("laptop", Some("11111111"), "desk", "11111111"));
     }
 
     #[test]
