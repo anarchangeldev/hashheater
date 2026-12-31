@@ -66,8 +66,11 @@ struct Live {
     serial: u64,
 }
 
-/// What a received message is handed to (fleet sync, later).
+/// What a received message is handed to (the fleet sync).
 pub type OnMessage = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+/// Told when a link to a machine comes up (true) or goes (false). A
+/// replaced link reports down, then up.
+pub type OnLink = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
 pub struct Hub {
     me: Hello,
@@ -79,6 +82,7 @@ pub struct Hub {
     /// handshake made with the old one can't register afterwards.
     generation: std::sync::atomic::AtomicU64,
     on_message: RwLock<Option<OnMessage>>,
+    on_link: RwLock<Option<OnLink>>,
 }
 
 impl Hub {
@@ -98,6 +102,7 @@ impl Hub {
             serial: 0.into(),
             generation: 0.into(),
             on_message: RwLock::new(None),
+            on_link: RwLock::new(None),
         });
         if let Ok(Some(p)) = Password::load(&hub.password_path) {
             hub.set_key(&p);
@@ -150,7 +155,11 @@ impl Hub {
             if let Ok(mut s) = self.psk.write() {
                 *s = Some(key);
             }
-            l.clear(); // dropping the senders ends their tasks
+            let gone: Vec<String> = l.drain().map(|(id, _)| id).collect(); // ends their tasks
+            drop(l);
+            for id in gone {
+                self.link_event(&id, false);
+            }
         }
         Ok(())
     }
@@ -167,7 +176,11 @@ impl Hub {
             if let Ok(mut s) = self.psk.write() {
                 *s = None;
             }
-            l.clear();
+            let gone: Vec<String> = l.drain().map(|(id, _)| id).collect();
+            drop(l);
+            for id in gone {
+                self.link_event(&id, false);
+            }
         }
         Ok(())
     }
@@ -181,6 +194,25 @@ impl Hub {
 
     pub fn is_linked(&self, id: &str) -> bool {
         self.links.lock().map(|l| l.contains_key(id)).unwrap_or(false)
+    }
+
+    pub fn set_on_link(&self, f: OnLink) {
+        if let Ok(mut m) = self.on_link.write() {
+            *m = Some(f);
+        }
+    }
+
+    fn link_event(&self, id: &str, up: bool) {
+        let f = self.on_link.read().ok().and_then(|f| f.clone());
+        if let Some(f) = f {
+            f(id, up);
+        }
+    }
+
+    /// Whether `serial` is still the live link to `id` (an old link's last
+    /// messages must not arrive after its successor's).
+    fn is_current(&self, id: &str, serial: u64) -> bool {
+        self.links.lock().map(|l| l.get(id).is_some_and(|x| x.serial == serial)).unwrap_or(false)
     }
 
     pub fn set_on_message(&self, f: OnMessage) {
@@ -199,6 +231,8 @@ impl Hub {
         if x.pending.load(Ordering::SeqCst) + msg.len() > MAX_PENDING {
             tracing::warn!("fleet link to {}: too much waiting to go out, closing it", x.info.name);
             l.remove(id); // dropping the sender ends its task
+            drop(l);
+            self.link_event(id, false);
             return false;
         }
         x.pending.fetch_add(msg.len(), Ordering::SeqCst);
@@ -243,17 +277,25 @@ impl Hub {
                     tracing::info!("fleet link to {} (restarted)", h.name);
                 }
             }
-            l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });
+            let replaced =
+                l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });
+            drop(l);
+            if replaced.is_some() {
+                self.link_event(&h.id, false);
+            }
+            self.link_event(&h.id, true);
             return Some((serial, rx, pending));
         }
         None
     }
 
     fn unregister(&self, id: &str, serial: u64) {
-        if let Ok(mut l) = self.links.lock() {
-            if l.get(id).is_some_and(|x| x.serial == serial) {
-                l.remove(id);
-            }
+        let removed = match self.links.lock() {
+            Ok(mut l) if l.get(id).is_some_and(|x| x.serial == serial) => l.remove(id).is_some(),
+            _ => false,
+        };
+        if removed {
+            self.link_event(id, false);
         }
     }
 
@@ -426,7 +468,10 @@ async fn run<F: Frames>(hub: Arc<Hub>, ws: F, mut s: Session, peer: Hello, outbo
                 Some(Ok(f)) => {
                     heard = tokio::time::Instant::now();
                     match inbox.push(&mut s, &f) {
-                        Ok(Some(m)) if !m.is_empty() => hub.deliver(&peer.id, &m),
+                        Ok(Some(m)) if !m.is_empty() => {
+                            if !hub.is_current(&peer.id, serial) { break } // replaced
+                            hub.deliver(&peer.id, &m)
+                        }
                         Ok(_) => {} // a piece, or a keepalive
                         Err(e) => { tracing::warn!("fleet link to {}: {e}", peer.name); break; }
                     }
