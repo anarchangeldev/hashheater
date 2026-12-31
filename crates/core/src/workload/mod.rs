@@ -423,12 +423,6 @@ pub struct WorkloadEvent {
 
 pub type SharedWorkload = Arc<Mutex<WorkloadManager>>;
 
-/// Some device of this kind reports a temperature (what a workload that
-/// heats it needs before it may run).
-pub(crate) fn has_temp(devices: &[DeviceSample], kind: DeviceKind) -> bool {
-    devices.iter().any(|d| d.kind == kind && d.temp_c.is_some_and(|t| t.value.is_finite()))
-}
-
 /// Baseline heat follows idle power with this time constant, s.
 const BASELINE_TAU_S: f64 = 30.0;
 
@@ -704,7 +698,7 @@ impl WorkloadManager {
             .slots
             .iter()
             .filter_map(|(m, w)| {
-                let k = w.heats().iter().copied().find(|k| !has_temp(devices, *k))?;
+                let k = guard::missing_kind(devices, w.heats())?;
                 Some((*m, Blocked { code: guard::missing_code(k), message: guard::missing_message(k) }))
             })
             .collect();

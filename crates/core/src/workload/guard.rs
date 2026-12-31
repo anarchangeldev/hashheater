@@ -123,6 +123,14 @@ pub fn missing_message(kind: DeviceKind) -> String {
     }
 }
 
+/// The first kind a workload heats that reports no temperature: without
+/// one it may not run. (Every kind a workload heats has a stop temperature.)
+pub fn missing_kind(devices: &[DeviceSample], required: &[DeviceKind]) -> Option<DeviceKind> {
+    let has_temp = |kind| devices.iter().any(|d| d.kind == kind && d.temp_c.is_some_and(|t| t.value.is_finite()));
+
+    required.iter().copied().find(|kind| !has_temp(*kind))
+}
+
 #[derive(Debug, Clone)]
 struct Trip {
     device: String,
@@ -226,10 +234,8 @@ impl ComponentGuard {
             };
         }
 
-        for kind in required {
-            if !guarded.iter().any(|(d, _, _)| d.kind == *kind) {
-                return GuardState::MissingSensor { what: missing_message(*kind) };
-            }
+        if let Some(kind) = missing_kind(devices, required) {
+            return GuardState::MissingSensor { what: missing_message(kind) };
         }
         if let Some(what) = missing {
             return GuardState::MissingSensor { what };
