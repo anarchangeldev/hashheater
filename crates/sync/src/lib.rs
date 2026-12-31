@@ -263,6 +263,11 @@ pub struct Replica {
     guess: bool,
     awake_since: i64,
     last_tick: i64,
+    /// An edit of this machine's record that came back in its own name, but
+    /// wasn't made here, was undone: from before a backup was restored.
+    undone: bool,
+    /// See [`Replica::same_profile`].
+    same_profile: bool,
     changes: Changes,
 }
 
@@ -290,6 +295,8 @@ impl Replica {
             guess: true,
             awake_since: now.mono_ms,
             last_tick: now.mono_ms,
+            undone: false,
+            same_profile: false,
             changes: Changes::default(),
         }
     }
@@ -414,14 +421,24 @@ impl Replica {
     pub fn set_me(&mut self, name: &str, room: Option<&str>, away: bool, now: Now) -> Out {
         let old = self.machine(&self.me);
         if old.room.as_deref() != room || old.away != away {
-            // Another room's temperature means nothing here.
-            self.start_over(now);
-            self.s.room.correction = Stamp::default();
-            self.changes.save = true;
+            self.moved(now);
         }
         let joined_ms = if old.joined_ms > 0 { old.joined_ms } else { now.utc_ms };
         let m = Machine { name: name.into(), room: room.map(Into::into), away, joined_ms };
         self.set(&machine_key(&self.me.clone()), json!(m), now)
+    }
+
+    /// Another room's temperature means nothing here.
+    fn moved(&mut self, now: Now) {
+        self.start_over(now);
+        self.s.room.correction = Stamp::default();
+        self.changes.save = true;
+    }
+
+    /// Another running machine uses this one's profile (a copied folder): both
+    /// write the same record, and here the other one's edits of it stand.
+    pub fn same_profile(&self) -> bool {
+        self.same_profile
     }
 
     /// This machine is in the fleet no more: off the list everywhere.
@@ -590,14 +607,24 @@ impl Replica {
     fn take_groups(&mut self, from: &str, groups: Groups, now: Now) -> Out {
         let mine = machine_key(&self.me);
         let before = self.get(&mine).cloned();
+        let was = self.machine(&self.me);
         let news = self.merge(groups);
         let mut out = Vec::new();
         if !news.is_empty() {
             out = self.to_all(Msg::Groups { groups: news.clone() }, Some(from));
         }
         // Only this machine knows where it is: undo others' edits of it.
-        if let (true, Some(v)) = (news.contains_key(&mine), before) {
-            out.extend(self.set(&mine, v, now));
+        if let (Some(g), Some(v)) = (news.get(&mine).filter(|g| Some(&g.value) != before.as_ref()), &before) {
+            let in_my_name = g.at.by == self.me && !g.value.is_null();
+            // Again, after one was undone: not the past, but a machine that
+            // runs with the same profile and undoes too. One has to stop.
+            self.same_profile |= in_my_name && self.undone;
+            self.undone |= in_my_name;
+            if !(in_my_name && self.same_profile) {
+                out.extend(self.set(&mine, v.clone(), now));
+            } else if self.machine(&self.me).room != was.room {
+                self.moved(now);
+            }
         }
         out
     }
@@ -1222,6 +1249,44 @@ mod tests {
         net.act(0, |f, now| (f.set("machine/m1", Value::Null, now), ()));
         net.run(4);
         assert_eq!(net.nodes[0].f.machines().len(), 2);
+        net.assert_same();
+    }
+
+    #[test]
+    fn two_machines_with_one_profile_do_not_undo_each_other_for_ever() {
+        let mut net = joined(2);
+        // A copy of machine 1 runs too, in another room. The two have one id,
+        // so the others hold a link to one of them at a time.
+        let now = net.now(1);
+        let mut copy = Replica::new("m1", "log-copy", net.nodes[1].f.s.clone(), now);
+        copy.set_me("Copy", Some("r2"), false, now);
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            net.cut(0, 1);
+            std::mem::swap(&mut net.nodes[1].f, &mut copy);
+            net.link(0, 1);
+            net.run(4);
+            seen.push(net.nodes[0].f.s.groups["machine/m1"].clone());
+        }
+
+        assert_eq!(seen[4..], vec![seen[4].clone(); 6], "it still changes with every link");
+        assert!(net.nodes[1].f.same_profile() || copy.same_profile(), "one of them knows");
+    }
+
+    #[test]
+    fn a_restored_backup_stays_in_its_room() {
+        let mut net = joined(3);
+        let backup = net.nodes[0].f.s.clone();
+        net.act(0, |f, now| (f.set_me("Machine 0", Some("r2"), false, now), ()));
+        net.run(4);
+        net.stop(0);
+        net.start(0, backup, "log-fresh", 20.0);
+        net.link_all();
+        net.run(4);
+
+        // Both others still held the record from after the backup.
+        assert_eq!(net.nodes[1].f.machine("m0").room.as_deref(), Some("r1"));
+        assert!(!net.nodes[0].f.same_profile(), "its own past is no other machine");
         net.assert_same();
     }
 

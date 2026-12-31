@@ -88,6 +88,8 @@ struct Inner {
     weather: Option<(Location, Option<serde_json::Value>)>,
     /// Said goodbye for good: nothing goes out any more.
     left: bool,
+    /// Told that another machine uses this one's profile.
+    warned: bool,
 }
 
 pub struct RoomSync {
@@ -165,6 +167,7 @@ impl RoomSync {
                 pending,
                 weather: None,
                 left: false,
+                warned: false,
             }),
             hub: hub.clone(),
             path,
@@ -286,8 +289,8 @@ impl RoomSync {
         let mine = i.r.machines().into_iter().find(|(id, _)| *id == me).map(|(_, m)| m);
         let room_id = match mine.as_ref().and_then(|m| m.room.clone()) {
             Some(id) => {
-                let m = mine.as_ref();
-                if m.is_some_and(|m| m.name != self.name || m.away != room.away) {
+                let changed = mine.as_ref().is_some_and(|m| m.name != self.name || m.away != room.away);
+                if changed && !i.r.same_profile() {
                     out.extend(i.r.set_me(&self.name, Some(&id), room.away, now));
                 }
                 id
@@ -327,6 +330,13 @@ impl RoomSync {
         }
         // What the others changed (and a whole room after moving into it).
         let changes = i.r.take_changes();
+        if i.r.same_profile() && changes.groups.contains(&format!("machine/{me}")) {
+            if !std::mem::replace(&mut i.warned, true) {
+                tracing::warn!("fleet: another machine uses this one's profile (a copied HashHeater folder?)");
+            }
+            let room = my_room_keys(&i.r, &me); // the other one may have moved both
+            i.pending.extend(room);
+        }
         let prefix = format!("room/{room_id}/");
         let pending = std::mem::take(&mut i.pending);
         // Edits made here come back in the changes too: those are not news.
@@ -972,6 +982,37 @@ pub(crate) mod tests {
         let key = room_key(&s.my_room().unwrap(), groups::LEARNED);
         let shared = s.inner.lock().unwrap().r.get(&key).cloned().unwrap();
         assert_eq!(shared["offset_c"], 1.5, "and the others get it back");
+    }
+
+    /// A machine that runs with a copy of `s`'s profile put itself in `room`.
+    fn a_copy_moves(s: &RoomSync, room: &str) {
+        let mut i = s.inner.lock().unwrap();
+        let now = RoomSync::now(&mut i);
+        let mut copy = Replica::new("a", "log-copy", i.r.saved().clone(), now);
+        copy.set(&room_key(room, groups::TARGET), 17.5.into(), now);
+        copy.set_me("Copy", Some(room), false, now);
+        i.r.connected("other");
+        i.r.receive("other", Msg::Groups { groups: copy.saved().groups.clone() }, now);
+    }
+
+    #[test]
+    fn a_machine_with_the_same_profile_is_not_undone_for_ever() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let own = s.my_room();
+        let named = || s.catalogue().rooms.into_iter().flat_map(|r| r.machines).map(|m| m.name).collect::<Vec<_>>();
+
+        a_copy_moves(&s, "r-copy");
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!((s.my_room(), named()), (own, vec!["A".to_string()]), "it may be a restored backup: undone");
+
+        a_copy_moves(&s, "r-copy");
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        let record = s.inner.lock().unwrap().r.machines().remove(0).1;
+        assert_eq!((record.name.as_str(), record.room.as_deref()), ("Copy", Some("r-copy")), "the other one's stands");
+        assert_eq!(room.target_c, 17.5, "and its room is taken in whole");
     }
 
     #[test]
