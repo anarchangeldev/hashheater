@@ -112,7 +112,7 @@
   <label class="inline-check"><input type="checkbox" bind:checked={irregular} /> My room isn't a simple box (slanted ceiling, L-shape…) — describe the surfaces as a list</label>
   {#if settings.boundaries.length && !usesSurfaces(settings.room, settings.boundaries)}
     <p class="warn small">
-      {Math.round(share * 100)} % of the room is described. Until it's at least half, HashHeater keeps using the simple insulation guess from the Room card,
+      {Math.round(share * 100)} % of the room is described. Until it's at least half, HashHeater keeps using the insulation picked above,
       because "everything else passes no heat" would make the room look far better insulated than it is.
     </p>
   {/if}

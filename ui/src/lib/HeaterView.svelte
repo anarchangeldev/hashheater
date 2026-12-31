@@ -190,7 +190,7 @@
           <div class="small muted">Outdoors {snap.room.outdoor_c.toFixed(1)} °C (weather)</div>
         {/if}
         {#if snap.room.away}
-          <div class="small muted">Away: this machine heats no room right now (Settings → Room).</div>
+          <div class="small muted">Away: this machine heats no room right now (<a class="edit" href="#room/room">set on the Room page</a>).</div>
         {:else if snap.room.peers?.length}
           <div class="small muted">Also heating this room: {snap.room.peers.map((p) => `${p.name} ${Math.round(p.heat_w)} W`).join(', ')}</div>
         {:else if watts('fleet') >= 1}
