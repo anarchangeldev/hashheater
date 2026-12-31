@@ -281,8 +281,12 @@ async fn put_config(
         // What the room learned changes only by learning (reset: PATCH
         // /api/room), unless the room is now described differently enough
         // that it was learned against something else.
-        new.room.learned =
-            if current.room.description_changed(&new.room) { Default::default() } else { current.room.learned };
+        new.room.learned = if current.room.description_changed(&new.room) {
+            log_described(&st);
+            Default::default()
+        } else {
+            current.room.learned
+        };
         // Mining (wallet, miner binary) changes only through /api/workload/mining.
         new.workload.mining = current.workload.mining.clone();
         // Choosing a room sensor is a setting; its learned offset is not.
@@ -343,6 +347,7 @@ async fn patch_room(
     // Learned against the old description: start over after a real change.
     if !resets_learned && current.room.description_changed(&new.room) {
         new.room.learned = Default::default();
+        log_described(&st);
     }
     if let Err(msg) = new.validate() {
         return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
@@ -357,6 +362,23 @@ async fn patch_room(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     Json(hashheater_core::config::RoomDescription::of(&new.room)).into_response()
+}
+
+/// The room is described differently now: corrections from before don't
+/// say anything about today's model (model-report starts after this).
+fn log_described(st: &AppState) {
+    let Some(store) = &st.store else { return };
+    let ts =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    if let Ok(mut s) = store.lock() {
+        let _ = s.log_event(
+            ts,
+            hashheater_core::storage::Level::Info,
+            hashheater_core::room::learning::DESCRIBED,
+            "Room description changed",
+            None,
+        );
+    }
 }
 
 #[derive(Deserialize)]
@@ -416,7 +438,14 @@ async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
         id: Some(st.fleet.service_id().to_string()),
     }];
     if let Some(f) = st.fleet.fleet() {
-        members.extend(f.members());
+        // Other machines' snapshots are for this machine only: a LAN caller
+        // can ask those machines itself (and must not get them relayed).
+        members.extend(f.members().into_iter().map(|mut m| {
+            if !is_local(&peer) {
+                m.snapshot = None;
+            }
+            m
+        }));
     }
     let heat = |m: &fleet::Member| {
         m.snapshot.as_ref().and_then(|s| s.pointer("/heat/heat_w/value")).and_then(|v| v.as_f64()).unwrap_or(0.0)
