@@ -282,7 +282,7 @@ impl App {
 
     fn step_setting(&mut self, field: settings::Field, dir: i8) {
         let change = self.settings.change(|c| {
-            field.adjust(c, dir);
+            field.adjust(c, dir)?;
 
             Ok(format!("{} {}", field.label(), field.value(c)))
         });
@@ -856,6 +856,18 @@ mod tests {
 
         assert_eq!(a.settings.read(|c| c.room.target_c), 40.0);
         assert_eq!(a.status.unwrap().0, "target temperature must be between 0 and 40");
+    }
+
+    #[test]
+    fn a_currency_not_on_the_list_is_kept() {
+        let mut a = app();
+        a.settings.set(|c| c.electricity.currency = "NOK".into()).unwrap();
+        a.selected = settings::FIELDS.iter().position(|f| *f == settings::Field::Currency);
+
+        a.change_setting(1);
+
+        assert_eq!(a.settings.read(|c| c.electricity.currency.clone()), "NOK");
+        assert_eq!(a.status.unwrap().0, "NOK isn't on the list here, change it in the app");
     }
 
     #[test]
