@@ -57,9 +57,17 @@ pub struct LearnedOffset {
     pub weight: f64,
     /// Corrections it learned from.
     pub corrections: u32,
+    /// The description it holds for; `None` until it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub against: Option<Described>,
 }
 
 impl LearnedOffset {
+    /// Learning started over for another description since `before`.
+    pub fn started_over_since(&self, before: &Self) -> bool {
+        before.against.zip(self.against).is_some_and(|(before, now)| before.differs(&now))
+    }
+
     pub const MAX_C: f64 = 10.0;
     const GAIN: f64 = 0.7;
     const SOFT: f64 = 0.15;
@@ -258,18 +266,28 @@ impl Thermal {
     }
 }
 
-/// A room's description in two numbers.
+/// What a room's description comes down to.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Described {
     pub base_c: f64,
     pub loss_w_per_k: f64,
+    /// The outdoor temperature is the weather's, not the setting's. Older
+    /// versions don't say, and the room alone doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<bool>,
 }
 
 impl Described {
+    /// Different enough that what was learned with one says nothing about the
+    /// other: the base moves by over 0.5 °C, the heat loss by over 10 %, or
+    /// the outdoor temperature comes from somewhere else.
     pub fn differs(&self, other: &Self) -> bool {
         let loss = self.loss_w_per_k.max(1e-6);
+        let weather = self.weather.zip(other.weather).is_some_and(|(a, b)| a != b);
 
-        (self.base_c - other.base_c).abs() > 0.5 || ((self.loss_w_per_k - other.loss_w_per_k) / loss).abs() > 0.1
+        weather
+            || (self.base_c - other.base_c).abs() > 0.5
+            || ((self.loss_w_per_k - other.loss_w_per_k) / loss).abs() > 0.1
     }
 }
 
@@ -335,18 +353,11 @@ impl RoomConfig {
         t
     }
 
-    /// Whether `other` describes the room differently enough that what was
-    /// learned against this description no longer applies: the described
-    /// base moves by over 0.5 °C or the heat loss by over 10 %.
-    pub fn description_changed(&self, other: &RoomConfig) -> bool {
-        self.described().differs(&other.described())
-    }
-
     /// What the description comes down to, for telling two of them apart.
     pub fn described(&self) -> Described {
         let thermal = self.thermal_described(RoomActivity::default());
 
-        Described { base_c: thermal.base_c, loss_w_per_k: thermal.model.loss_w_per_k }
+        Described { base_c: thermal.base_c, loss_w_per_k: thermal.model.loss_w_per_k, weather: None }
     }
 
     /// The room model from the description alone (what other machines may
@@ -483,6 +494,11 @@ const PARTS: [Part; 10] = [
 ];
 
 impl Config {
+    /// What learning goes by.
+    pub fn described(&self) -> Described {
+        Described { weather: Some(self.weather.enabled), ..self.room.described() }
+    }
+
     /// Basic sanity limits so a typo can't break the physics.
     pub fn validate(&self) -> Result<(), String> {
         PARTS.iter().try_for_each(|(_, check, _)| check(self))
@@ -671,7 +687,7 @@ mod tests {
         l.learn(3.0, true);
         assert_eq!((l.offset_c, l.weight, l.corrections), (0.0, 0.0, 0));
         // Clamped.
-        let mut l = LearnedOffset { offset_c: 9.5, weight: 1.0, corrections: 9 };
+        let mut l = LearnedOffset { offset_c: 9.5, weight: 1.0, corrections: 9, ..Default::default() };
         l.learn(50.0, false);
         assert_eq!(l.offset_c, LearnedOffset::MAX_C);
     }
@@ -680,15 +696,15 @@ mod tests {
     fn only_a_real_change_of_the_description_resets_learning() {
         let r = RoomConfig::default();
         let named = RoomConfig { name: "Office".into(), target_c: 25.0, ..r.clone() };
-        assert!(!r.description_changed(&named), "name and target aren't the description");
+        assert!(!r.described().differs(&named.described()), "name and target aren't the description");
         let tiny =
             RoomConfig { geometry: RoomGeometry { width_m: r.geometry.width_m + 0.05, ..r.geometry }, ..r.clone() };
-        assert!(!r.description_changed(&tiny));
+        assert!(!r.described().differs(&tiny.described()));
         let bigger =
             RoomConfig { geometry: RoomGeometry { width_m: r.geometry.width_m * 2.0, ..r.geometry }, ..r.clone() };
-        assert!(r.description_changed(&bigger));
+        assert!(r.described().differs(&bigger.described()));
         let warmer = RoomConfig { base_c: r.base_c + 2.0, ..r.clone() };
-        assert!(r.description_changed(&warmer));
+        assert!(r.described().differs(&warmer.described()));
     }
 
     #[test]
@@ -857,10 +873,10 @@ mod tests {
     fn a_nonsense_learned_offset_costs_only_what_was_learned() {
         let mut c = Config::default();
         c.room.name = "Office".into();
-        c.room.learned = LearnedOffset { offset_c: 1e9, weight: 0.5, corrections: 3 };
+        c.room.learned = LearnedOffset { offset_c: 1e9, weight: 0.5, corrections: 3, ..Default::default() };
         assert!(c.validate().unwrap_err().contains("learned offset"));
 
-        c.room.learned = LearnedOffset { offset_c: 1.0, weight: f64::MAX, corrections: 3 };
+        c.room.learned = LearnedOffset { offset_c: 1.0, weight: f64::MAX, corrections: 3, ..Default::default() };
         assert!(c.validate().unwrap_err().contains("weight"));
 
         c.repair();

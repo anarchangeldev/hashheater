@@ -4,7 +4,7 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, RoomActivity, RoomConfig, Thermal};
+use hashheater_core::config::{Config, LearnedOffset, RoomActivity, Thermal};
 use hashheater_core::room::learning::{Learning, DESCRIBED};
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
@@ -169,9 +169,6 @@ pub struct Engine {
     /// Hours HashHeater was off or asleep since the last correction (the
     /// estimate is a guess until the next one).
     uncertain_after_h: Option<f64>,
-    /// The room as described, and whether the weather is on, when learning
-    /// last started over; `None` until the first step.
-    described: Option<(RoomConfig, bool)>,
     /// When learning started over while this engine ran, unix seconds.
     restarted_ts: Option<f64>,
     /// The fleet room this machine is in, to notice a move.
@@ -270,7 +267,6 @@ impl Engine {
                 session_saved: None,
                 learning: Learning::default(),
                 uncertain_after_h: None,
-                described: None,
                 restarted_ts: None,
                 fleet_room: None,
                 weather,
@@ -386,8 +382,8 @@ impl Engine {
         let providers = self.hub.statuses();
         let mut config = self.settings.get();
         let mut activity = self.activity.get();
+        self.notice_description(&mut config, ts);
         let fleet = self.share_room(carried, &mut config, &mut activity, now, ts);
-        self.notice_description(&mut config, fleet.as_ref(), ts);
         // The weather is this machine's reading, not part of the shared
         // description: into the room only now.
         let outdoor = self.outdoor_c(&config, ts);
@@ -469,19 +465,16 @@ impl Engine {
             // Only the groups that came in, onto the live room and
             // switches: an edit made here meanwhile stays.
             let before = *activity;
-            let mut described = false;
+            let learned_before = config.room.learned;
             remember(&self.settings, "the shared room", |live| {
                 *activity = self.activity.update_live(|a| {
                     for (g, v) in &step.incoming {
                         let _ = hashheater_core::room::groups::apply(g, v, &mut live.room, a);
                     }
                 });
-                described = live.room.description_changed(&config.room);
                 config.room = live.room.clone();
             });
-            if described {
-                // Known now, so it isn't taken for a change made here.
-                self.described = Some((config.room.clone(), config.weather.enabled));
+            if config.room.learned.started_over_since(&learned_before) {
                 self.log_described(ts as i64);
                 self.restart_learning(ts);
             }
@@ -496,7 +489,7 @@ impl Engine {
             self.restart_learning(ts);
         }
         self.fleet_room = room_id;
-        if let Some((new, same_room)) = sync.weather(&config.weather) {
+        if let Some((new, _)) = sync.weather(&config.weather) {
             remember(&self.settings, "the fleet's weather place", |c| {
                 // Unless it was edited here this very moment.
                 if c.weather == config.weather {
@@ -504,10 +497,6 @@ impl Engine {
                 }
                 config.weather = c.weather.clone();
             });
-            // What this room learned was started over where it was switched.
-            if let Some((_, weather_on)) = self.described.as_mut().filter(|_| same_room) {
-                *weather_on = config.weather.enabled;
-            }
         }
         if step.new_room {
             sync.bring_history(self.room_history());
@@ -525,30 +514,29 @@ impl Engine {
         Some(InFleet { sync, adopt_c })
     }
 
-    /// The room is described differently here, or the weather was switched on
-    /// or off: what was learned before doesn't apply, and the estimate first
-    /// has to go where the new description says. Small changes add up.
-    fn notice_description(&mut self, config: &mut Config, fleet: Option<&InFleet>, ts: f64) {
-        let weather_on = config.weather.enabled;
-        let Some((room, weather_before)) = &mut self.described else {
-            self.described = Some((config.room.clone(), weather_on));
-            return;
-        };
-        let learned_before = std::mem::replace(&mut room.learned, config.room.learned);
-        if !room.description_changed(&config.room) && *weather_before == weather_on {
+    /// What was learned holds for the description it was learned with. Once
+    /// today's is another one, whoever changed it and however many small
+    /// steps it took, learning starts over: the estimate first has to go
+    /// where the new description says.
+    fn notice_description(&mut self, config: &mut Config, ts: f64) {
+        let now = config.described();
+        let known = config.room.learned.against.filter(|a| a.weather.is_some());
+        if known.is_some_and(|a| !a.differs(&now)) {
             return;
         }
 
-        // The settings page starts it over itself; other ways to edit don't.
-        if config.room.learned.corrections > 0 && learned_before == config.room.learned {
-            config.room.learned = Default::default();
-            remember(&self.settings, "what the room learned", |c| c.room.learned = Default::default());
-            self.log_described(ts as i64);
+        // Not noted yet, or not by this version: it holds for today's.
+        let learned = if known.is_none() { config.room.learned } else { LearnedOffset::default() };
+        config.room.learned = LearnedOffset { against: Some(now), ..learned };
+        remember(&self.settings, "what the room learned", |c| c.room.learned = config.room.learned);
+        if known.is_none() {
+            return;
         }
-        self.described = Some((config.room.clone(), weather_on));
+
+        self.log_described(ts as i64);
         self.restart_learning(ts);
-        if let Some(fleet) = fleet {
-            fleet.sync.log(DESCRIBED);
+        if let Some(sync) = self.sync.as_ref().filter(|s| s.active()) {
+            sync.log(DESCRIBED);
         }
     }
 
@@ -627,7 +615,7 @@ impl Engine {
         &mut self,
         correction: Correction,
         estimated: f64,
-        learned: hashheater_core::config::LearnedOffset,
+        learned: LearnedOffset,
         devices: &[hashheater_core::sensors::DeviceSample],
         fleet: Option<&InFleet>,
         now: Instant,
@@ -696,7 +684,7 @@ impl Engine {
     }
 
     /// How far off the temperature may be now, after this step's correction.
-    fn doubt_c(&self, learned: hashheater_core::config::LearnedOffset, weather: bool) -> f64 {
+    fn doubt_c(&self, learned: LearnedOffset, weather: bool) -> f64 {
         self.learning.with(learned).doubt_c(self.learning.last_correction.is_some(), weather)
     }
 
@@ -792,11 +780,17 @@ impl Engine {
     }
 
     /// A correction teaches the room how far off its description is.
-    fn learn_from_correction(&mut self, learned: hashheater_core::config::LearnedOffset, error_c: f64, ts: f64) {
+    fn learn_from_correction(&mut self, learned: LearnedOffset, error_c: f64, ts: f64) {
         self.uncertain_after_h = None;
         let learned = self.learning.corrected(learned, error_c);
         self.learning.last_correction = Some(ts);
-        remember(&self.settings, "what the room learned", |c| c.room.learned = learned);
+        remember(&self.settings, "what the room learned", |c| {
+            let taught = learned.corrections > c.room.learned.corrections;
+            c.room.learned = learned;
+            if taught {
+                c.room.learned.against = Some(c.described());
+            }
+        });
     }
 
     /// A correction also teaches the room sensor (if one is chosen) its offset.
@@ -1001,7 +995,7 @@ mod tests {
     #[test]
     fn small_changes_add_up_to_a_new_description() {
         let settings = Settings::default();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3 };
+        let learned = LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3, ..Default::default() };
         settings.set(|c| c.room.learned = learned).unwrap();
         let mut run = Stepped::new(settings.clone(), |e| e);
         run.step();
@@ -1015,11 +1009,43 @@ mod tests {
         assert!(run.events().contains(&"room.described".to_string()));
     }
 
+    #[test]
+    fn small_changes_add_up_over_a_restart() {
+        let settings = Settings::default();
+        let learned = LearnedOffset { offset_c: 2.0, corrections: 3, ..Default::default() };
+        settings.set(|c| c.room.learned = learned).unwrap();
+        Stepped::new(settings.clone(), |e| e).step();
+
+        for _ in 0..2 {
+            settings.set(|c| c.room.base_c += 0.4).unwrap();
+            Stepped::new(settings.clone(), |e| e).step();
+        }
+
+        assert_eq!(settings.read(|c| c.room.learned.offset_c), 0.0, "learned against another room by now");
+    }
+
+    #[test]
+    fn a_correction_counts_for_the_description_it_was_typed_in() {
+        let settings = Settings::default();
+        let mut run = Stepped::new(settings.clone(), |e| e);
+        run.step();
+
+        settings.set(|c| c.room.base_c += 0.4).unwrap();
+        run.step();
+        run.engine.learning.weight = 1.0; // running for days
+        run.engine.observation().set(25.0);
+        run.step();
+        settings.set(|c| c.room.base_c += 0.4).unwrap();
+        run.step();
+
+        assert_eq!(settings.read(|c| c.room.learned.corrections), 1, "one small change since");
+    }
+
     /// A room that learned 2 °C, in a fleet, after `change` and a few steps.
     fn learned_after(change: impl Fn(&Settings, &RoomSync, &mut dyn FnMut())) -> (f64, Vec<String>) {
         use crate::room_sync::tests::hub;
         let settings = in_office();
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3 };
+        let learned = LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3, ..Default::default() };
         settings.set(|c| c.room.learned = learned).unwrap();
         let (hub, dir) = hub("weather", &crate::link::Password::generate());
         let sync = RoomSync::new(hub, dir.clone(), "weather", "machine".into());
@@ -1036,23 +1062,16 @@ mod tests {
     }
 
     #[test]
-    fn the_weather_turned_on_elsewhere_starts_learning_over_once_per_room() {
+    fn the_weather_turned_on_elsewhere_starts_learning_over() {
         use crate::room_sync::tests::others_turn_the_weather_on;
-        let turned_on_in = |room: Option<&str>| {
-            learned_after(|settings, sync, step| {
-                let mine = sync.my_room().unwrap();
-                others_turn_the_weather_on(sync, room.unwrap_or(&mine));
-                step();
-                assert!(settings.read(|c| c.weather.enabled));
-            })
-        };
+        let (offset_c, events) = learned_after(|settings, sync, step| {
+            others_turn_the_weather_on(sync, &sync.my_room().unwrap());
+            step();
+            assert!(settings.read(|c| c.weather.enabled));
+        });
 
-        let (offset_c, events) = turned_on_in(None);
-        assert_eq!(offset_c, 2.0, "in this room it was started over there");
-        assert!(!events.contains(&"room.described".to_string()));
-
-        let (offset_c, _) = turned_on_in(Some("kitchen"));
         assert_eq!(offset_c, 0.0, "learned against the fixed outdoor temperature");
+        assert_eq!(events, ["room.described"]);
     }
 
     #[test]
@@ -1332,7 +1351,7 @@ mod tests {
 
     #[test]
     fn the_history_says_which_model_was_right_then() {
-        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, corrections: 1, ..Default::default() };
+        let learned = LearnedOffset { offset_c: 1.5, corrections: 1, ..Default::default() };
         let mut run = Stepped::new(Settings::default(), |e| e);
         run.engine
             .settings
