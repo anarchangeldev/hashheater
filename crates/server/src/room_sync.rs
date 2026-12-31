@@ -21,6 +21,9 @@ pub struct Step {
     pub applied: bool,
     /// Those groups, (group, value), for applying to the live room.
     pub incoming: Vec<(String, serde_json::Value)>,
+    /// This machine's room is new in the fleet: hand over its history so far
+    /// with [`RoomSync::bring_history`].
+    pub new_room: bool,
     /// New history entries for this room arrived (recompute learning).
     pub room_entries: bool,
     /// The learned offset came in from another machine (reset the weight).
@@ -184,6 +187,7 @@ impl RoomSync {
                     out.extend(i.r.set(&room_key(&id, g), v, now));
                 }
                 i.synced = Some((room.clone(), *act));
+                step.new_room = true;
                 id
             }
         };
@@ -291,6 +295,23 @@ impl RoomSync {
         let room = i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room);
         let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
         let out = i.r.log("room.observed", room.as_deref(), data, now);
+        self.save(&i);
+        drop(i);
+        self.send(out);
+    }
+
+    /// What happened in this room before the fleet, (unix seconds, kind,
+    /// data), with the times it really happened. Without it the room would
+    /// look never corrected and the next correction would teach too much.
+    pub fn bring_history(&self, events: impl IntoIterator<Item = (i64, String, serde_json::Value)>) {
+        let Some(room) = self.my_room() else { return };
+        let Ok(mut i) = self.inner.lock() else { return };
+        let now = Self::now(&mut i);
+        let mut out = Vec::new();
+        for (ts, kind, data) in events {
+            let at = Now { utc_ms: ts.saturating_mul(1000).clamp(0, now.utc_ms), ..now };
+            out.extend(i.r.log(&kind, Some(&room), data, at));
+        }
         self.save(&i);
         drop(i);
         self.send(out);
@@ -415,6 +436,19 @@ mod tests {
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
         assert_eq!((room.target_c, act.airing), (21.0, true), "the others still see these");
+    }
+
+    #[test]
+    fn a_new_room_brings_its_history_with_the_real_times() {
+        let (s, h, dir) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        assert!(s.step(&mut room, &mut act, 20.0, 0.0, true).new_room);
+        let hour_ago = utc_ms() / 1000 - 3600;
+        s.bring_history([(hour_ago, "room.observed".to_string(), serde_json::Value::Null)]);
+        assert!(!s.step(&mut room, &mut act, 20.0, 0.0, true).new_room, "only once");
+        let expected = vec![(hour_ago as f64, "room.observed".to_string())];
+        assert_eq!(s.room_events(), expected);
+        assert_eq!(RoomSync::new(h, dir, "a", "A".into()).room_events(), expected, "after a restart");
     }
 
     #[test]

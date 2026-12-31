@@ -14,6 +14,9 @@ pub const AIRING_OFF: &str = "room.airing.stop";
 pub const HEATER_ON: &str = "room.heater.on";
 pub const HEATER_OFF: &str = "room.heater.off";
 
+/// What a machine tells the fleet about its room's past when it joins.
+pub const HISTORY: [&str; 6] = [CORRECTED, DESCRIBED, AIRING_ON, AIRING_OFF, HEATER_ON, HEATER_OFF];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Learning {
     /// See [`LearnedOffset`]: 0 right after a correction, towards 1 later.
