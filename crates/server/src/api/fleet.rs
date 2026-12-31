@@ -60,12 +60,9 @@ pub(crate) struct FleetSwitch {
 pub(crate) async fn set_fleet(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(sw): Json<FleetSwitch>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     let control = st.fleet.clone();
     let approve = match sw.approve {
         Some(list) => lan::Approve::Only(list),
@@ -149,15 +146,7 @@ pub(crate) struct RoomRef {
 }
 
 /// Move this machine into another fleet room ("same room").
-pub(crate) async fn rooms_move(
-    State(st): State<AppState>,
-    _: OnlyHere,
-    headers: HeaderMap,
-    Json(b): Json<RoomRef>,
-) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
+pub(crate) async fn rooms_move(State(st): State<AppState>, _: OnlyHere, _: Token, Json(b): Json<RoomRef>) -> Response {
     match st.sync.as_ref().filter(|s| s.active()) {
         Some(s) if s.join_room(&b.room) => StatusCode::NO_CONTENT.into_response(),
         Some(_) => (StatusCode::NOT_FOUND, "no such room").into_response(),
@@ -166,15 +155,7 @@ pub(crate) async fn rooms_move(
 }
 
 /// Choose a room's main machine.
-pub(crate) async fn rooms_main(
-    State(st): State<AppState>,
-    _: OnlyHere,
-    headers: HeaderMap,
-    Json(b): Json<RoomRef>,
-) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
+pub(crate) async fn rooms_main(State(st): State<AppState>, _: OnlyHere, _: Token, Json(b): Json<RoomRef>) -> Response {
     let Some(machine) = b.machine else { return (StatusCode::UNPROCESSABLE_ENTITY, "which machine").into_response() };
     match st.sync.as_ref().filter(|s| s.active()) {
         Some(s) if s.set_main(&b.room, &machine) => StatusCode::NO_CONTENT.into_response(),
@@ -192,41 +173,37 @@ pub(crate) struct NewRoom {
 pub(crate) async fn rooms_add(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(b): Json<NewRoom>,
 ) -> Response {
-    change_rooms(&st, here, &headers, |s| s.add_room(&b.name))
+    change_rooms(&st, here, |s| s.add_room(&b.name))
 }
 
 /// Delete a room nobody is in.
 pub(crate) async fn rooms_delete(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     axum::extract::Path(room): axum::extract::Path<String>,
 ) -> Response {
-    change_rooms(&st, here, &headers, |s| s.delete_room(&room))
+    change_rooms(&st, here, |s| s.delete_room(&room))
 }
 
 /// Take a machine that won't come back off the lists.
 pub(crate) async fn machine_forget(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     axum::extract::Path(machine): axum::extract::Path<String>,
 ) -> Response {
-    change_rooms(&st, here, &headers, |s| s.forget_machine(&machine))
+    change_rooms(&st, here, |s| s.forget_machine(&machine))
 }
 
 fn change_rooms(
     st: &AppState,
     _: OnlyHere,
-    headers: &HeaderMap,
     change: impl FnOnce(&room_sync::RoomSync) -> Result<(), String>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(headers) {
-        return e.into_response();
-    }
     match st.sync.as_ref().filter(|s| s.active()).map(|s| change(s)) {
         Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Some(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
@@ -250,12 +227,9 @@ pub(crate) struct JoinDecision {
 pub(crate) async fn decide_join(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(d): Json<JoinDecision>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     let d_digits = d.digits.clone();
     let d = match d.decision.as_str() {
         "approve" => fleet_join::Decision::Approve,
@@ -284,12 +258,9 @@ pub(crate) struct StartJoining {
 pub(crate) async fn start_joining(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(b): Json<StartJoining>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     let Some(hub) = st.link.clone() else { return StatusCode::NOT_FOUND.into_response() };
     // Joining replaces the password: a machine already in a fleet leaves it first.
     if hub.has_password() {
@@ -315,12 +286,9 @@ pub(crate) struct ConfirmJoining {
 pub(crate) async fn confirm_joining(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(c): Json<ConfirmJoining>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     if st.joining.confirm(c.same) {
         StatusCode::NO_CONTENT.into_response()
     } else {
@@ -336,10 +304,7 @@ pub(crate) async fn fleet_links(State(st): State<AppState>, _: OnlyHere) -> Resp
 }
 
 /// The fleet password, to show here and type into another machine.
-pub(crate) async fn get_fleet_password(State(st): State<AppState>, _: OnlyHere, headers: HeaderMap) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
+pub(crate) async fn get_fleet_password(State(st): State<AppState>, _: OnlyHere, _: Token) -> Response {
     let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
     Json(serde_json::json!({ "password": hub.password().map(|p| p.display()) })).into_response()
 }
@@ -356,12 +321,9 @@ pub(crate) struct SetFleetPassword {
 pub(crate) async fn set_fleet_password(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(b): Json<SetFleetPassword>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
     // The rooms, people and history of one fleet must not follow into another.
     if hub.has_password() {
@@ -384,10 +346,7 @@ pub(crate) async fn set_fleet_password(
     }
 }
 
-pub(crate) async fn forget_fleet_password(State(st): State<AppState>, _: OnlyHere, headers: HeaderMap) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
+pub(crate) async fn forget_fleet_password(State(st): State<AppState>, _: OnlyHere, _: Token) -> Response {
     let Some(hub) = st.link else { return StatusCode::NOT_FOUND.into_response() };
     let left = tokio::task::spawn_blocking(move || {
         hub.forget_password(|| st.sync.iter().for_each(|s| s.leave()))?;
@@ -405,12 +364,9 @@ pub(crate) async fn forget_fleet_password(State(st): State<AppState>, _: OnlyHer
 pub(crate) async fn forget_member(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     match st.fleet.fleet() {
         Some(f) if f.forget(&name) => StatusCode::NO_CONTENT.into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),

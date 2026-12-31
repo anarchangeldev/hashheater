@@ -93,12 +93,12 @@ impl UiSource {
 use api::{fleet::*, records::*, settings::*, work::*};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use caller::{Caller, OnlyHere};
+use caller::{Caller, OnlyHere, Token};
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
 use hashheater_core::config::{Config, Presence, RoomDescription};
 use hashheater_core::settings::{ChangeError, Settings};
@@ -255,26 +255,26 @@ mod tests {
     use crate::caller::private_event;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
-    use hashheater_core::sensors::{Availability, DeviceKind, SensorHub};
+    use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
+    use hashheater_core::snapshot::Snapshot;
     use hashheater_core::workload::{Mode, Workload, WorkloadKind, WorkloadManager};
     use http_body_util::BodyExt;
     use serde_json::json;
     use tower::ServiceExt;
 
+    /// A snapshot of simulated hardware.
+    fn simulated(
+        devices: Vec<DeviceSample>,
+        hub: &SensorHub,
+        activity: hashheater_core::config::RoomActivity,
+    ) -> Snapshot {
+        Snapshot::build(0.0, true, devices, hub.statuses(), &Config::default(), 20.0, activity, &[], 0.0)
+    }
+
     fn state_with_snapshot() -> AppState {
         let mut hub = SensorHub::simulated();
         let devices = hub.poll();
-        let snap = hashheater_core::snapshot::Snapshot::build(
-            0.0,
-            true,
-            devices,
-            hub.statuses(),
-            &Config::default(),
-            20.0,
-            Default::default(),
-            &[],
-            0.0,
-        );
+        let snap = simulated(devices, &hub, Default::default());
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx); // keep the channel open for the test
         let guard = Arc::new(Guard::new(vec![], "x".repeat(48)));
@@ -584,6 +584,21 @@ mod tests {
         r
     }
 
+    #[tokio::test]
+    async fn whatever_changes_something_or_tells_a_secret_needs_the_token() {
+        let app = router(state_with_snapshot(), UiSource::None);
+        let secret = ["/api/fleet/password"];
+        let guarded = |(method, path): &(&str, String)| *method != "GET" || secret.contains(&path.as_str());
+        let guarded: Vec<_> = routes().into_iter().filter(guarded).collect();
+        assert!(guarded.len() > 20, "the routes were found: {}", guarded.len());
+        assert_eq!(guarded.iter().filter(|(method, _)| *method == "GET").count(), secret.len());
+        for (method, path) in guarded {
+            let request = HttpRequest::builder().method(method).uri(&path).header("host", "localhost");
+            let request = from("127.0.0.1", request.body(Body::empty()).unwrap());
+            assert_eq!(call(app.clone(), request).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+    }
+
     /// Work that never starts, and says so with a path in it.
     struct NeverStarts;
 
@@ -651,17 +666,7 @@ mod tests {
         assert!(work.status().stopped.unwrap().reason.contains("someone"), "the marker is in the status");
         state.workload = work.shared();
         let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
-        let snap = hashheater_core::snapshot::Snapshot::build(
-            0.0,
-            true,
-            devices,
-            hub.statuses(),
-            &Config::default(),
-            20.0,
-            activity,
-            &[],
-            0.0,
-        );
+        let snap = simulated(devices, &hub, activity);
         assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx);

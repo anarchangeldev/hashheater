@@ -277,7 +277,7 @@ impl Hub {
             id: h.id.clone(),
             name: h.name.clone(),
             version: h.version.clone(),
-            since: unix_now(),
+            since: hashheater_core::unix_now(),
             outbound,
         };
         if let Ok(mut l) = self.links.lock() {
@@ -563,10 +563,6 @@ pub fn spawn_dialer(
             }
         }
     });
-}
-
-fn unix_now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 #[cfg(test)]

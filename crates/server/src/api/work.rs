@@ -1,7 +1,9 @@
 //! Heat load, mining, Folding@home and sensor helper programs.
 
 use crate::*;
+use hashheater_core::workload::folding;
 use hashheater_core::workload::miner::MiningConfig;
+use std::path::{Path, PathBuf};
 
 pub(crate) async fn science_status(State(st): State<AppState>) -> Response {
     let d = st.science.as_ref().map(|h| h.details()).unwrap_or_else(|| {
@@ -28,43 +30,30 @@ pub(crate) async fn get_mining(State(st): State<AppState>, caller: Caller) -> Re
 /// Start a sensor helper program on this machine (LibreHardwareMonitor).
 /// Only from this machine, with the token; Windows asks for admin rights.
 pub(crate) async fn start_provider(
-    State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     match id.as_str() {
         #[cfg(windows)]
         "lhm" => {
-            let Some(path) = hashheater_core::sensors::lhm::find_installed() else {
-                return (StatusCode::NOT_FOUND, "LibreHardwareMonitor is not installed").into_response();
-            };
-            match tokio::task::spawn_blocking(move || hashheater_core::sensors::lhm::launch(&path)).await {
-                Ok(Ok(())) => {
-                    tracing::info!("started LibreHardwareMonitor");
-                    StatusCode::ACCEPTED.into_response()
-                }
-                Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            }
+            use hashheater_core::sensors::lhm;
+            start("LibreHardwareMonitor", lhm::find_installed(), lhm::launch).await
         }
-        "fah" => {
-            let Some(path) = hashheater_core::workload::folding::find_installed() else {
-                return (StatusCode::NOT_FOUND, "Folding@home is not installed").into_response();
-            };
-            match tokio::task::spawn_blocking(move || hashheater_core::workload::folding::launch(&path)).await {
-                Ok(Ok(())) => {
-                    tracing::info!("started the Folding@home client");
-                    StatusCode::ACCEPTED.into_response()
-                }
-                Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            }
-        }
+        "fah" => start("Folding@home", folding::find_installed(), folding::launch).await,
         _ => (StatusCode::NOT_FOUND, "this program can't be started from here").into_response(),
+    }
+}
+
+async fn start(name: &str, found: Option<PathBuf>, launch: fn(&Path) -> anyhow::Result<()>) -> Response {
+    let Some(path) = found else { return (StatusCode::NOT_FOUND, format!("{name} is not installed")).into_response() };
+    match tokio::task::spawn_blocking(move || launch(&path)).await {
+        Ok(Ok(())) => {
+            tracing::info!("started {name}");
+            StatusCode::ACCEPTED.into_response()
+        }
+        Ok(Err(e)) => (StatusCode::CONFLICT, e.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -74,13 +63,8 @@ pub(crate) async fn start_provider(
 fn save_mining(
     st: &AppState,
     _: OnlyHere,
-    headers: &HeaderMap,
     setup: impl FnOnce(&MiningConfig) -> Result<MiningConfig, String>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(headers) {
-        return e.into_response();
-    }
-
     let saved = st.settings.change(|c| {
         let mut new = setup(&c.workload.mining)?;
         new.validate()?;
@@ -96,10 +80,10 @@ fn save_mining(
 pub(crate) async fn put_mining(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(new): Json<MiningConfig>,
 ) -> Response {
-    save_mining(&st, here, &headers, |_| Ok(new))
+    save_mining(&st, here, |_| Ok(new))
 }
 
 /// Change only the parts of the miner setup named in the body, e.g.
@@ -108,15 +92,10 @@ pub(crate) async fn put_mining(
 pub(crate) async fn patch_mining(
     State(st): State<AppState>,
     here: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    save_mining(&st, here, &headers, |current| {
-        let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
-        merge_json(&mut json, change.into());
-
-        serde_json::from_value(json).map_err(|e| e.to_string())
-    })
+    save_mining(&st, here, |current| patched(current, change.into()))
 }
 
 #[derive(Deserialize)]
@@ -139,13 +118,9 @@ pub(crate) async fn workload_status(State(st): State<AppState>, caller: Caller) 
 pub(crate) async fn set_workload(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(c): Json<WorkloadChange>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     match engine::set_workload(&st.workload, &st.settings, c.mode, c.intensity_pct) {
         Ok(status) => caller.json(status),
         Err(why) => (StatusCode::UNPROCESSABLE_ENTITY, why).into_response(),

@@ -131,7 +131,7 @@ fn my_room_keys(r: &Replica, me: &str) -> std::collections::BTreeSet<String> {
 }
 
 fn utc_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    (hashheater_core::unix_now() * 1000.0) as i64
 }
 
 impl RoomSync {

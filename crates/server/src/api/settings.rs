@@ -77,18 +77,14 @@ pub(crate) fn save_page(
 pub(crate) async fn put_config(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(new): Json<Config>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     save_page(&st, caller, |_| Ok(new))
 }
 
 /// `change` laid over `onto`: objects field by field, anything else whole.
-pub(crate) fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value) {
+fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value) {
     match (onto, change) {
         (serde_json::Value::Object(onto), serde_json::Value::Object(change)) => {
             for (k, v) in change {
@@ -99,19 +95,26 @@ pub(crate) fn merge_json(onto: &mut serde_json::Value, change: serde_json::Value
     }
 }
 
+/// `current` with only what `change` names changed.
+pub(crate) fn patched<T: serde::Serialize + serde::de::DeserializeOwned>(
+    current: &T,
+    change: serde_json::Value,
+) -> Result<T, String> {
+    let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    merge_json(&mut json, change);
+
+    serde_json::from_value(json).map_err(|e| e.to_string())
+}
+
 /// Change only the settings named in the body, e.g.
 /// `{"room": {"target_c": 22.5}, "electricity": {"currency": "EUR"}}`;
 /// everything else stays as it is now. A list (the walls) is one value.
 pub(crate) async fn patch_config(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     // Said out loud, where a whole saved page would quietly keep them.
     let private = ["/weather", "/workload/folding", "/room/presence"];
     let change = serde_json::Value::from(change);
@@ -120,12 +123,7 @@ pub(crate) async fn patch_config(
         return (StatusCode::FORBIDDEN, why).into_response();
     }
 
-    save_page(&st, caller, |current| {
-        let mut json = serde_json::to_value(current).map_err(|e| e.to_string())?;
-        merge_json(&mut json, change);
-
-        serde_json::from_value(json).map_err(|e| e.to_string())
-    })
+    save_page(&st, caller, |current| patched(current, change))
 }
 
 /// Change only the room fields named in the body, e.g.
@@ -135,13 +133,9 @@ pub(crate) async fn patch_config(
 pub(crate) async fn patch_room(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<serde_json::Map<String, serde_json::Value>>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     let local = caller.is_here();
     let saved = st.settings.change(|c| {
         let mut room = serde_json::to_value(&c.room).map_err(|e| e.to_string())?;
@@ -172,15 +166,7 @@ pub(crate) struct Observation {
     temp_c: f64,
 }
 
-pub(crate) async fn observe_room(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    Json(o): Json<Observation>,
-) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
+pub(crate) async fn observe_room(State(st): State<AppState>, _: Token, Json(o): Json<Observation>) -> Response {
     match st.observation.set(o.temp_c) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
@@ -207,12 +193,9 @@ pub(crate) struct ActivityChange {
 pub(crate) async fn set_activity(
     State(st): State<AppState>,
     caller: Caller,
-    headers: HeaderMap,
+    _: Token,
     Json(c): Json<ActivityChange>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     if !caller.is_here() && (c.people.is_some() || c.cat.is_some()) {
         return (StatusCode::FORBIDDEN, "who is in the room can only be changed on that machine").into_response();
     }

@@ -9,6 +9,11 @@ pub const VERSION: &str = env!("HASHHEATER_VERSION");
 /// Where the app or `serve` answers unless told otherwise.
 pub const DEFAULT_PORT: u16 = 7878;
 
+/// The wall clock, in seconds since 1970.
+pub fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
 pub mod config;
 pub mod heat;
 pub mod physics;

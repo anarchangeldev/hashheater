@@ -1,6 +1,20 @@
 //! History, events, work sessions, the weather and Prometheus metrics.
 
 use crate::*;
+use hashheater_core::storage::Store;
+
+/// What `read` finds in the history. It may wait for the disk: not on the
+/// async threads.
+async fn stored<T: serde::Serialize + Send + 'static>(
+    st: AppState,
+    read: impl FnOnce(&Store) -> anyhow::Result<T> + Send + 'static,
+) -> Response {
+    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
+    match tokio::task::spawn_blocking(move || store.lock().ok().and_then(|store| read(&store).ok())).await {
+        Ok(Some(found)) => Json(found).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
 
 #[derive(Deserialize)]
 pub(crate) struct HistoryQuery {
@@ -15,23 +29,14 @@ pub(crate) async fn history(State(st): State<AppState>, caller: Caller, Query(q)
         // from corrections, which snapshots leave out for the network.
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
-    let to = q.to.unwrap_or(i64::MAX);
-    let from = q.from.unwrap_or(0);
-    let result = tokio::task::spawn_blocking(move || {
-        store.lock().map_err(|_| anyhow::anyhow!("lock"))?.series(&q.series, from, to)
-    })
-    .await;
-    match result {
-        Ok(Ok(points)) => Json(points).into_response(),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    let (from, to) = (q.from.unwrap_or(0), q.to.unwrap_or(i64::MAX));
+
+    stored(st, move |store| store.series(&q.series, from, to)).await
 }
 
 /// The weather as this machine sees it (where it's for stays local).
 pub(crate) async fn weather_status(State(st): State<AppState>, _: OnlyHere) -> Response {
-    let now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = hashheater_core::unix_now();
     let Ok(w) = st.weather.lock().map(|w| w.clone()) else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     let cfg = st.settings.read(|c| c.weather.clone());
     Json(serde_json::json!({
@@ -53,16 +58,9 @@ pub(crate) struct SessionsQuery {
 
 /// Past and current work sessions (mining, folding, heat), newest first.
 pub(crate) async fn sessions(State(st): State<AppState>, Query(q): Query<SessionsQuery>) -> Response {
-    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
     let limit = q.limit.unwrap_or(500).min(5000);
-    let result = tokio::task::spawn_blocking(move || {
-        store.lock().map_err(|_| anyhow::anyhow!("lock"))?.sessions(q.mode.as_deref(), limit)
-    })
-    .await;
-    match result {
-        Ok(Ok(s)) => Json(s).into_response(),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+
+    stored(st, move |store| store.sessions(q.mode.as_deref(), limit)).await
 }
 
 #[derive(Deserialize)]
@@ -72,14 +70,7 @@ pub(crate) struct TotalsQuery {
 
 /// Everything ever done in one mode, per currency.
 pub(crate) async fn session_totals(State(st): State<AppState>, Query(q): Query<TotalsQuery>) -> Response {
-    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
-    let result =
-        tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.work_totals(&q.mode))
-            .await;
-    match result {
-        Ok(Ok(t)) => Json(t).into_response(),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    stored(st, move |store| store.work_totals(&q.mode)).await
 }
 
 #[derive(Deserialize)]
@@ -88,15 +79,12 @@ pub(crate) struct EventsQuery {
 }
 
 pub(crate) async fn events(State(st): State<AppState>, caller: Caller, Query(q): Query<EventsQuery>) -> Response {
-    let Some(store) = st.store else { return Json(Vec::<()>::new()).into_response() };
-    let limit = q.limit.unwrap_or(100).min(1000);
-    let result =
-        tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.recent_events(limit))
-            .await;
-    match result {
-        Ok(Ok(events)) => caller.json(events),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    if st.store.is_none() {
+        return Json(Vec::<()>::new()).into_response();
     }
+    let limit = q.limit.unwrap_or(100).min(1000);
+
+    stored(st, move |store| store.recent_events(limit).map(|events| caller.sees(events))).await
 }
 
 pub(crate) fn prom_label(s: &str) -> String {

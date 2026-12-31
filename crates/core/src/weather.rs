@@ -192,7 +192,7 @@ pub fn spawn_fetcher(config: impl Fn() -> WeatherConfig + Send + 'static, state:
         let offset = rand_minute() * 60.0;
         while let Some(state) = state.upgrade() {
             let cfg = config();
-            let (url, now) = (cfg.url(), unix_now());
+            let (url, now) = (cfg.url(), crate::unix_now());
             if cfg.enabled && state.lock().is_ok_and(|s| s.due(&url, now, offset)) {
                 let answer = crate::workload::profit::https_get_json(&url).and_then(|v| parse(&v));
                 if let Ok(mut s) = state.lock() {
@@ -203,10 +203,6 @@ pub fn spawn_fetcher(config: impl Fn() -> WeatherConfig + Send + 'static, state:
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     });
-}
-
-fn unix_now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 /// A minute 0–59 that differs between machines, so they don't all ask at :00.
