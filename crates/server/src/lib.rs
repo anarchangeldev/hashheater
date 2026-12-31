@@ -549,6 +549,28 @@ mod tests {
     }
 
     /// Every GET route, as a LAN peer: nothing private in any of them.
+    /// Every GET route of [`router`], read from its source, so that a new one
+    /// can't be forgotten here.
+    fn get_routes() -> Vec<String> {
+        let source = include_str!("lib.rs").split("#[cfg(test)]").next().unwrap();
+        assert_eq!(
+            source.matches(".route(").count(),
+            source.matches(".route(\"").count(),
+            "a route written another way"
+        );
+        source
+            .split(".route(\"")
+            .skip(1)
+            .filter_map(|r| r.split_once("\", get("))
+            .filter(|(path, _)| !path.contains('"'))
+            .map(|(path, _)| match path {
+                "/api/history" => "/api/history?series=heat_w".into(),
+                "/api/sessions/totals" => "/api/sessions/totals?mode=mining".into(),
+                _ => path.replace("{name}", "machine"),
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn lan_peers_see_nothing_private_anywhere() {
         use axum::extract::ConnectInfo;
@@ -596,29 +618,22 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
         std::mem::forget(tx);
         state.latest = rx;
+        let dir = std::env::temp_dir().join(format!("hh-lan-peer-{}", rand::random::<u32>()));
+        let hub = fleet_link::Hub::new("me".into(), "machine".into(), dir.join("fleet-password"));
+        let password = link::Password::generate();
+        hub.use_password(&password).unwrap();
+        state.link = Some(hub);
+        let password = password.display();
         let app = router(state, UiSource::None);
-        let routes = [
-            "/api/snapshot",
-            "/api/config",
-            "/api/room",
-            "/api/fleet",
-            "/api/workload",
-            "/api/workload/mining",
-            "/api/workload/mining/status",
-            "/api/workload/science/status",
-            "/api/history?series=heat_w",
-            "/api/events",
-            "/api/weather",
-            "/api/sessions",
-            "/api/sessions/totals?mode=mining",
-            "/metrics",
-        ];
-        for route in routes {
+        let routes = get_routes();
+        assert!(routes.len() > 15 && routes.iter().any(|r| r == "/api/snapshot"), "{routes:?}");
+        for route in &routes {
             let mut r = HttpRequest::get(route).header("host", "localhost").body(Body::empty()).unwrap();
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
             let (_, body) = call(app.clone(), r).await;
             let flat = body.replace(' ', "");
             for bad in [
+                password.as_str(),
                 "0123456789abcdef",
                 "\"people\":3",
                 "\"cat\":true",
@@ -633,6 +648,7 @@ mod tests {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

@@ -53,6 +53,29 @@ room can be set from a machine with the fleet password, not from others.
 Room geometry is visible for now; whether it should be for fleet members only
 is still open.
 
+## What goes out to the internet
+
+Nothing about this machine, the room or the people in it. HashHeater has no
+server of its own and sends no statistics. These are all the requests it makes:
+
+- **New version** (desktop app only): asks GitHub for the latest release when
+  it starts and then twice a day. It downloads and installs one only when you
+  say so.
+- **Outdoor temperature** (off by default): asks Open-Meteo for the forecast
+  at the place you set, rounded to 0.1° (about 10 km). Settings show the exact
+  request. Searching for a city sends what you typed.
+- **Mining prices** (off by default): reads the public price lists of the
+  sources your profiles use (NiceHash, zpool, Kryptex) and of CoinGecko, in
+  your currency.
+- **Kryptex account** (off by default, on its own switch): asks Kryptex for
+  the workers and balance of your account, so it sends the account id.
+
+Like any request, they show your public IP address to that service. The miner,
+an earnings script of yours and the Folding@home client are programs of their
+own and talk to their own servers.
+
+## For developers
+
 A new route that returns any hidden value must redact it for non-local
 peers. The test `lan_peers_see_nothing_private_anywhere` in
 `crates/server/src/lib.rs` walks every GET route as a LAN peer.

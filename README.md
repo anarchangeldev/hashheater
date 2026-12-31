@@ -104,7 +104,8 @@ it works: [fleet-protocol.md](docs/fleet-protocol.md).
 > **Privacy.** While the fleet is on, anyone on that network can *read* this
 > machine's snapshot — heat, device names and temperatures, room size and
 > temperature. Who is in the room, wallets and passwords are hidden; the full
-> list is in [privacy.md](docs/privacy.md). Changing settings needs the
+> list, and what goes out to the internet, is in
+> [privacy.md](docs/privacy.md). Changing settings needs the
 > machine's API token, or the fleet password for the shared room, and turning
 > the fleet on/off only works on the machine itself.
 >
