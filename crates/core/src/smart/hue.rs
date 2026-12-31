@@ -26,7 +26,8 @@
 //! - a temperature report's `changed` time: up to two hours old counts
 //!   (see [`STALE_AFTER_S`]);
 //! - anything the bridge lists as a light counts as a lamp, so a smart plug
-//!   that is on hints that somebody is in, too.
+//!   that is on hints that somebody is in, too;
+//! - how soon the bridge notices that a lamp was cut off at the wall switch.
 
 use serde_json::Value;
 use std::fmt;
@@ -286,7 +287,13 @@ impl Hue {
     pub fn read_now(&self) -> Result<Reading, ReadError> {
         let lights = self.bridge.resource("light", &self.key)?;
         let temps = self.bridge.resource("temperature", &self.key)?;
-        Ok(Reading::from_json(&lights, &temps))
+        // Only lamps go by it: without it, all of them count.
+        let links = match self.bridge.resource("zigbee_connectivity", &self.key) {
+            Err(ReadError::Other(_)) => Value::Null,
+            links => links?,
+        };
+
+        Ok(Reading::from_json(&lights, &temps).without_lamps_cut_off(&links))
     }
 }
 
@@ -402,6 +409,16 @@ impl Reading {
             })
             .collect();
         Reading { lights, sensors }
+    }
+
+    /// Without the lamps the bridge has lost touch with, by the
+    /// `zigbee_connectivity` answer: a lamp cut off at the wall switch is
+    /// still "on" in its own.
+    fn without_lamps_cut_off(mut self, links: &Value) -> Reading {
+        let lost: Vec<String> = data(links).iter().filter(|l| l["status"] != "connected").map(owner).collect();
+        self.lights.retain(|l| !lost.contains(&l.owner));
+
+        self
     }
 }
 
@@ -724,6 +741,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lamp_cut_off_at_the_wall_switch_is_not_lit() {
+        // The bridge goes on saying that a lamp without power is on.
+        let lit = |status: &str| {
+            let link = json!({"id": "z1", "type": "zigbee_connectivity", "status": status,
+                              "owner": {"rid": "dev-1", "rtype": "device"}});
+            let s = stand_in(&[
+                ("GET /clip/v2/resource/light", 200, lights()),
+                ("GET /clip/v2/resource/temperature", 200, temps(vec![])),
+                ("GET /clip/v2/resource/zigbee_connectivity", 200, json!({"errors": [], "data": [link]})),
+            ]);
+            let map = RoomMap::from_json(&rooms(), &devices());
+
+            Seen::new(&map, &hue_at(&s).read_now().unwrap(), "room-a", NOW).lit
+        };
+
+        assert_eq!(lit("connected"), 1);
+        for lost in ["connectivity_issue", "disconnected", "unidirectional_incoming"] {
+            assert_eq!(lit(lost), 0, "{lost}");
+        }
+    }
+
+    #[test]
     fn no_lamp_lit_is_no_hint() {
         let l = json!({"errors": [], "data": []});
         let s = seen(&l, &temps(vec![]));
@@ -833,7 +872,7 @@ mod tests {
         assert_eq!(seen.lit, 1);
         assert_eq!(seen.temperatures, [("t-dev-s".into(), 21.5)]);
         let got = s.got.lock().unwrap();
-        assert_eq!(got.len(), 4);
+        assert_eq!(got.len(), 5);
         assert!(got.iter().all(|r| r.to_ascii_lowercase().contains("hue-application-key: made-up-key-123")));
     }
 
