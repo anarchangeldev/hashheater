@@ -1,8 +1,9 @@
-// Live data from the HashHeater core over WebSocket, with demo fallback.
+// Live data from the HashHeater core over WebSocket.
 //
-// Tries `ws(s)://<host>/api/ws`. While it is unreachable, demo data is shown
-// and reconnects are attempted with backoff. As soon as the core answers,
-// real snapshots replace the demo.
+// Tries `ws(s)://<host>/api/ws`, again and again with backoff. When the core
+// goes away or falls silent there are no numbers until it's back: old or
+// made-up ones would look real. The demo shows only where no core has ever
+// answered.
 
 import { createDemo } from './demo'
 import type { Settings } from './settings.svelte'
@@ -10,78 +11,90 @@ import type { Snapshot } from './types'
 
 export interface ConnectionOptions {
   url?: string
+  /** Show demo data where there is no core at all. */
+  demo: boolean
   getSettings: () => Settings
-  onSnapshot: (s: Snapshot) => void
-  /** true while snapshots come from a real core, false while on demo data. */
-  onLive?: (live: boolean) => void
+  onSnapshot: (s: Snapshot | null) => void
+  /** Whether snapshots come from a real core. */
+  onLive: (live: boolean) => void
 }
+
+/** The core sends about one snapshot a second. */
+const SILENT_AFTER_MS = 15_000
 
 function defaultUrl(): string {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${proto}//${location.host}/api/ws`
 }
 
-export function connect({ url = defaultUrl(), getSettings, onSnapshot, onLive }: ConnectionOptions): () => void {
+export function connect({ url = defaultUrl(), demo, getSettings, onSnapshot, onLive }: ConnectionOptions): () => void {
   let ws: WebSocket | null = null
   let stopDemo: (() => void) | null = null
-  let retry: ReturnType<typeof setTimeout> | null = null
+  let retry: ReturnType<typeof setTimeout> | undefined
   let backoff = 1000
-  let closed = false
+  let live = false
+  let answered = false
+  let heard = 0
 
-  const startDemo = () => {
-    if (!stopDemo) {
-      stopDemo = createDemo(getSettings, onSnapshot)
-      onLive?.(false)
-    }
+  const setLive = (now: boolean) => {
+    if (live !== now) onLive((live = now))
   }
   const endDemo = () => {
     stopDemo?.()
     stopDemo = null
   }
 
-  const open = () => {
-    if (closed) return
-    try {
-      ws = new WebSocket(url)
-    } catch {
-      schedule()
-      return
-    }
-    ws.onmessage = (ev) => {
-      try {
-        const snap = JSON.parse(ev.data) as Snapshot
-        if (stopDemo) onLive?.(true)
-        endDemo()
-        backoff = 1000
-        onSnapshot(snap)
-      } catch {
-        // ignore malformed frames
-      }
-    }
-    ws.onclose = () => {
-      ws = null
-      startDemo()
-      schedule()
-    }
-    ws.onerror = () => ws?.close()
+  /** Lets go of the socket at once: closing a dead one can take minutes. */
+  const drop = () => {
+    if (!ws) return
+    ws.onmessage = ws.onclose = ws.onerror = null
+    ws.close()
+    ws = null
   }
 
-  const schedule = () => {
-    if (closed || retry) return
-    retry = setTimeout(() => {
-      retry = null
-      open()
-    }, backoff)
+  const lost = () => {
+    drop()
+    if (live) onSnapshot(null)
+    setLive(false)
+    if (demo && !answered) stopDemo ??= createDemo(getSettings, onSnapshot)
+    clearTimeout(retry)
+    retry = setTimeout(open, backoff)
     backoff = Math.min(backoff * 2, 30_000)
   }
 
-  startDemo()
+  const open = () => {
+    try {
+      ws = new WebSocket(url)
+    } catch {
+      lost()
+      return
+    }
+    ws.onmessage = (ev) => {
+      let snap: Snapshot
+      try {
+        snap = JSON.parse(ev.data)
+      } catch {
+        return // a malformed frame
+      }
+      endDemo()
+      answered = true
+      heard = Date.now()
+      backoff = 1000
+      onSnapshot(snap)
+      setLive(true)
+    }
+    ws.onclose = ws.onerror = lost
+  }
+
+  const watch = setInterval(() => {
+    if (live && Date.now() - heard > SILENT_AFTER_MS) lost()
+  }, 5000)
   open()
 
   return () => {
-    closed = true
-    if (retry) clearTimeout(retry)
-    ws?.close()
+    clearInterval(watch)
+    clearTimeout(retry)
+    drop()
     endDemo()
   }
 }

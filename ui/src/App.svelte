@@ -39,6 +39,7 @@
   $effect(() => {
     document.title = live && snap?.demo ? 'HashHeater — simulated' : 'HashHeater'
   })
+  const version = $derived(snap && !live ? 'demo' : (snap?.version ?? ''))
   let starting = $state(false)
   async function start() {
     starting = true
@@ -48,7 +49,7 @@
       setTimeout(() => (starting = false), 4000)
     }
   }
-  const stop = connect({ getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l) })
+  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l) })
   onDestroy(stop)
 </script>
 
@@ -67,14 +68,17 @@
       {/each}
     </nav>
     {#if !live && isDesktop()}<span class="pill">core not running</span><button class="start" disabled={starting} onclick={start}>{starting ? 'Starting…' : 'Start HashHeater'}</button>
-    {:else if !live}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>
+    {:else if !live && snap}<span class="pill" title="No HashHeater core found — showing simulated data">demo data</span>
+    {:else if !live}<span class="pill" title="HashHeater isn't answering; the page keeps trying">not connected</span>
     {:else if snap?.demo}<span class="pill" title="The core is running on simulated hardware (--sim)">simulated</span>{/if}
   </header>
 
   <UpdateBanner />
   <StartWithComputer ask />
 
-  {#if tab === 'heater'}
+  {#if !snap && (tab === 'heater' || tab === 'devices')}
+    <p class="waiting">Waiting for HashHeater… The numbers appear by themselves once it answers.</p>
+  {:else if tab === 'heater'}
     <HeaterView {snap} baseC={snap?.room.base_c ?? settings.base_c} {live} />
   {:else if tab === 'workload'}
     <WorkloadView {snap} {live} />
@@ -85,10 +89,10 @@
   {:else if tab === 'room'}
     <RoomView {live} {snap} />
   {:else if tab === 'settings'}
-    <SettingsView {live} version={snap?.version ?? null} />
+    <SettingsView {live} {version} />
   {/if}
 
-  <footer class="ver">HashHeater {live ? (snap?.version ?? '') : 'demo'}</footer>
+  <footer class="ver">HashHeater {version}</footer>
 </main>
 
 <style>
@@ -102,6 +106,7 @@
   .tab.soon { opacity: 0.45; cursor: default; }
   .tab.soon:hover { color: var(--muted); }
   .ver { margin-top: 32px; text-align: center; font-size: 0.75rem; color: var(--line); }
+  .waiting { padding: 32px 8px; color: var(--muted); }
   .start { font: inherit; font-size: 0.8rem; border: none; border-radius: 999px; padding: 4px 12px; cursor: pointer; background: linear-gradient(180deg, var(--ember-2), var(--ember)); color: #1a0e08; font-weight: 600; }
   .start:disabled { opacity: 0.6; }
   .pill { margin-left: auto; font-size: 0.75rem; color: var(--warn); border: 1px solid #5a4a1f; padding: 3px 10px; border-radius: 999px; cursor: help; }

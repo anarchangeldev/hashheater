@@ -7,7 +7,7 @@
   import { settings, type Settings } from './settings.svelte'
   import StartWithComputer from './StartWithComputer.svelte'
 
-  let { live, version }: { live: boolean; version: string | null } = $props()
+  let { live, version }: { live: boolean; version: string } = $props()
 
   const askToken = $derived(live && !tokenFromApp())
   const cards = $derived([
@@ -123,7 +123,7 @@
 
   <section class="card" id="set-about">
     <h3>ℹ️ About</h3>
-    <p class="muted">HashHeater <button class="ver" title={devMode ? 'Developer mode is on' : ''} onclick={versionClick}>{version ?? 'demo'}</button>{#if devMode}<span class="devtag">dev</span>{/if}</p>
+    <p class="muted">HashHeater <button class="ver" title={devMode ? 'Developer mode is on' : ''} onclick={versionClick}>{version || 'version unknown'}</button>{#if devMode}<span class="devtag">dev</span>{/if}</p>
     <p class="muted small">Open source (MIT) · <a href="https://github.com/anarchangeldev/hashheater" target="_blank" rel="noreferrer">github.com/anarchangeldev/hashheater</a></p>
     {#if isDesktop()}
       <StartWithComputer />
