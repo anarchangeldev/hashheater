@@ -33,6 +33,12 @@ enum Command {
         days: u16,
         /// Run the stored history through today's model instead of taking
         /// what was shown then
+        ///
+        /// It goes by what was stored: heat from people, the cat and the
+        /// heater only since versions that keep it (before that the machines'
+        /// heat alone), and the outdoor temperature of the settings where none
+        /// is stored. It starts at the first stored estimate, so the first
+        /// days still carry that one's error.
         #[arg(long)]
         replay: bool,
     },
@@ -160,17 +166,21 @@ fn model_report(days: u16, again: bool) -> anyhow::Result<()> {
         let ago = if h < 48 { format!("{h} h ago") } else { format!("{} days ago", h / 24) };
         println!("{ago:>12}  {:>7.1} °C {:>5.1} °C {:>+5.1} °C", c.estimated_c, c.typed_c, tenth(c.error_c()));
     }
-    println!(
-        "\nTypical error {:.1} °C, worst {:.1} °C, on average {:+.1} °C.",
-        r.typical_c,
-        r.worst_c,
-        tenth(r.lean_c)
-    );
+    if r.says_something() {
+        println!(
+            "\nTypical error {:.1} °C, worst {:.1} °C, on average {:+.1} °C.",
+            r.typical_c,
+            r.worst_c,
+            tenth(r.lean_c)
+        );
+    } else {
+        println!("\nToo few corrections to say how good the model is: {} of {}.", r.corrections.len(), Report::ENOUGH);
+    }
     println!("(+ means the room was warmer than the estimate)");
     if r.too_soon > 0 {
         println!("Left out: {} typed within 3 hours of another one, too soon to say anything.", r.too_soon);
     }
-    if r.corrections.len() < 5 {
+    if r.says_something() && r.corrections.len() < 5 {
         println!("Only {} so far, so take these numbers with a pinch of salt.", r.corrections.len());
     }
     Ok(())
