@@ -21,6 +21,8 @@ const FORGET_AFTER: Duration = Duration::from_secs(120);
 /// More announcements than this are not a home: the rest are ignored, so
 /// nobody on the network can fill the memory or crowd out the real machines.
 const MAX_PEERS: usize = 32;
+/// A machine is asked at each of its addresses in turn, so not at many.
+const MAX_ADDRS: usize = 8;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Member {
@@ -52,6 +54,24 @@ struct Peer {
     discovered: Option<Instant>,
     /// The machine's stable id (from its mDNS record).
     id: Option<String>,
+}
+
+impl Peer {
+    /// It sent `snap` from `ip`.
+    fn answered(&mut self, ip: IpAddr, snap: serde_json::Value) {
+        // The live snapshot knows the version better than an
+        // announcement that may be from before an update.
+        if let Some(v) = snap.get("version").and_then(|v| v.as_str()) {
+            self.version = Some(v.to_owned());
+        }
+        // Asked there first from now on: an address it had before may still be listed.
+        self.addrs.retain(|known| *known != ip);
+        self.addrs.insert(0, ip);
+        self.snapshot = Some(snap);
+        self.last_good = Some(Instant::now());
+        self.last_seen_unix = Some(unix_now());
+        self.error = None;
+    }
 }
 
 /// Shared view of the other members (this machine is added by the API).
@@ -211,10 +231,14 @@ fn make_room(peers: &mut HashMap<String, Peer>) -> bool {
     true
 }
 
-/// Merge new addresses into the known ones.
+/// Add new addresses to the known ones. The first is where the machine
+/// answers; of the others, the newest are kept.
 fn merge_addrs(known: &mut Vec<IpAddr>, new: impl IntoIterator<Item = IpAddr>) {
     for ip in new.into_iter().filter(usable) {
         if !known.contains(&ip) {
+            if known.len() == MAX_ADDRS {
+                known.remove(1);
+            }
             known.push(ip);
         }
     }
@@ -311,7 +335,9 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
         let results: Vec<_> = std::thread::scope(|s| {
             let asked: Vec<_> = targets
                 .iter()
-                .map(|(_, addrs, port)| s.spawn(|| addrs.iter().find_map(|ip| fetch(&agent, *ip, *port).ok())))
+                .map(|(_, addrs, port)| {
+                    s.spawn(|| addrs.iter().find_map(|ip| Some((*ip, fetch(&agent, *ip, *port).ok()?))))
+                })
                 .collect();
             asked.into_iter().map(|a| a.join().ok().flatten()).collect()
         });
@@ -319,17 +345,7 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
             let Ok(mut map) = peers.write() else { continue };
             let Some(p) = map.get_mut(&name) else { continue };
             match result {
-                Some(snap) => {
-                    // The live snapshot knows the version better than an
-                    // announcement that may be from before an update.
-                    if let Some(v) = snap.get("version").and_then(|v| v.as_str()) {
-                        p.version = Some(v.to_owned());
-                    }
-                    p.snapshot = Some(snap);
-                    p.last_good = Some(Instant::now());
-                    p.last_seen_unix = Some(unix_now());
-                    p.error = None;
-                }
+                Some((ip, snap)) => p.answered(ip, snap),
                 None => p.error = Some("not answering".into()),
             }
         }
@@ -358,6 +374,31 @@ fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_is_reached_where_it_answers() {
+        let ip = |last| IpAddr::V4(Ipv4Addr::new(192, 168, 1, last));
+        let fleet = Fleet::default();
+        let mut laptop = Peer { addrs: vec![ip(10), ip(20)], port: 7878, ..Default::default() };
+
+        laptop.answered(ip(20), serde_json::json!({ "version": "9.9.9" }));
+        fleet.peers.write().unwrap().insert("Laptop".into(), laptop);
+
+        let laptop = fleet.members().remove(0);
+        assert_eq!(laptop.host_port(), "192.168.1.20:7878", "not the address it had before");
+        assert!(laptop.online && laptop.version.as_deref() == Some("9.9.9"));
+    }
+
+    #[test]
+    fn a_machine_has_only_a_few_addresses() {
+        let ip = |last| IpAddr::V4(Ipv4Addr::new(192, 168, 1, last));
+        let mut known = vec![ip(1)];
+
+        merge_addrs(&mut known, (2..100).map(ip));
+
+        assert_eq!(known.len(), MAX_ADDRS);
+        assert_eq!((known[0], known[MAX_ADDRS - 1]), (ip(1), ip(99)), "where it answers, and the newest");
+    }
 
     #[test]
     fn names_are_never_addresses() {

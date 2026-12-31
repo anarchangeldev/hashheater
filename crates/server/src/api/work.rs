@@ -25,8 +25,6 @@ pub(crate) async fn get_mining(State(st): State<AppState>, caller: Caller) -> Re
     caller.json(st.settings.read(|c| c.workload.mining.clone()))
 }
 
-/// Miner, binary, pool, wallet. Only from this machine: the wallet decides
-/// where the money goes, and the binary is a program HashHeater will run.
 /// Start a sensor helper program on this machine (LibreHardwareMonitor).
 /// Only from this machine, with the token; Windows asks for admin rights.
 pub(crate) async fn start_provider(
