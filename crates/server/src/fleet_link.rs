@@ -307,11 +307,21 @@ impl Hub {
     }
 }
 
-/// One side of a link's transport during the handshake: binary frames.
-trait Frames {
+/// One side of a WebSocket as binary frames: a link's transport during the
+/// handshake, and all of an "ask to join" conversation.
+pub(crate) trait Frames {
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()>;
     /// `None` when the other side closed.
     async fn recv(&mut self) -> anyhow::Result<Option<Vec<u8>>>;
+    /// The next frame, if it comes within `within`; closed counts as an error.
+    async fn recv_within(&mut self, within: Duration) -> anyhow::Result<Vec<u8>> {
+        match tokio::time::timeout(within, self.recv()).await {
+            Ok(Ok(Some(frame))) => Ok(frame),
+            Ok(Ok(None)) => anyhow::bail!("closed"),
+            Ok(Err(e)) => Err(e),
+            Err(_) => anyhow::bail!("timed out"),
+        }
+    }
     /// After the handshake: a reader of frames and a writer task's queue.
     fn split(self) -> (Reader, mpsc::Sender<Vec<u8>>);
 }
@@ -338,7 +348,7 @@ where
     tx
 }
 
-struct ServerWs(axum::extract::ws::WebSocket);
+pub(crate) struct ServerWs(pub(crate) axum::extract::ws::WebSocket);
 
 impl Frames for ServerWs {
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
@@ -374,8 +384,9 @@ impl Frames for ServerWs {
     }
 }
 
-type ClientStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-struct ClientWs(ClientStream);
+pub(crate) type ClientStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) struct ClientWs(pub(crate) ClientStream);
 
 impl Frames for ClientWs {
     async fn send(&mut self, frame: Vec<u8>) -> anyhow::Result<()> {
@@ -413,15 +424,6 @@ impl Frames for ClientWs {
     }
 }
 
-async fn recv_in_time<F: Frames>(ws: &mut F) -> anyhow::Result<Vec<u8>> {
-    match tokio::time::timeout(STEP_TIMEOUT, ws.recv()).await {
-        Ok(Ok(Some(f))) => Ok(f),
-        Ok(Ok(None)) => anyhow::bail!("closed"),
-        Ok(Err(e)) => Err(e),
-        Err(_) => anyhow::bail!("timed out"),
-    }
-}
-
 /// Exchange hellos on a fresh session; the other's hello must open in time.
 async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Result<Hello> {
     for f in s.seal_message(&serde_json::to_vec(&hub.me)?)? {
@@ -429,7 +431,7 @@ async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Re
     }
     let mut inbox = Inbox::default();
     loop {
-        let f = recv_in_time(ws).await?;
+        let f = ws.recv_within(STEP_TIMEOUT).await?;
         if let Some(m) = inbox.push(s, &f)? {
             let h: Hello = serde_json::from_slice(&m)?;
             hub.check_hello(&h)?;
@@ -498,7 +500,7 @@ pub async fn accept(hub: Arc<Hub>, socket: axum::extract::ws::WebSocket) {
     let Some((psk, generation)) = hub.key_now() else { return };
     let mut ws = ServerWs(socket);
     let result = async {
-        let first = recv_in_time(&mut ws).await?;
+        let first = ws.recv_within(STEP_TIMEOUT).await?;
         let (mut s, answer) = link::respond(&psk, PROLOGUE, &first)?;
         ws.send(answer).await?;
         let peer = hellos(&hub, &mut ws, &mut s).await?;
@@ -524,7 +526,7 @@ pub async fn dial(hub: Arc<Hub>, addr: String) -> anyhow::Result<()> {
     let mut ws = ClientWs(stream);
     let (init, first) = link::Initiator::start(&psk, PROLOGUE)?;
     ws.send(first).await?;
-    let answer = recv_in_time(&mut ws).await?;
+    let answer = ws.recv_within(STEP_TIMEOUT).await?;
     let mut s = init.finish(&answer)?;
     let peer = hellos(&hub, &mut ws, &mut s).await?;
     run(hub, ws, s, peer, true, generation).await;
@@ -569,11 +571,7 @@ pub fn spawn_dialer(
                 if !m.online || id.as_str() <= hub.id() || hub.is_linked(&id) || m.address.is_empty() {
                     continue;
                 }
-                let addr = if m.address.contains(':') {
-                    format!("[{}]:{}", m.address, m.port)
-                } else {
-                    format!("{}:{}", m.address, m.port)
-                };
+                let addr = m.host_port();
                 let hub = hub.clone();
                 h2.spawn(async move {
                     if let Err(e) = dial(hub, addr).await {

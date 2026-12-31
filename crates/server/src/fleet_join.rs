@@ -10,7 +10,7 @@
 //! a request stays open. Attempts that stop halfway are counted and shown.
 //! "Block" keeps a machine from asking again until the app restarts.
 
-use crate::fleet_link::{Hub, MAX_WS};
+use crate::fleet_link::{ClientWs, Frames, Hub, ServerWs, MAX_WS};
 use crate::join::{Agreed, Joiner, Key, Member};
 use crate::link::{self, Password};
 use serde::{Deserialize, Serialize};
@@ -172,66 +172,14 @@ impl Desk {
     }
 }
 
-/// Frames over either WebSocket kind.
-trait Wire {
-    async fn put(&mut self, b: Vec<u8>) -> anyhow::Result<()>;
-    async fn get(&mut self, within: Duration) -> anyhow::Result<Vec<u8>>;
-}
-
-impl Wire for axum::extract::ws::WebSocket {
-    async fn put(&mut self, b: Vec<u8>) -> anyhow::Result<()> {
-        self.send(axum::extract::ws::Message::Binary(b.into())).await?;
-        Ok(())
-    }
-    async fn get(&mut self, within: Duration) -> anyhow::Result<Vec<u8>> {
-        use axum::extract::ws::Message;
-        let f = async {
-            loop {
-                match self.recv().await {
-                    Some(Ok(Message::Binary(b))) => return Ok(b.to_vec()),
-                    Some(Ok(Message::Close(_))) | None => anyhow::bail!("closed"),
-                    Some(Ok(_)) => continue,
-                    Some(Err(e)) => return Err(e.into()),
-                }
-            }
-        };
-        tokio::time::timeout(within, f).await.map_err(|_| anyhow::anyhow!("timed out"))?
-    }
-}
-
-type Client = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-impl Wire for Client {
-    async fn put(&mut self, b: Vec<u8>) -> anyhow::Result<()> {
-        use futures_util::SinkExt;
-        self.send(tokio_tungstenite::tungstenite::Message::Binary(b.into())).await?;
-        Ok(())
-    }
-    async fn get(&mut self, within: Duration) -> anyhow::Result<Vec<u8>> {
-        use futures_util::StreamExt;
-        use tokio_tungstenite::tungstenite::Message;
-        let f = async {
-            loop {
-                match self.next().await {
-                    Some(Ok(Message::Binary(b))) => return Ok(b.to_vec()),
-                    Some(Ok(Message::Close(_))) | None => anyhow::bail!("closed"),
-                    Some(Ok(_)) => continue,
-                    Some(Err(e)) => return Err(e.into()),
-                }
-            }
-        };
-        tokio::time::timeout(within, f).await.map_err(|_| anyhow::anyhow!("timed out"))?
-    }
-}
-
 /// The member's side of `/api/fleet/join`.
 pub async fn serve(hub: Arc<Hub>, desk: Arc<Desk>, ws: axum::extract::ws::WebSocket) {
-    serve_on(hub, desk, ws).await
+    serve_on(hub, desk, ServerWs(ws)).await
 }
 
-async fn serve_on<W: Wire>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
+async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
     let Some(password) = hub.password() else { return };
-    let Ok(raw) = ws.get(STEP).await else { return };
+    let Ok(raw) = ws.recv_within(STEP).await else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&raw) else { return };
     // A refused attempt leaves the open one alone.
     let (serial, mut decided) = match desk.begin(&ask) {
@@ -244,8 +192,8 @@ async fn serve_on<W: Wire>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
     let mut reached = false;
     let result = async {
         let (member, pk) = Member::answer(unhex(&ask.commit)?);
-        ws.put(serde_json::to_vec(&KeyMsg { key: hex(&pk) })?).await?;
-        let reveal: KeyMsg = serde_json::from_slice(&ws.get(STEP).await?)?;
+        ws.send(serde_json::to_vec(&KeyMsg { key: hex(&pk) })?).await?;
+        let reveal: KeyMsg = serde_json::from_slice(&ws.recv_within(STEP).await?)?;
         let agreed = member.finish(&unhex(&reveal.key)?)?;
         reached = true;
         desk.set_digits(serial, &agreed.digits);
@@ -260,7 +208,7 @@ async fn serve_on<W: Wire>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => break Decision::Reject,
                 changed = decided.changed() => if changed.is_err() { break Decision::Reject },
-                got = ws.get(OPEN_FOR), if first.is_none() => match got {
+                got = ws.recv_within(OPEN_FOR), if first.is_none() => match got {
                     Ok(f) => first = Some(f),
                     Err(_) => break Decision::Reject, // the joiner left
                 },
@@ -269,11 +217,11 @@ async fn serve_on<W: Wire>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
         anyhow::ensure!(decision == Decision::Approve, "not approved");
         let first = match first {
             Some(f) => f,
-            None => ws.get(OPEN_FOR).await?,
+            None => ws.recv_within(OPEN_FOR).await?,
         };
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
-        ws.put(answer).await?;
-        ws.put(s.seal(password.display().as_bytes())?).await?;
+        ws.send(answer).await?;
+        ws.send(s.seal(password.display().as_bytes())?).await?;
         anyhow::Ok(())
     }
     .await;
@@ -369,7 +317,7 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
             .max_message_size(Some(MAX_WS))
             .max_frame_size(Some(MAX_WS));
         let url = format!("ws://{addr}/api/fleet/join");
-        let (mut ws, _) =
+        let (ws, _) =
             match tokio::time::timeout(STEP, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
                 .await
             {
@@ -384,18 +332,19 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
                 }
                 Err(_) => anyhow::bail!("{member} didn't answer; is it awake?"),
             };
+        let mut ws = ClientWs(ws);
         let (joiner, commit) = Joiner::start();
         let me = Ask { id: hub.id().to_string(), name: crate::fleet::host_name(), commit: hex(&commit) };
-        ws.put(serde_json::to_vec(&me)?).await?;
+        ws.send(serde_json::to_vec(&me)?).await?;
         // Closed without an answer: another request is open there, the last one
         // was seconds ago, or this machine is blocked.
         let answer = ws
-            .get(STEP)
+            .recv_within(STEP)
             .await
             .map_err(|_| anyhow::anyhow!("{member} isn't taking requests right now; try again in a few seconds"))?;
         let theirs: KeyMsg = serde_json::from_slice(&answer)?;
         let (pk, agreed): (Key, Agreed) = joiner.reveal(&unhex(&theirs.key)?)?;
-        ws.put(serde_json::to_vec(&KeyMsg { key: hex(&pk) })?).await?;
+        ws.send(serde_json::to_vec(&KeyMsg { key: hex(&pk) })?).await?;
         desk.set(JoinState::Compare { member: member.clone(), digits: agreed.digits.clone() });
         // Only a person who saw the same digits on both screens lets a
         // password in (or a fake member could hand over its own).
@@ -414,10 +363,10 @@ pub async fn ask(hub: Arc<Hub>, desk: Arc<JoinDesk>, member: String, addr: Strin
         anyhow::ensure!(same, "the digits weren't confirmed here");
         desk.set(JoinState::Waiting { member: member.clone(), digits: agreed.digits.clone() });
         let (init, first) = link::Initiator::start(&agreed.key, PROLOGUE)?;
-        ws.put(first).await?;
-        let answer = ws.get(OPEN_FOR).await.map_err(|_| anyhow::anyhow!("not approved on {member}"))?;
+        ws.send(first).await?;
+        let answer = ws.recv_within(OPEN_FOR).await.map_err(|_| anyhow::anyhow!("not approved on {member}"))?;
         let mut s = init.finish(&answer)?;
-        let sealed = ws.get(STEP).await?;
+        let sealed = ws.recv_within(STEP).await?;
         let p = Password::parse(std::str::from_utf8(&s.open(&sealed)?)?)?;
         let h = hub.clone();
         tokio::task::spawn_blocking(move || h.use_password(&p)).await??;
@@ -526,12 +475,13 @@ mod tests {
         // a key back; the rest are refused for 10 s.
         let mut answered = 0;
         for _ in 0..20 {
-            let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
+            let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
+            let mut ws = ClientWs(ws);
             let (_, commit) = Joiner::start();
-            ws.put(serde_json::to_vec(&Ask { id: "x".into(), name: "x".into(), commit: hex(&commit) }).unwrap())
+            ws.send(serde_json::to_vec(&Ask { id: "x".into(), name: "x".into(), commit: hex(&commit) }).unwrap())
                 .await
                 .unwrap();
-            if ws.get(Duration::from_millis(500)).await.is_ok() {
+            if ws.recv_within(Duration::from_millis(500)).await.is_ok() {
                 answered += 1;
             }
             drop(ws); // walk away without revealing
@@ -555,11 +505,12 @@ mod tests {
     #[tokio::test]
     async fn a_refused_attempt_leaves_the_open_one_alone() {
         let (desk, jdesk, newbie, addr) = comparing().await;
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
+        let mut ws = ClientWs(ws);
         let (_, commit) = Joiner::start();
         let other = Ask { id: "other".into(), name: "other".into(), commit: hex(&commit) };
-        ws.put(serde_json::to_vec(&other).unwrap()).await.unwrap();
-        assert!(ws.get(Duration::from_secs(2)).await.is_err(), "refused");
+        ws.send(serde_json::to_vec(&other).unwrap()).await.unwrap();
+        assert!(ws.recv_within(Duration::from_secs(2)).await.is_err(), "refused");
         assert!(desk.view().request.is_some(), "the first request disappeared");
         let digits = desk.view().request.unwrap().digits.unwrap();
         assert!(jdesk.confirm(true) && desk.decide(Decision::Approve, &digits));
