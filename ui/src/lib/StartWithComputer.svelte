@@ -1,3 +1,16 @@
+<script lang="ts" module>
+  const ANSWERED_KEY = 'hashheater.autostart.answered'
+
+  /** One truth for the question and the switch, which can both be on screen.
+   *  `on` is `null` when not known, or when this copy can't start with the computer. */
+  const autostart = $state({ on: null as boolean | null, answered: localStorage.getItem(ANSWERED_KEY) === '1' })
+
+  function answer() {
+    autostart.answered = true
+    localStorage.setItem(ANSWERED_KEY, '1')
+  }
+</script>
+
 <script lang="ts">
   // Start with the computer: asked once on the first run, off until the
   // person says yes, and a switch in Settings. Desktop app only.
@@ -6,23 +19,18 @@
 
   let { ask = false }: { ask?: boolean } = $props()
 
-  const ANSWERED_KEY = 'hashheater.autostart.answered'
-  let answered = $state(localStorage.getItem(ANSWERED_KEY) === '1')
-  /** `null`: not known, or this copy can't start with the computer. */
-  let on = $state<boolean | null>(null)
   let error = $state('')
 
   onMount(async () => {
     if (!isDesktop()) return
-    on = await getAutostart().catch(() => null)
+    autostart.on = await getAutostart().catch(() => null)
   })
 
   async function set(want: boolean) {
     error = ''
     try {
-      on = await setAutostart(want)
-      answered = true
-      localStorage.setItem(ANSWERED_KEY, '1')
+      autostart.on = await setAutostart(want)
+      answer()
     } catch (e) {
       error = `Couldn't change it: ${e}`
     }
@@ -31,19 +39,19 @@
   /** The switch shows what is true, also when changing it failed. */
   async function flip(box: HTMLInputElement) {
     await set(box.checked)
-    box.checked = on === true
+    box.checked = autostart.on === true
   }
 </script>
 
-{#if on != null}
+{#if autostart.on != null}
   {#if !ask}
-    <label class="switch"><input type="checkbox" checked={on} onchange={(e) => flip(e.currentTarget)} /> Start HashHeater with the computer</label>
+    <label class="switch"><input type="checkbox" checked={autostart.on} onchange={(e) => flip(e.currentTarget)} /> Start HashHeater with the computer</label>
     <p class="muted small">It starts quietly in the tray (the menu bar on a Mac). Heating stays off, unless you chose to resume the last mode.</p>
-  {:else if !on && !answered}
+  {:else if !autostart.on && !autostart.answered}
     <div class="ask">
       <span>Start HashHeater with the computer? It keeps track of the room from the tray; heating stays off, unless you chose to resume the last mode.</span>
       <button class="yes" onclick={() => set(true)}>Yes</button>
-      <button onclick={() => set(false)}>No, thanks</button>
+      <button onclick={answer}>No, thanks</button>
     </div>
   {/if}
   {#if error}<p class="muted small" role="alert">{error}</p>{/if}

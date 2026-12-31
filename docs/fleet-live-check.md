@@ -4,8 +4,8 @@ What the tests can't reach: real networks, sleep, two operating systems. Do it
 once before a release that touches the fleet, with two machines (A has the
 fleet, B joins) and heating **off** on both.
 
-The log is `hashheater.log` in the data folder (Settings → About → data
-folder). When a link doesn't come up, start with `HASHHEATER_LOG=debug`: it
+The log is `hashheater.log` in the data folder (Settings → About → Open
+data folder). When a link doesn't come up, start with `HASHHEATER_LOG=debug`: it
 then says why each try failed.
 
 | # | Do | Must be seen |

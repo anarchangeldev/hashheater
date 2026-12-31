@@ -13,7 +13,8 @@
 
   let asked = $state(false)
   let forget: ReturnType<typeof setTimeout> | undefined
-  function click() {
+  function click(e: MouseEvent) {
+    if (e.detail > 1) return // a double click is one click, not two
     clearTimeout(forget)
     asked = !asked
     if (asked) forget = setTimeout(() => (asked = false), 4000)

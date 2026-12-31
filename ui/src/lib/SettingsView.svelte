@@ -129,6 +129,7 @@
       <StartWithComputer />
       <div class="row upd">
         <button onclick={() => openInBrowser('/')}>Open in browser</button>
+        <button onclick={openDataFolder}>Open data folder</button>
       </div>
       <div class="row upd">
         <button onclick={check} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
@@ -146,7 +147,6 @@
         {#each DEV_LINKS as l (l.path)}
           <button onclick={() => open(l.path)}>{l.label}</button>
         {/each}
-        {#if isDesktop()}<button onclick={openDataFolder}>Open data folder</button>{/if}
       </div>
       <p class="muted small">Click the version 5 times to hide this again.</p>
     </section>
