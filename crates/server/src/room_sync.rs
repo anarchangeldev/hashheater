@@ -434,9 +434,8 @@ impl RoomSync {
 
     /// The weather place, one for the whole fleet: publish an edit made
     /// here, or return the settings with the fleet's place taken in. On the
-    /// first look the fleet's place wins over the one here. With it, whether
-    /// it was edited by a machine in this room.
-    pub fn weather(&self, here: &WeatherConfig) -> Option<(WeatherConfig, bool)> {
+    /// first look the fleet's place wins over the one here.
+    pub fn weather(&self, here: &WeatherConfig) -> Option<WeatherConfig> {
         let mut i = self.inner.lock().ok()?;
         let place = Location::of(here);
         let edited = match &i.weather {
@@ -462,11 +461,8 @@ impl RoomSync {
             }
         }
         i.weather = Some((Location::of(&new), fleet));
-        let by = i.r.saved().groups.get(WEATHER_KEY).map(|g| g.at.by.clone());
-        let room = by.and_then(|by| room_of(&i.r, &by));
-        let same_room = room.is_some() && room == room_of(&i.r, self.hub.id());
 
-        (new != *here).then_some((new, same_room))
+        (new != *here).then_some(new)
     }
 
     /// The fleet's rooms with who is in them and who leads, for the Rooms

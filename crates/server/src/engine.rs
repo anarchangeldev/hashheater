@@ -481,7 +481,7 @@ impl Engine {
             self.restart_learning(ts);
         }
         self.fleet_room = room_id;
-        if let Some((new, _)) = sync.weather(&config.weather) {
+        if let Some(new) = sync.weather(&config.weather) {
             remember(&self.settings, "the fleet's weather place", |c| {
                 // Unless it was edited here this very moment.
                 if c.weather == config.weather {
