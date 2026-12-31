@@ -2,6 +2,7 @@
 
 use crate::heat::HeatAssumptions;
 use crate::physics::{self, Boundary, Construction, Insulation, RoomGeometry, RoomModel, Surroundings};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -495,7 +496,8 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
             Err(e) => return Err(e.into()),
         };
-        let mut config: Self = serde_json::from_str(&text)?;
+        let mut config: Self =
+            serde_json::from_str(&text).with_context(|| format!("{} can't be read", path.display()))?;
         let reset = config.repair();
         if !reset.is_empty() {
             // Only a copy to look at: without one HashHeater starts all the same.
@@ -596,6 +598,17 @@ mod tests {
 
     fn model() -> RoomModel {
         RoomModel { heat_capacity_j_per_k: 2.0e6, loss_w_per_k: 100.0 } // τ ≈ 5.6 h
+    }
+
+    #[test]
+    fn a_file_that_is_no_config_is_named() {
+        let path = std::env::temp_dir().join(format!("hashheater-no-config-{}.json", std::process::id()));
+        std::fs::write(&path, "{ \"room\": ").unwrap();
+
+        let why = format!("{:#}", Config::load(&path).unwrap_err());
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(why.starts_with(&format!("{} can't be read: ", path.display())), "{why}");
     }
 
     #[test]

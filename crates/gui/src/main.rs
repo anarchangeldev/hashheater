@@ -13,6 +13,7 @@
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use anyhow::Context;
 use hashheater_server::{app, UiSource};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +32,7 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -66,6 +68,12 @@ impl Owned {
     }
 }
 
+fn listen(runtime: &tokio::runtime::Runtime, port: u16) -> anyhow::Result<tokio::net::TcpListener> {
+    runtime
+        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))
+        .with_context(|| format!("port {port} can't be used, another program may have it"))
+}
+
 /// An engine that breaks right after every start isn't started over and over.
 const RESTART_AFTER: Duration = Duration::from_secs(60);
 
@@ -91,7 +99,7 @@ impl Core {
         }
         let sim = std::env::args().any(|a| a == "--sim");
         let runtime = tokio::runtime::Runtime::new()?;
-        let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port())))?;
+        let listener = listen(&runtime, port())?;
         let built = app::build(app::Options {
             sim,
             allow_hosts: vec![],
@@ -246,6 +254,19 @@ fn starts_hidden(args: impl IntoIterator<Item = String>, after_update: bool) -> 
     args.into_iter().any(|a| a == IN_BACKGROUND) && !after_update
 }
 
+/// The app can't start: say why and end. Without a window (and on Windows
+/// without a console) it would just not be there.
+fn say_why_not(app: &tauri::AppHandle, why: &anyhow::Error) {
+    let why = format!("{why:#}");
+    eprintln!("HashHeater could not start: {why}");
+    let ending = app.clone();
+    app.dialog()
+        .message(why)
+        .title("HashHeater could not start")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| ending.exit(1));
+}
+
 fn main() {
     // Before the engine starts: it uses the update's marker up.
     let hidden = starts_hidden(std::env::args(), hashheater_core::config::restarted_by_update());
@@ -264,6 +285,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::Builder::new().arg(IN_BACKGROUND).build())
         .manage(core)
         .invoke_handler(tauri::generate_handler![
@@ -279,9 +301,8 @@ fn main() {
             // Not before: a second start of the app has ended by now.
             let core = app.state::<Arc<Core>>().inner().clone();
             if let Err(e) = core.ensure() {
-                eprintln!("HashHeater could not start: {e}");
-                tracing::error!("HashHeater could not start: {e}");
-                std::process::exit(1);
+                say_why_not(app.handle(), &e);
+                return Ok(());
             }
             // Same user, same token file whether we own the server or not.
             let token = app::token().unwrap_or_default();
@@ -367,6 +388,17 @@ mod tests {
         assert!(passing("/Volumes/HashHeater"));
         assert!(!passing("/Applications"));
         assert!(!passing("/Users/me/Applications"));
+    }
+
+    #[test]
+    fn a_taken_port_is_named() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+
+        let why = format!("{:#}", listen(&runtime, port).unwrap_err());
+
+        assert!(why.starts_with(&format!("port {port} can't be used, another program may have it: ")), "{why}");
     }
 
     #[test]
