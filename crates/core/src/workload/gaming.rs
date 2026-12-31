@@ -436,7 +436,11 @@ mod tests {
         w.set_game(Some("x"));
         w.want(None);
         assert_eq!(w.game(), None);
-        std::thread::sleep(Duration::from_millis(1200));
+        // It stops after its current scan, which can be slow on a busy machine.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while w.state.lock().unwrap().running && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(!w.state.lock().unwrap().running);
         assert!(GamePause::default().validate().is_ok());
     }

@@ -1485,7 +1485,7 @@ mod tests {
     }
 
     fn wait_connected(w: &mut FoldingAtHome) {
-        for _ in 0..100 {
+        for _ in 0..250 {
             w.poll();
             if w.availability().is_available() {
                 return;
@@ -1532,7 +1532,11 @@ mod tests {
         wait_connected(&mut w);
 
         w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
-        std::thread::sleep(Duration::from_secs(1)); // it hangs up; connecting again takes 2 s
+        // It hangs up on fold; connecting again takes 2 s.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w.running() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
 
         assert!(w.started() && !w.running(), "on, but waiting for the client");
     }
@@ -1572,7 +1576,9 @@ mod tests {
         let (addr, rx) = fake_client(true);
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
-        w.start(1.0, Instant::now() + Duration::from_millis(600)).unwrap();
+        // Long enough for fold to go out first on a busy machine, short
+        // enough for the pause to come within next_state_cmd's 3 s.
+        w.start(1.0, Instant::now() + Duration::from_millis(1500)).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
         // No renewal (engine hung): the worker pauses on its own.
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
@@ -1629,7 +1635,9 @@ mod tests {
         let (addr, rx) = fake_client(false);
         let mut w = FoldingAtHome::with(addr, None);
         wait_connected(&mut w);
-        w.start(1.0, Instant::now() + Duration::from_millis(600)).unwrap();
+        // Long enough for fold to go out first on a busy machine, short
+        // enough for the pause to come within next_state_cmd's 3 s.
+        w.start(1.0, Instant::now() + Duration::from_millis(1500)).unwrap();
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
 
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "engine hung");
