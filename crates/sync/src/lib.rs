@@ -333,7 +333,8 @@ impl Replica {
 
     // ------------------------------------------------------------ rooms and machines
 
-    /// All rooms of the fleet: (id, name).
+    /// All rooms of the fleet: (id, name). A deleted one with a machine in it
+    /// is there again: the machine was off, or moved in meanwhile.
     pub fn rooms(&self) -> Vec<(String, String)> {
         let mut last: BTreeMap<&str, (&Stamp, Option<&Stamp>)> = BTreeMap::new();
         for (key, g) in &self.s.groups {
@@ -345,8 +346,9 @@ impl Replica {
                 e.0 = &g.at;
             }
         }
+        let used: BTreeSet<String> = self.machines().into_iter().filter_map(|(_, m)| m.room).collect();
         last.into_iter()
-            .filter(|(_, (edited, deleted))| deleted.is_none_or(|d| d < *edited))
+            .filter(|(id, (edited, deleted))| deleted.is_none_or(|d| d < *edited) || used.contains(*id))
             .filter_map(|(id, _)| Some((id.to_string(), self.get(&room_key(id, "name"))?.as_str()?.to_string())))
             .collect()
     }
@@ -1020,6 +1022,23 @@ mod tests {
         let f = &net.nodes[0].f;
         assert_eq!((f.get("room/r1/target"), f.get("room/r1/people")), (Some(&json!(24)), Some(&json!(3))));
         assert_eq!(f.history().len(), 2);
+    }
+
+    #[test]
+    fn a_machine_back_in_a_deleted_room_brings_the_room_back() {
+        let mut net = joined(3);
+        net.act(2, |f, now| (f.set_me("m2", Some("r9"), false, now), ()));
+        net.set(2, "room/r9/name", json!("Cellar"));
+        net.run(4);
+        net.stop(2);
+        net.act(0, |f, now| (f.forget_machine("m2", now), ()));
+        net.act(0, |f, now| (f.delete_room("r9", now).unwrap(), ()));
+        net.run(4);
+        let there = |net: &Net| net.nodes[0].f.rooms().iter().any(|(id, _)| id == "r9");
+        assert!(!there(&net));
+
+        net.act(0, |f, now| (f.set(&machine_key("m2"), json!({ "name": "m2", "room": "r9" }), now), ()));
+        assert!(there(&net), "a machine in a room that is on no list");
     }
 
     #[test]

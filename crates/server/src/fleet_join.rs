@@ -166,6 +166,13 @@ impl Desk {
         }
     }
 
+    /// The password goes out now: from here on the approval can't be taken
+    /// back. False when it isn't (or no longer) approved.
+    fn close_approved(&self, serial: u64) -> bool {
+        let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
+        s.open.take_if(|o| o.serial == serial && o.req.approved).is_some()
+    }
+
     fn end(&self, serial: u64, reached_digits: bool) {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
         if s.open.as_ref().is_some_and(|o| o.serial == serial) {
@@ -205,18 +212,19 @@ async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
         // The person decides here, and may take an approval back until the
         // joiner has confirmed too: only then does it send its first session
         // message. It can also go away (it said no).
-        let mut first: Option<Vec<u8>> = None;
+        let mut hello: Option<Vec<u8>> = None;
         let deadline = tokio::time::Instant::now() + OPEN_FOR;
         let first = loop {
-            match (*decided.borrow_and_update(), first.take()) {
-                (Some(Decision::Approve), Some(f)) => break f,
-                (Some(Decision::Reject | Decision::Block), _) => anyhow::bail!("not approved"),
-                (_, f) => first = f,
+            if matches!(*decided.borrow_and_update(), Some(Decision::Reject | Decision::Block)) {
+                anyhow::bail!("not approved");
+            }
+            if let Some(first) = hello.take_if(|_| desk.close_approved(serial)) {
+                break first;
             }
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => anyhow::bail!("not approved in time"),
                 changed = decided.changed() => changed?,
-                got = ws.recv_within(OPEN_FOR), if first.is_none() => first = Some(got?),
+                got = ws.recv_within(OPEN_FOR), if hello.is_none() => hello = Some(got?),
             }
         };
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
@@ -573,6 +581,19 @@ mod tests {
         ask(newbie, jdesk.clone(), "m".into(), addr).await;
         assert!(matches!(jdesk.state(), JoinState::Compare { .. }), "{:?}", jdesk.state());
         assert!(jdesk.confirm(true));
+    }
+
+    #[test]
+    fn an_approval_that_went_out_cannot_be_taken_back() {
+        let desk = Desk::default();
+        let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
+        let (serial, _rx) = desk.begin(&ask).unwrap();
+        desk.set_digits(serial, "123456");
+        assert!(!desk.close_approved(serial), "nobody approved");
+        assert!(desk.decide(Decision::Approve, "123456") && desk.decide(Decision::Reject, "123456"));
+        assert!(!desk.close_approved(serial), "taken back in time");
+        assert!(desk.decide(Decision::Approve, "123456") && desk.close_approved(serial));
+        assert!(!desk.decide(Decision::Reject, "123456"), "says so when it's too late");
     }
 
     #[test]

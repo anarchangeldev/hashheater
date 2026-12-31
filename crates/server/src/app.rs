@@ -99,7 +99,7 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     let host = crate::fleet::host_name();
     let guard = Arc::new(security::Guard::new(opts.allow_hosts, token.clone()).with_host_name(&host));
     // Simulated instances get their own name so they can run next to a real one.
-    let fleet_name = host + if opts.sim { "-sim" } else { "" };
+    let fleet_name = if opts.sim { format!("{}-sim", &host[..host.floor_char_boundary(59)]) } else { host };
     let fleet = Arc::new(crate::lan::FleetControl::new(
         opts.port,
         fleet_name,
