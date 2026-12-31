@@ -529,6 +529,9 @@ impl FleetControl {
     }
 
     pub fn status(&self) -> Status {
+        // Asked before the lock: it can run system tools for a moment, and
+        // the dialer and the handlers wait on the same lock.
+        let here = home_addrs();
         let Ok(i) = self.inner.lock() else {
             return Status {
                 enabled: false,
@@ -543,7 +546,7 @@ impl FleetControl {
         };
         let mut listening: Vec<String> = i.listeners.keys().map(|a| a.to_string()).collect();
         listening.sort();
-        let candidates = home_addrs()
+        let candidates = here
             .into_iter()
             .map(|a| Candidate {
                 approved: i.approved.contains(&a.network),
@@ -598,8 +601,11 @@ impl FleetControl {
 
     /// Make listeners and the mDNS record match: wanted × approved networks.
     pub fn reconcile(&self) {
+        let wanted = self.inner.lock().is_ok_and(|i| i.wanted);
+        // Asked before the lock, as in `status`.
+        let here = if wanted { home_addrs() } else { Vec::new() };
         let Ok(mut i) = self.inner.lock() else { return };
-        let here = if i.wanted { home_addrs() } else { Vec::new() };
+        let here = if i.wanted { here } else { Vec::new() };
         // An approval of an unidentified network lasts only while we're on it.
         let nets: Vec<String> = here.iter().map(|a| a.network.clone()).collect();
         i.approved.retain(|n| !is_unidentified(n) || nets.contains(n));
