@@ -214,9 +214,6 @@
   <div class="row">
     <label>Air changes with outdoors <span><input type="number" step="0.1" bind:value={settings.surroundings.air_changes_per_h} /> per h</span></label>
   </div>
-  <div class="row">
-    <label>Space heater power <span><input type="number" step="50" bind:value={settings.space_heater_w} /> W</span></label>
-  </div>
   <WeatherPlace {live} />
 </section>
 

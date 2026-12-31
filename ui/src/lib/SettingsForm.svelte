@@ -7,11 +7,13 @@
   import { same } from './merge'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { cards, edits, children }: {
+  let { cards, edits, what = 'this page', children }: {
     /** The cards to jump to; each has the element id `set-<id>`. */
     cards: { id: string; label: string }[]
     /** What "Reset to defaults" on this page puts back. */
     edits: (keyof Settings)[]
+    /** What that is, for the button. */
+    what?: string
     children: Snippet
   } = $props()
 
@@ -49,7 +51,7 @@
       {/if}
     </span>
     <!-- Asked once more: the room may be shared with the whole fleet. -->
-    <TwiceButton label="Reset this page to defaults" sure="Click again to reset" disabled={isDefault || !form.ready} onsure={() => form.reset(edits)} />
+    <TwiceButton label="Reset {what} to defaults" sure="Click again to reset" disabled={isDefault || !form.ready} onsure={() => form.reset(edits)} />
   </footer>
 </div>
 

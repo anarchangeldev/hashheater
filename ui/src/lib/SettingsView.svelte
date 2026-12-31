@@ -91,7 +91,7 @@
   }
 </script>
 
-<SettingsForm {cards} edits={EDITS}>
+<SettingsForm {cards} edits={EDITS} what="electricity">
   <fieldset disabled={!form.ready}>
   <section class="card" id="set-power">
     <h3>⚡ Electricity</h3>

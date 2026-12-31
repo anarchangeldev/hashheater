@@ -80,6 +80,10 @@
       <label>Height <span><input type="number" step="0.1" bind:value={settings.room.height_m} /> m</span></label>
     </div>
     <p class="muted spaced">{volume.toFixed(1)} m³ of air · {(settings.room.width_m * settings.room.length_m).toFixed(1)} m² floor</p>
+    <div class="row">
+      <label>Space heater power <span><input type="number" step="50" bind:value={settings.space_heater_w} /> W</span></label>
+    </div>
+    <p class="muted small">Of a portable heater in this room. It counts while 🔥 Space heater is on on the Heater page.</p>
 
     <div class="row">
       <label>Insulation
