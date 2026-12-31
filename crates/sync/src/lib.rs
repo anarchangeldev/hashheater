@@ -455,6 +455,13 @@ impl Replica {
         v.into_iter().map(|(id, _)| id).collect()
     }
 
+    /// The first of a room's [`order`](Self::order) that is there now.
+    pub fn leader(&self, room: &str) -> Option<String> {
+        let here = |id: &String| *id == self.me || self.peers.get(id).is_some_and(|p| p.here);
+
+        self.order(room).into_iter().find(here)
+    }
+
     // ------------------------------------------------------------ log
 
     /// Something happened on this machine. Ignored when `data` is larger than

@@ -172,7 +172,9 @@ async fn three_machines_share_one_room() {
             m.until("the leader", |m| {
                 let v = m.get("/api/rooms");
                 let rooms = v["rooms"].as_array().unwrap();
-                let is = |x: &Value| x["leads"] == true && x["id"] == leader.id() && x["main"] == chosen;
+                // Without a link to B, C has its temperature from A.
+                let heard = chosen && m.name == "c";
+                let is = |x: &Value| x["leads"] != heard && x["id"] == leader.id() && x["main"] == chosen;
                 rooms.len() == 1
                     && rooms[0]["machines"].as_array().unwrap().len() == 3
                     && rooms[0]["machines"].as_array().unwrap().iter().any(is)
@@ -294,6 +296,14 @@ async fn a_machine_joins_with_six_digits_and_moves_in() {
     assert!(matches!(end, JoinState::Failed { .. }), "{end:?}");
     assert!(!c.hub.has_password());
 
+    let leads = |a: &Machine, m: &str| {
+        let v = a.get("/api/rooms");
+        let machines = v["rooms"][0]["machines"].as_array().unwrap();
+        machines.iter().filter(|x| x["leads"] == true).map(|x| x["id"].as_str().unwrap()).eq([m])
+    };
+    a.post("/api/rooms/main", json!({ "room": a.sync.my_room().unwrap(), "machine": b.id() }));
+    a.until("B leads", |a| leads(a, &b.id())).await;
+
     // B is closed: its heat is gone at once, not when A stops waiting for it.
     let others_w = |a: &Machine| a.room()["other_heat_w"].as_f64().unwrap();
     a.until("B's heat", |a| others_w(a) > 1.0).await;
@@ -301,6 +311,7 @@ async fn a_machine_joins_with_six_digits_and_moves_in() {
     tokio::task::spawn_blocking(|| running.stop()).await.unwrap();
     let closed = Instant::now();
     a.until("no heat from B", |a| others_w(a) == 0.0).await;
+    a.until("A leads instead of B", |a| leads(a, &a.id())).await;
     assert!(closed.elapsed() < Duration::from_secs(10));
 }
 

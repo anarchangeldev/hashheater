@@ -443,7 +443,7 @@ impl RoomSync {
             i.r.rooms()
                 .into_iter()
                 .map(|(id, name)| {
-                    let order = i.r.order(&id);
+                    let leader = i.r.leader(&id);
                     let roles = i.r.roles(&id);
                     let in_room = machines
                         .iter()
@@ -453,7 +453,7 @@ impl RoomSync {
                             name: m.name.clone(),
                             away: m.away,
                             main: roles.main.as_deref() == Some(mid.as_str()),
-                            leads: order.first() == Some(mid),
+                            leads: leader.as_ref() == Some(mid),
                             you: *mid == me,
                         })
                         .collect();
