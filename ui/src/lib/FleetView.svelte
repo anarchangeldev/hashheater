@@ -3,7 +3,7 @@
   import Flame from './Flame.svelte'
   import FleetJoin from './FleetJoin.svelte'
   import FleetRooms from './FleetRooms.svelte'
-  import { ApiError, forgetMember, getToken, setFleet } from './api'
+  import { ApiError, forgetMember, getLinks, getRooms, getToken, setFleet } from './api'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
 
@@ -30,7 +30,7 @@
     const names = new Map<string, string>()
     view.members.forEach((m, i) => {
       // Same room name whatever the case (like the core): shown as first seen.
-      const shown = m.snapshot?.room.name?.trim() ?? ''
+      const shown = (m.snapshot?.room.name ?? (m.id ? roomOf.get(m.id) : undefined) ?? '').trim()
       const key = m.snapshot?.room.away ? AWAY : shown.toLocaleLowerCase()
       if (!names.has(key)) names.set(key, key === AWAY ? AWAY : shown)
       by.set(key, [...(by.get(key) ?? []), { m, i }])
@@ -50,7 +50,12 @@
       })
   })
 
+  let linkedIds = $state(new Set<string>())
+  let roomOf = $state(new Map<string, string>())
+  const linked = (m: Member) => m.id != null && linkedIds.has(m.id)
+
   interface Member {
+    id?: string
     name: string
     address: string
     port: number
@@ -100,6 +105,17 @@
       if (!res.ok) throw new Error(String(res.status))
       view = await res.json()
       failed = false
+      // This machine only: which machines are linked and which shared room
+      // each is in (also when a slow network keeps their snapshot from coming).
+      if (view?.can_change) {
+        try {
+          const [l, r] = await Promise.all([getLinks(), getRooms()])
+          linkedIds = new Set((l.links ?? []).map((x) => x.id))
+          roomOf = new Map(r.rooms.flatMap((room) => room.machines.map((m) => [m.id, room.name] as [string, string])))
+        } catch {
+          // not in a fleet, or an older core
+        }
+      }
     } catch {
       failed = true
     }
@@ -265,7 +281,7 @@
     <section class="grid">
       <!-- Not by name: two computers can have the same one. -->
       {#each room.members as { m, i } (i)}
-        <article class={['card', 'member', { offline: !m.online && !connecting(m) }]}>
+        <article class={['card', 'member', { offline: !m.online && !connecting(m) && !linked(m) }]}>
           <div class="head">
             <span class={['dot', { on: m.online }]}></span>
             <b>{m.name}</b>
@@ -301,8 +317,8 @@
             {#if m.snapshot.demo}<div class="small warn">simulated</div>{/if}
           {/if}
           <div class="muted small foot">
-            {#if connecting(m)}connecting…{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{/if}{m.version ? ` · ${m.version}` : ''}
-            {#if !m.online && !connecting(m) && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
+            {#if connecting(m)}connecting…{:else if !m.online && linked(m)}linked · no details over this network right now{:else}{m.online ? 'live' : (m.error ?? 'offline')} · seen {ago(m.last_seen)}{/if}{m.version ? ` · ${m.version}` : ''}{linked(m) && m.online ? ' · linked' : ''}
+            {#if !m.online && !connecting(m) && !linked(m) && i > 0}<br />Machines that stay offline disappear after 2 minutes.{/if}
           </div>
         </article>
       {/each}
