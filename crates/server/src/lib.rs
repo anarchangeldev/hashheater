@@ -97,7 +97,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use caller::{Caller, OnlyHere};
 use engine::{remember, ActivityHandle, LatestSnapshot, RoomObservation};
 use hashheater_core::config::{Config, RoomDescription};
@@ -206,8 +206,19 @@ async fn snapshot(State(st): State<AppState>, caller: Caller) -> Response {
     }
 }
 
-async fn ws(State(st): State<AppState>, caller: Caller, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| stream_snapshots(socket, st.latest, caller))
+async fn ws(
+    State(st): State<AppState>,
+    caller: Caller,
+    door: Option<Extension<lan::Door>>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    upgrade.on_upgrade(move |socket| async move {
+        let stream = stream_snapshots(socket, st.latest, caller);
+        match door {
+            Some(Extension(door)) => tokio::select! { _ = stream => {}, _ = door.closed() => {} },
+            None => stream.await,
+        }
+    })
 }
 
 async fn stream_snapshots(mut socket: WebSocket, mut latest: LatestSnapshot, caller: Caller) {
@@ -290,6 +301,23 @@ mod tests {
                 tokio::runtime::Handle::current(),
             )),
         }
+    }
+
+    #[tokio::test]
+    async fn leaving_the_network_ends_what_others_still_watch() {
+        use futures_util::StreamExt;
+        let within = std::time::Duration::from_secs(5);
+        let state = state_with_snapshot();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let close = state.fleet.listen(addr, router(state.clone(), UiSource::None)).unwrap();
+        let (mut watching, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ws")).await.unwrap();
+        assert!(tokio::time::timeout(within, watching.next()).await.unwrap().unwrap().unwrap().is_text());
+
+        close.send(true).unwrap();
+
+        let next = tokio::time::timeout(within, watching.next()).await.expect("the stream goes on");
+        assert!(!matches!(next, Some(Ok(m)) if m.is_text()));
     }
 
     #[tokio::test]

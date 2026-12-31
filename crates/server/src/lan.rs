@@ -20,13 +20,24 @@
 
 use crate::fleet::{self, Fleet, Running};
 use crate::security::Guard;
-use axum::Router;
+use axum::{Extension, Router};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
+
+/// The LAN listener a request came through. Closing it ends the requests, but
+/// not the WebSockets opened through it: those have to watch it.
+#[derive(Clone)]
+pub(crate) struct Door(watch::Receiver<bool>);
+
+impl Door {
+    pub(crate) async fn closed(mut self) {
+        let _ = self.0.wait_for(|closed| *closed).await;
+    }
+}
 
 const RECHECK_EVERY: Duration = Duration::from_secs(10);
 
@@ -698,13 +709,13 @@ impl FleetControl {
         i.error = (!errors.is_empty()).then(|| errors.join("; "));
     }
 
-    fn listen(&self, addr: SocketAddr, router: Router) -> anyhow::Result<watch::Sender<bool>> {
+    pub(crate) fn listen(&self, addr: SocketAddr, router: Router) -> anyhow::Result<watch::Sender<bool>> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         let (tx, mut rx) = watch::channel(false);
         self.handle.spawn(async move {
             let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else { return };
-            let app = router.into_make_service_with_connect_info::<SocketAddr>();
+            let app = router.layer(Extension(Door(rx.clone()))).into_make_service_with_connect_info::<SocketAddr>();
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
                     let _ = rx.changed().await;

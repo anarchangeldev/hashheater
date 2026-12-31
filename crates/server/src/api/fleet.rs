@@ -73,8 +73,9 @@ pub(crate) async fn set_fleet(
     let result = tokio::task::spawn_blocking(move || control.set_enabled(sw.enabled, approve)).await;
     match result {
         Ok(status) => {
-            // Off means off: nothing more is shared over links made while on.
-            if let Some(hub) = st.link.as_ref().filter(|_| !sw.enabled) {
+            // Off means off, for one network too: nothing more is shared over
+            // links made before. Those still allowed come back in seconds.
+            if let Some(hub) = &st.link {
                 hub.close_links();
             }
             remember(&st.settings, "the fleet choice and its networks", |c| {
