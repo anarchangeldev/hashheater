@@ -108,6 +108,8 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         science,
         weather,
         link,
+        join_desk: Default::default(),
+        joining: Default::default(),
     };
     let router = crate::router(state, opts.ui);
     fleet.set_router(router.clone());

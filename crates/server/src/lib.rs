@@ -33,6 +33,7 @@ pub mod app;
 mod embedded;
 pub mod engine;
 pub mod fleet;
+pub mod fleet_join;
 pub mod fleet_link;
 pub mod join;
 pub mod lan;
@@ -116,6 +117,10 @@ pub struct AppState {
     /// Encrypted links to the fleet (`None` for simulated instances, which
     /// share the real install's id).
     pub link: Option<Arc<fleet_link::Hub>>,
+    /// Requests to join, as a member (one open at a time).
+    pub join_desk: Arc<fleet_join::Desk>,
+    /// This machine asking to join.
+    pub joining: Arc<fleet_join::JoinDesk>,
 }
 
 pub fn router(state: AppState, ui: UiSource) -> Router {
@@ -131,6 +136,10 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/fleet/members/{name}", axum::routing::delete(forget_member))
         .route("/api/fleet/link", get(fleet_link_ws))
         .route("/api/fleet/links", get(fleet_links))
+        .route("/api/fleet/join", get(fleet_join_ws))
+        .route("/api/fleet/requests", get(join_requests).post(decide_join))
+        .route("/api/fleet/joining", get(joining_state).post(start_joining))
+        .route("/api/fleet/joining/confirm", post(confirm_joining))
         .route("/api/fleet/password", get(get_fleet_password).post(set_fleet_password).delete(forget_fleet_password))
         .route("/api/workload", get(workload_status).post(set_workload))
         .route("/api/workload/mining", get(get_mining).put(put_mining))
@@ -507,6 +516,121 @@ async fn fleet_link_ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) ->
             .max_frame_size(fleet_link::MAX_WS)
             .on_upgrade(move |socket| fleet_link::accept(hub, socket)),
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A machine that isn't in the fleet asks to join through this one.
+async fn fleet_join_ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
+    match st.link {
+        Some(hub) if hub.has_password() => upgrade
+            .max_message_size(fleet_link::MAX_WS)
+            .max_frame_size(fleet_link::MAX_WS)
+            .on_upgrade(move |socket| fleet_join::serve(hub, st.join_desk, socket)),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A request to join waiting here, with its digits (this machine only).
+async fn join_requests(State(st): State<AppState>, peer: Peer) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(st.join_desk.view()).into_response()
+}
+
+#[derive(Deserialize)]
+struct JoinDecision {
+    decision: String,
+}
+
+/// Approve, reject or block the waiting request: only here, with the token.
+async fn decide_join(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(d): Json<JoinDecision>,
+) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let d = match d.decision.as_str() {
+        "approve" => fleet_join::Decision::Approve,
+        "reject" => fleet_join::Decision::Reject,
+        "block" => fleet_join::Decision::Block,
+        _ => return (StatusCode::UNPROCESSABLE_ENTITY, "approve, reject or block").into_response(),
+    };
+    if st.join_desk.decide(d) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "no request is waiting").into_response()
+    }
+}
+
+async fn joining_state(State(st): State<AppState>, peer: Peer) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(st.joining.state()).into_response()
+}
+
+#[derive(Deserialize)]
+struct StartJoining {
+    /// The fleet member to ask (its name in the fleet list).
+    member: String,
+}
+
+/// Ask a fleet member to let this machine in.
+async fn start_joining(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(b): Json<StartJoining>,
+) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let Some(hub) = st.link.clone() else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(m) = st.fleet.fleet().and_then(|f| f.members().into_iter().find(|m| m.name == b.member && m.online))
+    else {
+        return (StatusCode::NOT_FOUND, "that machine isn't online in the fleet").into_response();
+    };
+    let addr = if m.address.contains(':') {
+        format!("[{}]:{}", m.address, m.port)
+    } else {
+        format!("{}:{}", m.address, m.port)
+    };
+    tokio::spawn(fleet_join::ask(hub, st.joining.clone(), m.name, addr));
+    StatusCode::ACCEPTED.into_response()
+}
+
+#[derive(Deserialize)]
+struct ConfirmJoining {
+    same: bool,
+}
+
+/// The person says whether both screens show the same digits.
+async fn confirm_joining(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(c): Json<ConfirmJoining>,
+) -> Response {
+    if !is_local(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    if st.joining.confirm(c.same) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "nothing to confirm").into_response()
     }
 }
 
@@ -985,6 +1109,8 @@ mod tests {
             science: None,
             weather: Default::default(),
             link: None,
+            join_desk: Default::default(),
+            joining: Default::default(),
             fleet: Arc::new(lan::FleetControl::new(
                 7878,
                 "test".into(),

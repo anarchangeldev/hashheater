@@ -22,8 +22,12 @@ const DIAL_EVERY: Duration = Duration::from_secs(10);
 /// for [`SILENT_AFTER`] is dropped, so a sleeping machine gets redialled.
 const KEEPALIVE: Duration = Duration::from_secs(5);
 const SILENT_AFTER: Duration = Duration::from_secs(20);
-/// Messages waiting to go out per link; more are refused.
+/// Frames waiting for the socket writer.
 const QUEUE: usize = 64;
+/// Bytes waiting to go out per link. Messages are never dropped while a
+/// link is up (the sync relies on that): past this, the link is closed and
+/// the redial starts over with a fresh greeting.
+pub const MAX_PENDING: usize = 32 << 20;
 /// Largest WebSocket frame and message accepted, both directions: one Noise
 /// message and a little.
 pub const MAX_WS: usize = link::MAX_MSG + 1024;
@@ -55,7 +59,9 @@ pub struct LinkInfo {
 struct Live {
     info: LinkInfo,
     boot: String,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+    /// Bytes queued and not yet sealed.
+    pending: Arc<std::sync::atomic::AtomicUsize>,
     /// Bumped per link, so an old link's end doesn't remove its successor.
     serial: u64,
 }
@@ -183,9 +189,20 @@ impl Hub {
         }
     }
 
-    /// Send to one linked machine; false if there is no link.
+    /// Send to one linked machine; false if there is no link. If it has
+    /// [`MAX_PENDING`] bytes waiting already, the link is closed instead of
+    /// losing a message (it is redialled and starts over).
     pub fn send(&self, id: &str, msg: Vec<u8>) -> bool {
-        self.links.lock().ok().and_then(|l| l.get(id).map(|x| x.tx.try_send(msg).is_ok())).unwrap_or(false)
+        use std::sync::atomic::Ordering;
+        let Ok(mut l) = self.links.lock() else { return false };
+        let Some(x) = l.get(id) else { return false };
+        if x.pending.load(Ordering::SeqCst) + msg.len() > MAX_PENDING {
+            tracing::warn!("fleet link to {}: too much waiting to go out, closing it", x.info.name);
+            l.remove(id); // dropping the sender ends its task
+            return false;
+        }
+        x.pending.fetch_add(msg.len(), Ordering::SeqCst);
+        x.tx.send(msg).is_ok()
     }
 
     fn check_hello(&self, h: &Hello) -> anyhow::Result<()> {
@@ -198,8 +215,15 @@ impl Hub {
     /// Register a link once the hello opened; replaces an older one to the
     /// same machine. Refused if the password changed since the handshake
     /// began (`generation`). Returns its serial and the outbound queue.
-    fn register(&self, h: &Hello, outbound: bool, generation: u64) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
-        let (tx, rx) = mpsc::channel(QUEUE);
+    #[allow(clippy::type_complexity)]
+    fn register(
+        &self,
+        h: &Hello,
+        outbound: bool,
+        generation: u64,
+    ) -> Option<(u64, mpsc::UnboundedReceiver<Vec<u8>>, Arc<std::sync::atomic::AtomicUsize>)> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let serial = self.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let info = LinkInfo {
             id: h.id.clone(),
@@ -219,8 +243,8 @@ impl Hub {
                     tracing::info!("fleet link to {} (restarted)", h.name);
                 }
             }
-            l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial });
-            return Some((serial, rx));
+            l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });
+            return Some((serial, rx, pending));
         }
         None
     }
@@ -376,7 +400,7 @@ async fn hellos<F: Frames>(hub: &Hub, ws: &mut F, s: &mut Session) -> anyhow::Re
 /// password changes or the other side goes silent.
 async fn run<F: Frames>(hub: Arc<Hub>, ws: F, mut s: Session, peer: Hello, outbound: bool, generation: u64) {
     use futures_util::StreamExt;
-    let Some((serial, mut rx)) = hub.register(&peer, outbound, generation) else {
+    let Some((serial, mut rx, pending)) = hub.register(&peer, outbound, generation) else {
         tracing::debug!("fleet link to {}: the password changed meanwhile", peer.name);
         return;
     };
@@ -393,7 +417,8 @@ async fn run<F: Frames>(hub: Arc<Hub>, ws: F, mut s: Session, peer: Hello, outbo
                 if let Some(f) = outq.pop_front() { permit.send(f) }
             }
             out = rx.recv(), if outq.len() < QUEUE => {
-                let Some(msg) = out else { break }; // dropped: password changed
+                let Some(msg) = out else { break }; // dropped: password changed or overflow
+                pending.fetch_sub(msg.len(), std::sync::atomic::Ordering::SeqCst);
                 let Ok(frames) = s.seal_message(&msg) else { break };
                 outq.extend(frames);
             }
@@ -627,5 +652,24 @@ mod tests {
         let end = tokio::time::timeout(Duration::from_secs(5), raw.next()).await.unwrap();
         assert!(!matches!(end, Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(_)))), "{end:?}");
         assert!(b.links().is_empty());
+    }
+
+    #[tokio::test]
+    async fn many_small_messages_all_arrive() {
+        let p = Password::generate();
+        let (a, b) = (temp_hub("a", &p), temp_hub("b", &p));
+        let n = Arc::new(Mutex::new(0usize));
+        let g = n.clone();
+        b.set_on_message(Arc::new(move |_, _| *g.lock().unwrap() += 1));
+        let addr = serve(b.clone()).await;
+        tokio::spawn(dial(a.clone(), addr));
+        assert!(until(|| a.is_linked("b") && b.is_linked("a")).await);
+        for i in 0..2000u32 {
+            assert!(a.send("b", i.to_be_bytes().to_vec()));
+        }
+        assert!(until(|| *n.lock().unwrap() == 2000).await, "{}", n.lock().unwrap());
+        // Past the byte limit the link closes instead of losing anything.
+        assert!(!a.send("b", vec![0; MAX_PENDING + 1]));
+        assert!(!a.is_linked("b"));
     }
 }
