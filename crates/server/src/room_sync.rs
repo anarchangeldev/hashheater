@@ -65,6 +65,8 @@ pub(crate) const TO_GO_OUT: std::time::Duration = std::time::Duration::from_mill
 /// Where the fleet reads the weather for.
 const WEATHER_KEY: &str = "weather";
 
+const MAX_ROOM_NAME: usize = 60;
+
 /// The time that only goes forward: by as much as the wall clock did since
 /// the last look (over sleep too), and not at all when the clock was set
 /// back. Clamping to the wall clock instead would stand still for as long
@@ -106,6 +108,10 @@ fn new_log_id(path: &std::path::Path) -> String {
     }
 
     id
+}
+
+fn new_room_id() -> String {
+    format!("{:016x}", rand::random::<u64>())
 }
 
 /// The room machine `id` is in, once it has one in the fleet.
@@ -271,7 +277,7 @@ impl RoomSync {
                 id
             }
             None => {
-                let id = format!("{:016x}", rand::random::<u64>());
+                let id = new_room_id();
                 out.extend(i.r.set_me(&self.name, Some(&id), room.away, now));
                 // Airing and the heater of a machine that is away aren't this room's.
                 let there = if room.away { RoomActivity { airing: false, space_heater: false, ..*act } } else { *act };
@@ -535,14 +541,43 @@ impl RoomSync {
         };
         let out = i.r.merge_room(&from, into, now);
         let moved = room_of(&i.r, &me).as_deref() == Some(into);
-        // Take the new room's groups in whole on the next step.
-        let prefix = format!("room/{into}/");
+        self.moved_into(i, into, out);
+        moved
+    }
+
+    /// Move this machine into a new room: described like the one it was in,
+    /// until somebody describes it, with nobody there. The old one stays.
+    pub fn add_room(&self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > MAX_ROOM_NAME {
+            return Err(format!("a name has 1 to {MAX_ROOM_NAME} characters"));
+        }
+        let mut i = self.inner.lock().map_err(|_| "internal error")?;
+        if i.r.rooms().iter().any(|(_, known)| known.trim().to_lowercase() == name.to_lowercase()) {
+            return Err(format!("there is a room called {name} already"));
+        }
+        let Some((like, _)) = &i.synced else { return Err("not ready yet, try again in a few seconds".into()) };
+        let room = RoomConfig { name: name.into(), learned: Default::default(), ..like.clone() };
+        let id = new_room_id();
+        let now = Self::now(&mut i);
+        let mut out = Vec::new();
+        for (g, v) in groups::of(&room, RoomActivity::default()) {
+            out.extend(i.r.set(&room_key(&id, g), v, now));
+        }
+        out.extend(i.r.set_me(&self.name, Some(&id), room.away, now));
+        self.moved_into(i, &id, out);
+
+        Ok(())
+    }
+
+    /// Takes the new room's groups in whole on the next step.
+    fn moved_into(&self, mut i: std::sync::MutexGuard<'_, Inner>, room: &str, out: Out) {
+        let prefix = format!("room/{room}/");
         let keys: Vec<String> = i.r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
         i.pending.extend(keys);
         self.save(&i);
         drop(i);
         self.send(out);
-        moved
     }
 
     /// A 📍 correction was typed here (the own model was set to it).

@@ -217,6 +217,21 @@ async fn three_machines_share_one_room() {
     for m in [&a, &b] {
         m.until("what the correction taught", |m| learned(m) == learned(&c)).await;
     }
+
+    // C goes into a new room: nobody is there, and the office doesn't notice.
+    c.post("/api/rooms", json!({ "name": " Attic " }));
+    c.until("the attic", |c| c.room()["name"] == "Attic" && c.room()["activity"]["people"] == 0).await;
+    assert_eq!(c.room()["target_c"], 23.0, "described like the office");
+    c.patch_room(json!({ "target_c": 16.0 }));
+    c.post("/api/room/observe", json!({ "temp_c": 12.0 }));
+    c.until("the attic's temperature", |c| (c.temp() - 12.0).abs() < 0.3).await;
+    for m in [&a, &b] {
+        m.until("both rooms", |m| m.sync.rooms().len() == 2).await;
+        assert!(m.room()["name"] == "Office" && m.room()["target_c"] == 23.0, "{}", m.room());
+        assert!(m.room()["activity"]["people"] == 2 && m.temp() > 23.0, "{}", m.room());
+    }
+    assert!(c.sync.add_room("office").unwrap_err().contains("already"));
+    assert!(c.sync.add_room("  ").is_err());
 }
 
 /// The LAN sees nothing of the fleet's inside without the password.

@@ -156,7 +156,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/fleet/requests", get(join_requests).post(decide_join))
         .route("/api/fleet/joining", get(joining_state).post(start_joining))
         .route("/api/fleet/joining/confirm", post(confirm_joining))
-        .route("/api/rooms", get(rooms_list))
+        .route("/api/rooms", get(rooms_list).post(rooms_add))
         .route("/api/rooms/move", post(rooms_move))
         .route("/api/rooms/main", post(rooms_main))
         .route("/api/rooms/{room}", axum::routing::delete(rooms_delete))

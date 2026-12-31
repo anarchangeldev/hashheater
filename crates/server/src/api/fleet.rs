@@ -177,6 +177,21 @@ pub(crate) async fn rooms_main(
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct NewRoom {
+    name: String,
+}
+
+/// Move this machine into a new room.
+pub(crate) async fn rooms_add(
+    State(st): State<AppState>,
+    here: OnlyHere,
+    headers: HeaderMap,
+    Json(b): Json<NewRoom>,
+) -> Response {
+    change_rooms(&st, here, &headers, |s| s.add_room(&b.name))
+}
+
 /// Delete a room nobody is in.
 pub(crate) async fn rooms_delete(
     State(st): State<AppState>,
@@ -184,7 +199,7 @@ pub(crate) async fn rooms_delete(
     headers: HeaderMap,
     axum::extract::Path(room): axum::extract::Path<String>,
 ) -> Response {
-    tidy(&st, here, &headers, |s| s.delete_room(&room))
+    change_rooms(&st, here, &headers, |s| s.delete_room(&room))
 }
 
 /// Take a machine that won't come back off the lists.
@@ -194,19 +209,19 @@ pub(crate) async fn machine_forget(
     headers: HeaderMap,
     axum::extract::Path(machine): axum::extract::Path<String>,
 ) -> Response {
-    tidy(&st, here, &headers, |s| s.forget_machine(&machine))
+    change_rooms(&st, here, &headers, |s| s.forget_machine(&machine))
 }
 
-fn tidy(
+fn change_rooms(
     st: &AppState,
     _: OnlyHere,
     headers: &HeaderMap,
-    remove: impl FnOnce(&room_sync::RoomSync) -> Result<(), String>,
+    change: impl FnOnce(&room_sync::RoomSync) -> Result<(), String>,
 ) -> Response {
     if let Err(e) = st.guard.check_token(headers) {
         return e.into_response();
     }
-    match st.sync.as_ref().filter(|s| s.active()).map(|s| remove(s)) {
+    match st.sync.as_ref().filter(|s| s.active()).map(|s| change(s)) {
         Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Some(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
         None => (StatusCode::NOT_FOUND, "not in a fleet").into_response(),

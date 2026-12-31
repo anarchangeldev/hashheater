@@ -347,6 +347,9 @@ export const getRooms = async (): Promise<{ rooms: CatalogueRoom[]; linked: stri
 export const moveToRoom = async (room: string): Promise<void> => {
   await call('POST', '/api/rooms/move', { room })
 }
+export const addRoom = async (name: string): Promise<void> => {
+  await call('POST', '/api/rooms', { name })
+}
 export const setMain = async (room: string, machine: string): Promise<void> => {
   await call('POST', '/api/rooms/main', { room, machine })
 }

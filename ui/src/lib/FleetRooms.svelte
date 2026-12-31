@@ -2,12 +2,13 @@
   // The fleet's rooms: who is in which, whose temperature counts, and
   // moving this machine into another room.
   import { onMount } from 'svelte'
-  import { ApiError, deleteRoom, forgetMachine, getRooms, moveToRoom, setMain, type CatalogueRoom } from './api'
+  import { addRoom, ApiError, deleteRoom, forgetMachine, getRooms, moveToRoom, setMain, type CatalogueRoom } from './api'
   import TwiceButton from './TwiceButton.svelte'
 
   let rooms = $state<CatalogueRoom[]>([])
   let linked = $state<string[]>([])
   let msg = $state('')
+  let newName = $state('')
   async function refresh() {
     try {
       const c = await getRooms()
@@ -59,7 +60,7 @@
             {#each r.machines as m (m.id)}
               <span class={['m', { off: m.away || (!m.you && !linked.includes(m.id)) }]}>
                 {m.name}{m.you ? ' (this one)' : ''}
-                {#if m.main}<span class="tag">main</span>{:else if m.leads}<span class="tag">fills in</span>{/if}
+                {#if m.main}<span class="tag">main</span>{:else if m.leads && r.machines.some((x) => x.main)}<span class="tag">fills in</span>{/if}
                 {#if m.away}<span class="muted small">away</span>{/if}
                 {#if !m.main && !m.away}<button class="linkish" onclick={() => act(() => setMain(r.id, m.id))}>make main</button>{/if}
                 {#if !m.you && !linked.includes(m.id)}<TwiceButton label="remove" sure="Never coming back? Click again" onsure={() => act(() => forgetMachine(m.id))} />{/if}
@@ -71,6 +72,14 @@
       {/each}
     </ul>
     <p class="muted small">The main machine's temperature counts for the room; when it's off or away, the next one fills in.</p>
+    <details>
+      <summary class="muted small">Put this machine in a new room</summary>
+      <form class="new" onsubmit={(e) => { e.preventDefault(); act(async () => { await addRoom(newName); newName = '' }) }}>
+        <input placeholder="name of the room" maxlength="60" bind:value={newName} />
+        <button disabled={!newName.trim()}>Add and move</button>
+      </form>
+      <span class="muted small">It starts as a copy of the room this machine is in now, with nobody there. Describe it on the <a href="#room">Room page</a>.</span>
+    </details>
     {#if msg}<p class="warn small">{msg}</p>{/if}
   </section>
 {/if}
@@ -86,6 +95,7 @@
   .m.off { opacity: 0.55; }
   .tag, .badge { white-space: nowrap; font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
   .twin { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
+  .new { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
   .small { font-size: 0.8rem; }
   .muted { color: var(--muted); }
   .warn { color: var(--warn); }
