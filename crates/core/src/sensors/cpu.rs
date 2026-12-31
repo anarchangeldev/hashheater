@@ -38,6 +38,7 @@ pub fn guess_tdp(brand: &str) -> f64 {
     let b = brand.to_lowercase();
     // Order matters: more specific first.
     const TABLE: &[(&str, f64)] = &[
+        ("threadripper", 280.0),
         ("5700x3d", 105.0),
         ("5800x3d", 105.0),
         ("5700x", 65.0),
@@ -45,15 +46,40 @@ pub fn guess_tdp(brand: &str) -> f64 {
         ("5800x", 105.0),
         ("5900x", 105.0),
         ("5950x", 105.0),
+        ("7600x", 105.0),
+        ("7700x", 105.0),
         ("7800x3d", 120.0),
+        ("7900x3d", 120.0),
+        ("7900x", 170.0),
+        ("7950x3d", 120.0),
         ("7950x", 170.0),
         ("9950x", 170.0),
-        ("i9", 125.0),
-        ("i7", 125.0),
-        ("i5", 65.0),
         ("apple", 30.0),
     ];
-    TABLE.iter().find(|(k, _)| b.contains(k)).map_or(65.0, |(_, w)| *w)
+    if let Some((_, w)) = TABLE.iter().find(|(k, _)| b.contains(k)) {
+        return *w;
+    }
+
+    let intel = b.contains("intel");
+    match model_suffix(&b).unwrap_or("") {
+        // Laptops, from thin to gaming.
+        "u" | "v" | "y" => 15.0,
+        "p" | "g1" | "g4" | "g7" => 28.0,
+        "h" | "hs" | "hq" | "hk" => 45.0,
+        "hx" => 55.0,
+        // Desktops that may be overclocked.
+        "k" | "kf" | "ks" if intel => 125.0,
+        "t" if intel => 35.0,
+        _ => 65.0,
+    }
+}
+
+/// The letters after a model number: "i7-1165G7" → "g7", "Ryzen 7 5800H" → "h".
+fn model_suffix(brand: &str) -> Option<&str> {
+    brand.split([' ', '-']).find_map(|word| {
+        let letters = word.trim_start_matches(|c: char| c.is_ascii_digit());
+        (word.len() - letters.len() >= 3).then_some(letters)
+    })
 }
 
 impl SensorProvider for CpuProvider {
@@ -146,6 +172,25 @@ mod tests {
     fn tdp_guess() {
         assert_eq!(guess_tdp("AMD Ryzen 7 5700X 8-Core Processor"), 65.0);
         assert_eq!(guess_tdp("AMD Ryzen 7 5700X3D 8-Core Processor"), 105.0);
+    }
+
+    #[test]
+    fn a_laptop_is_not_a_desktop() {
+        for (brand, tdp) in [
+            ("Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz", 15.0),
+            ("11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz", 28.0),
+            ("Intel(R) Core(TM) Ultra 7 155H", 45.0),
+            ("13th Gen Intel(R) Core(TM) i9-13980HX", 55.0),
+            ("AMD Ryzen 7 5800H with Radeon Graphics", 45.0),
+            ("AMD Ryzen 7 5700U with Radeon Graphics", 15.0),
+            ("AMD Ryzen 5 5600G with Radeon Graphics", 65.0),
+            ("12th Gen Intel(R) Core(TM) i7-12700", 65.0),
+            ("13th Gen Intel(R) Core(TM) i5-13600K", 125.0),
+            ("Apple M1 Max", 30.0),
+            ("", 65.0),
+        ] {
+            assert_eq!(guess_tdp(brand), tdp, "{brand}");
+        }
     }
 
     #[test]

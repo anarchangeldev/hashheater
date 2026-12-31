@@ -69,9 +69,21 @@ fn has_battery() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
 fn has_battery() -> bool {
-    false // TODO: Windows GetSystemPowerStatus
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    const NO_BATTERY: u8 = 128;
+    const UNKNOWN: u8 = 255;
+    // SAFETY: plain data that the call fills in.
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    let known = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+
+    known && status.BatteryFlag != UNKNOWN && status.BatteryFlag & NO_BATTERY == 0
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn has_battery() -> bool {
+    false
 }
 
 impl HeatAssumptions {
