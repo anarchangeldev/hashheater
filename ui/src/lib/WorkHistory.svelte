@@ -3,7 +3,7 @@
   import { ApiError, getSessions, getSessionTotals, why } from './api'
   import { duration, money, sats } from './format'
   import { poll } from './poll'
-  import { currencyOf, type CurrencyTotals, perDay, type Session, type Totals, totals } from './history'
+  import { currencyOf, type CurrencyTotals, perDay, profit, type Session, type Totals, totals } from './history'
 
   let { mode, live = true }: { mode: 'mining' | 'science' | 'heat'; live?: boolean } = $props()
 
@@ -32,7 +32,7 @@
   const days = $derived(perDay(all))
   const date = (ts: number) => new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })
   const amount = (v: number | null, currency = cur) => (v == null ? '—' : money(v, currency, 2))
-  const profit = (t: Totals) => t.revenue - (t.cost ?? 0)
+  const loss = (t: Totals) => (profit(t) ?? 0) < 0
   const when = (ts: number) => new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
   const shown = $derived(showAll ? all : all.slice(0, 10))
 </script>
@@ -51,7 +51,7 @@
       {/if}
       <div><span class="label">Electricity</span><b>{amount(total.cost)}</b><small>{total.kwh.toFixed(1)} kWh extra, all of it became heat</small></div>
       {#if mining}
-        <div><span class="label">Profit</span><b class={{ neg: profit(total) < 0 }}>{amount(profit(total))}</b><small>plus the heat</small></div>
+        <div><span class="label">Profit</span><b class={{ neg: loss(total) }}>{amount(profit(total))}</b><small>plus the heat</small></div>
       {/if}
     </div>
 
@@ -63,7 +63,7 @@
             <td>{date(d.day)} <span class="muted small">{d.sessions > 1 ? `${d.sessions} sessions` : ''}</span></td>
             <td>{duration(d.seconds)}</td>
             {#if mining}
-              <td>{amount(d.revenue)}</td><td>{amount(d.cost)}</td><td class={{ neg: profit(d) < 0 }}>{amount(profit(d))}</td><td>{sats(d.sat / 1e8)}</td>
+              <td>{amount(d.revenue)}</td><td>{amount(d.cost)}</td><td class={{ neg: loss(d) }}>{amount(profit(d))}</td><td>{sats(d.sat / 1e8)}</td>
             {:else}
               <td>{d.kwh.toFixed(2)} kWh</td><td>{amount(d.cost)}</td>
             {/if}
