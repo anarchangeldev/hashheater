@@ -10,7 +10,8 @@ use hashheater_core::heat::HeatSummary;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, Quality, SensorHub};
 use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
-use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
+use hashheater_core::workload::guard::{GuardLimits, GuardState};
+use hashheater_core::workload::{Mode, RunState, SharedWorkload};
 use hashheater_server::app;
 use hashheater_server::engine::{set_workload, ActivityHandle, Engine, EngineThread, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -667,13 +668,13 @@ fn workload_line(s: &Snapshot) -> Line<'static> {
     Line::from(spans)
 }
 
-fn temp_color(c: f64) -> Color {
-    if c >= 85.0 {
-        HOT
-    } else if c >= 75.0 {
-        WARN
-    } else {
-        Color::Reset
+/// Red from where the guard stops the part, yellow while a stopped one would
+/// still have to cool.
+fn temp_color(d: &DeviceSample, limits: &GuardLimits) -> Color {
+    match (d.temp_c, limits.stop_c(d.kind)) {
+        (Some(t), Some(stop)) if t.value >= stop => HOT,
+        (Some(t), Some(stop)) if t.value > stop - limits.rearm_drop_c => WARN,
+        _ => Color::Reset,
     }
 }
 
@@ -686,12 +687,12 @@ fn draw_devices(f: &mut Frame, area: Rect, s: &Snapshot) {
             DeviceKind::Storage => "DISK",
             DeviceKind::Computer => "TOTAL",
         };
-        let temp = d.temp_c.map(|t| t.value);
         Row::new(vec![
             Cell::from(kind).fg(EMBER),
             Cell::from(d.name.clone()),
             Cell::from(fmt(d.power_w, "W")),
-            Cell::from(temp.map_or("—".into(), |t| format!("{t:.0} °C"))).fg(temp.map_or(Color::Reset, temp_color)),
+            Cell::from(d.temp_c.map_or("—".into(), |t| format!("{:.0} °C", t.value)))
+                .fg(temp_color(d, &s.workload.limits)),
             Cell::from(d.load_pct.map_or("—".into(), |l| format!("{l:.0} %"))),
             Cell::from(d.fan_pct.map_or("—".into(), |l| format!("{l:.0} %"))),
             Cell::from(d.power_limit_w.map_or("—".into(), |l| format!("{l:.0} W"))),
@@ -818,6 +819,32 @@ mod tests {
         let mut a = app();
         change(Arc::make_mut(a.snap.as_mut().unwrap()));
         render(&mut a, 120, 34)
+    }
+
+    /// The colour of a part's temperature on the Devices tab.
+    fn colour_at(kind: DeviceKind, temp_c: f64, change: impl FnOnce(&mut Snapshot)) -> Color {
+        let mut a = app();
+        a.tab = 1;
+        let s = Arc::make_mut(a.snap.as_mut().unwrap());
+        s.devices.truncate(1);
+        s.devices[0].kind = kind;
+        s.devices[0].temp_c = Some(hashheater_core::sensors::Reading::measured(temp_c));
+        change(s);
+        let mut t = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        t.draw(|f| a.draw(f)).unwrap();
+        let cells = &t.backend().buffer().content;
+
+        cells[cells.iter().position(|c| c.symbol() == "°").unwrap() - 2].fg
+    }
+
+    #[test]
+    fn hot_is_what_the_guard_stops_at() {
+        for (kind, stop) in [(DeviceKind::Gpu, 83.0), (DeviceKind::Cpu, 90.0), (DeviceKind::Storage, 70.0)] {
+            let at = |temp_c| colour_at(kind, temp_c, |_| ());
+            assert_eq!([at(stop), at(stop - 1.0), at(stop - 10.0)], [HOT, WARN, Color::Reset], "{kind:?}");
+        }
+        assert_eq!(colour_at(DeviceKind::Gpu, 60.0, |s| s.workload.limits.gpu_stop_c = 60.0), HOT);
+        assert_eq!(colour_at(DeviceKind::Board, 95.0, |_| ()), Color::Reset, "not guarded");
     }
 
     #[test]
