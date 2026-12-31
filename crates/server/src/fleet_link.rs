@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 /// Both sides must agree on this, or the handshake fails.
 pub const PROLOGUE: &[u8] = b"hashheater-fleet-link-1";
-const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const DIAL_EVERY: Duration = Duration::from_secs(10);
 /// A keepalive when nothing else went out; a link with nothing received
 /// for [`SILENT_AFTER`] is dropped, so a sleeping machine gets redialled.
@@ -555,7 +555,8 @@ pub fn spawn_dialer(
     handle: tokio::runtime::Handle,
 ) {
     let h2 = handle.clone();
-    // Extra addresses with a dial (and so a link) under way.
+    // Addresses with a dial (and so a link) under way: one at a time each, as
+    // on a weak network a dial takes longer than the wait for the next round.
     let busy: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
     handle.spawn(async move {
         loop {
@@ -563,32 +564,22 @@ pub fn spawn_dialer(
             if !hub.has_password() {
                 continue;
             }
-            // Addresses given by hand: their id is learned from the hello,
-            // so keep one dial per address (it lasts as long as its link).
-            for addr in &extra {
+            let wanted = members().into_iter().filter(|m| {
+                let id = m.id.as_deref().unwrap_or_default();
+                id > hub.id() && !hub.is_linked(id) && !m.address.is_empty()
+            });
+            // Of an address given by hand, the id is only learned from the hello.
+            for addr in extra.iter().cloned().chain(wanted.map(|m| m.host_port())) {
                 if !busy.lock().map(|mut b| b.insert(addr.clone())).unwrap_or(false) {
                     continue;
                 }
-                let (hub, busy, addr) = (hub.clone(), busy.clone(), addr.clone());
+                let (hub, busy) = (hub.clone(), busy.clone());
                 h2.spawn(async move {
                     if let Err(e) = dial(hub, addr.clone()).await {
                         tracing::debug!("fleet link to {addr}: {e}");
                     }
                     if let Ok(mut b) = busy.lock() {
                         b.remove(&addr);
-                    }
-                });
-            }
-            for m in members() {
-                let Some(id) = m.id.clone() else { continue };
-                if id.as_str() <= hub.id() || hub.is_linked(&id) || m.address.is_empty() {
-                    continue;
-                }
-                let addr = m.host_port();
-                let hub = hub.clone();
-                h2.spawn(async move {
-                    if let Err(e) = dial(hub, addr).await {
-                        tracing::debug!("fleet link to {}: {e}", m.name);
                     }
                 });
             }
