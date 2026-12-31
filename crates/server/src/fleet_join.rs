@@ -67,6 +67,8 @@ pub struct Request {
     pub id: String,
     /// Known once the keys are in.
     pub digits: Option<String>,
+    /// Approved here; the joiner hasn't confirmed yet.
+    pub approved: bool,
     pub expires_in_s: u64,
 }
 
@@ -116,11 +118,12 @@ impl Desk {
     /// approval can't land on another request than the one compared.
     pub fn decide(&self, d: Decision, digits: &str) -> bool {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(o) = s.open.as_ref() else { return false };
+        let Some(o) = s.open.as_mut() else { return false };
         if o.started.elapsed() > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
             return false;
         }
         let id = o.req.id.clone();
+        o.req.approved = d == Decision::Approve;
         let _ = o.tx.send(Some(d));
         if d == Decision::Block {
             s.blocked.insert(id);
@@ -139,13 +142,15 @@ impl Desk {
             s.last_start.is_none_or(|t| t.elapsed() >= START_EVERY),
             "too soon, try again in a few seconds"
         );
-        anyhow::ensure!(!s.blocked.contains(&ask.id), "blocked");
+        let id: String = ask.id.chars().take(64).collect();
+        anyhow::ensure!(!s.blocked.contains(&id), "blocked");
         s.last_start = Some(Instant::now());
         let (tx, rx) = watch::channel(None);
         let req = Request {
             name: ask.name.chars().take(60).collect(),
-            id: ask.id.chars().take(64).collect(),
+            id,
             digits: None,
+            approved: false,
             expires_in_s: OPEN_FOR.as_secs(),
         };
         s.next += 1;
@@ -197,27 +202,22 @@ async fn serve_on<W: Frames>(hub: Arc<Hub>, desk: Arc<Desk>, mut ws: W) {
         let agreed = member.finish(&unhex(&reveal.key)?)?;
         reached = true;
         desk.set_digits(serial, &agreed.digits);
-        // The person decides here. Meanwhile the joiner may already send its
-        // first session message (it confirmed), or go away (it said no).
+        // The person decides here, and may take an approval back until the
+        // joiner has confirmed too: only then does it send its first session
+        // message. It can also go away (it said no).
         let mut first: Option<Vec<u8>> = None;
         let deadline = tokio::time::Instant::now() + OPEN_FOR;
-        let decision = loop {
-            if let Some(d) = *decided.borrow() {
-                break d;
+        let first = loop {
+            match (*decided.borrow_and_update(), first.take()) {
+                (Some(Decision::Approve), Some(f)) => break f,
+                (Some(Decision::Reject | Decision::Block), _) => anyhow::bail!("not approved"),
+                (_, f) => first = f,
             }
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => break Decision::Reject,
-                changed = decided.changed() => if changed.is_err() { break Decision::Reject },
-                got = ws.recv_within(OPEN_FOR), if first.is_none() => match got {
-                    Ok(f) => first = Some(f),
-                    Err(_) => break Decision::Reject, // the joiner left
-                },
+                _ = tokio::time::sleep_until(deadline) => anyhow::bail!("not approved in time"),
+                changed = decided.changed() => changed?,
+                got = ws.recv_within(OPEN_FOR), if first.is_none() => first = Some(got?),
             }
-        };
-        anyhow::ensure!(decision == Decision::Approve, "not approved");
-        let first = match first {
-            Some(f) => f,
-            None => ws.recv_within(OPEN_FOR).await?,
         };
         let (mut s, answer) = link::respond(&agreed.key, PROLOGUE, &first)?;
         ws.send(answer).await?;
@@ -515,6 +515,35 @@ mod tests {
         let digits = desk.view().request.unwrap().digits.unwrap();
         assert!(jdesk.confirm(true) && desk.decide(Decision::Approve, &digits));
         assert!(until(|| newbie.has_password()).await);
+    }
+
+    #[tokio::test]
+    async fn an_approval_can_be_taken_back() {
+        for back in [Decision::Reject, Decision::Block] {
+            let (desk, jdesk, newbie, _) = comparing().await;
+            let digits = desk.view().request.unwrap().digits.unwrap();
+            assert!(desk.decide(Decision::Approve, &digits));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            let taken = desk.decide(back, &digits);
+            jdesk.confirm(true);
+
+            assert!(until(|| matches!(jdesk.state(), JoinState::Failed { .. } | JoinState::Joined { .. })).await);
+            assert!(taken && !newbie.has_password(), "{back:?} came too late: {:?}", jdesk.state());
+        }
+    }
+
+    #[test]
+    fn a_blocked_machine_stays_blocked_whatever_its_id() {
+        let desk = Desk::default();
+        let ask = Ask { id: "x".repeat(100), name: "x".into(), commit: String::new() };
+        let (serial, _rx) = desk.begin(&ask).unwrap();
+        desk.set_digits(serial, "123456");
+        assert!(desk.decide(Decision::Block, "123456"));
+        desk.end(serial, true);
+        desk.s.lock().unwrap().last_start = None;
+
+        assert_eq!(desk.begin(&ask).unwrap_err().to_string(), "blocked");
     }
 
     #[tokio::test]

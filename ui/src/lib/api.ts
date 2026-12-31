@@ -322,6 +322,7 @@ export interface JoinRequest {
   name: string
   id: string
   digits: string | null
+  approved: boolean
   expires_in_s: number
 }
 export const getRequests = async (): Promise<{ request: JoinRequest | null; abandoned: number }> =>

@@ -78,7 +78,13 @@
       </p>
       {#if request}
         <div class="request">
-          {#if request.digits}
+          {#if request.digits && request.approved}
+            <b>Approved. Now confirm on {request.name} that the digits are the same…</b>
+            <div class="row">
+              <button class="ghost" disabled={busy} onclick={() => act(() => decideRequest('reject', request!.digits!))}>Take it back</button>
+            </div>
+            <span class="muted small">Open for {request.expires_in_s} s more.</span>
+          {:else if request.digits}
             <b>{request.name} wants to join.</b>
             <span>Does its screen show <b class="digits">{spaced(request.digits)}</b>? Approve only if it does.</span>
             <div class="row">
