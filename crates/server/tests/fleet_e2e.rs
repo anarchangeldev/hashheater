@@ -347,6 +347,8 @@ fn nothing_of_an_instance_that_stopped_goes_on() {
     })
     .unwrap();
     let fleet = Arc::downgrade(&built.running.fleet);
+    let room = Arc::downgrade(built.sync.as_ref().unwrap());
+    let links = Arc::downgrade(built.link.as_ref().unwrap());
     let app::Built { router, running, sync, link, .. } = built;
     assert!(!running.broke());
 
@@ -355,5 +357,7 @@ fn nothing_of_an_instance_that_stopped_goes_on() {
     runtime.shutdown_timeout(Duration::from_secs(2));
 
     assert!(fleet.upgrade().is_none(), "the fleet, and with it the API and the work it holds");
+    assert!(room.upgrade().is_none(), "the shared room");
+    assert!(links.upgrade().is_none(), "the fleet links");
     let _ = std::fs::remove_dir_all(home);
 }
