@@ -113,12 +113,52 @@ pub(super) struct Measured {
 /// Miner output after start that still counts as warming up (hashrate ramps).
 pub(super) const WARMUP: Duration = Duration::from_secs(60);
 
+/// Why a profile can't start. One answer for both `start` and
+/// `availability`, so they can't disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum NotReady {
+    /// Something to fill in in Mining setup.
+    Setup(&'static str),
+    BinaryNotFound,
+    /// It was there this session: most likely quarantined by an antivirus.
+    BinaryGone,
+}
+
+impl NotReady {
+    fn reason(&self) -> &'static str {
+        match self {
+            NotReady::Setup(r) => r,
+            NotReady::BinaryNotFound => "miner binary not found",
+            NotReady::BinaryGone => BINARY_GONE,
+        }
+    }
+
+    fn hint(&self) -> &'static str {
+        match self {
+            NotReady::Setup(_) => "Finish it in Mining setup",
+            NotReady::BinaryNotFound => "Check the path in Mining setup (HashHeater never downloads miners)",
+            NotReady::BinaryGone => {
+                "Antivirus programs often quarantine miners (Windows Security → Protection history). \
+                 Restore it and exclude only the miner's folder, or download it again from the official page."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
 /// Mining mode: runs the profile chosen by hand or by profitability.
 pub struct MinerWorkload {
     source: MiningSource,
     pub(super) ctx: MiningContext,
     /// The profile to run (empty default when there is none).
     cfg: MinerProfile,
+    /// Why `cfg` can't start, as of the last poll.
+    cfg_not_ready: Option<NotReady>,
     /// The profile the running miner was started with.
     running_cfg: Option<MinerProfile>,
     started_at: Option<Instant>,
@@ -164,6 +204,7 @@ impl MinerWorkload {
             source,
             ctx,
             cfg: MinerProfile::default(),
+            cfg_not_ready: None,
             running_cfg: None,
             started_at: None,
             binary_ok: Vec::new(),
@@ -202,17 +243,17 @@ impl MinerWorkload {
     }
 
     /// Why a profile can't start, if it can't.
-    fn not_ready(&mut self, p: &MinerProfile, now: Instant) -> Option<String> {
+    fn not_ready(&mut self, p: &MinerProfile, now: Instant) -> Option<NotReady> {
         if let Some((reason, _)) = p.missing() {
-            return Some(reason.into());
+            return Some(NotReady::Setup(reason));
         }
         let bin = p.binary.clone().unwrap_or_default();
         if self.binary_ok(&bin, now) {
             None
         } else if self.seen.contains(&bin) {
-            Some(BINARY_GONE.into())
+            Some(NotReady::BinaryGone)
         } else {
-            Some("miner binary not found".into())
+            Some(NotReady::BinaryNotFound)
         }
     }
 
@@ -253,8 +294,10 @@ impl MinerWorkload {
             Quotes::default()
         };
         let mut states = Vec::new();
+        let mut not_ready = Vec::new();
         for p in &mining.profiles {
             let reason = self.not_ready(p, now);
+            not_ready.push((p.id.clone(), reason.clone()));
             let m = self.measured(p);
             let (revenue, script_error) = match &p.revenue {
                 Revenue::Script { command, args } => {
@@ -291,7 +334,7 @@ impl MinerWorkload {
                 id: p.id.clone(),
                 name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
                 ready: reason.is_none(),
-                reason,
+                reason: reason.map(|r| r.reason().to_string()),
                 estimate,
                 account,
             });
@@ -341,6 +384,7 @@ impl MinerWorkload {
             }
         }
         self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
+        self.cfg_not_ready = not_ready.into_iter().find(|(id, _)| active.as_ref() == Some(id)).and_then(|(_, r)| r);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.switching = mining.switching;
         st.active = active;
@@ -506,20 +550,9 @@ impl Workload for MinerWorkload {
                 Some("Finish a profile in Mining setup: miner path, pool and wallet"),
             );
         };
-        match &p.reason {
+        match &self.cfg_not_ready {
             None => Availability::Available,
-            Some(r) if r == BINARY_GONE => Availability::unavailable(
-                format!("{}: {r}", p.name),
-                Some(
-                    "Antivirus programs often quarantine miners (Windows Security → Protection history). \
-                     Restore it and exclude only the miner's folder, or download it again from the official page.",
-                ),
-            ),
-            Some(r) if r.contains("binary") => Availability::unavailable(
-                format!("{}: {r}", p.name),
-                Some("Check the path in Mining setup (HashHeater never downloads miners)"),
-            ),
-            Some(r) => Availability::unavailable(format!("{}: {r}", p.name), Some("Finish it in Mining setup")),
+            Some(r) => Availability::unavailable(format!("{}: {r}", p.name), Some(r.hint())),
         }
     }
 
@@ -528,15 +561,12 @@ impl Workload for MinerWorkload {
     }
 
     fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
-        if let Some((reason, _)) = self.cfg.missing() {
-            anyhow::bail!("{reason}");
-        }
-        if self.cfg.miner == MinerKind::None {
-            anyhow::bail!("unknown miner");
-        }
         let binary = self.cfg.binary.clone().unwrap_or_default();
-        if !binary.is_file() {
-            anyhow::bail!("miner binary not found");
+        // Look at the binary afresh, not as it was at the last poll.
+        self.binary_ok.retain(|(p, _, _)| *p != binary);
+        let cfg = self.cfg.clone();
+        if let Some(r) = self.not_ready(&cfg, Instant::now()) {
+            anyhow::bail!("{r}");
         }
         let mut cmd = Command::new(&binary);
         cmd.args(self.cfg.args());
