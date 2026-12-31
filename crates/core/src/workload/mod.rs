@@ -78,6 +78,12 @@ pub struct WorkStat {
     pub unit: String,
 }
 
+impl WorkStat {
+    pub fn new(id: &str, label: &str, value: f64, unit: &str) -> Self {
+        Self { id: id.into(), label: label.into(), value, unit: unit.into() }
+    }
+}
+
 /// What happens to the mode when HashHeater starts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

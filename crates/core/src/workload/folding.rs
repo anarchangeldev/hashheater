@@ -1072,12 +1072,7 @@ impl Workload for FoldingAtHome {
         if !self.connected {
             return Vec::new();
         }
-        let stat = |id: &str, label: &str, value: f64, unit: &str| WorkStat {
-            id: id.into(),
-            label: label.into(),
-            value,
-            unit: unit.into(),
-        };
+        let stat = WorkStat::new;
         let mut out = vec![stat("ppd", "Points per day", self.view.details.ppd, "PPD")];
         if let Some(n) = self.view.details.units_done {
             out.push(stat("units_done", "Work units done", n as f64, "WU"));

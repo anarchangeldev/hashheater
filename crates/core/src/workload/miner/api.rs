@@ -119,12 +119,7 @@ impl WorkStat {
 
 impl MinerStats {
     pub fn work_stats(&self) -> Vec<WorkStat> {
-        let stat = |id: &str, label: &str, value: f64, unit: &str| WorkStat {
-            id: id.into(),
-            label: label.into(),
-            value,
-            unit: unit.into(),
-        };
+        let stat = WorkStat::new;
         let mut out = Vec::new();
         if let Some(h) = self.hashrate_hs {
             let (v, unit) = scale_hashrate(h);
