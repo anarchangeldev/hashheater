@@ -234,6 +234,19 @@ pub fn pair(bridge: &Bridge, machine_name: &str) -> Result<Key, PairError> {
     parse_pair_answer(&serde_json::from_str(&text).map_err(|_| PairError::NotABridge)?)
 }
 
+/// Pairs with the bridge at `base_url` over HTTPS, remembering its
+/// certificate: the key and the certificate's SHA-256 to pin from then on.
+/// A fresh agent and slot per attempt; the slot is read only once the key
+/// came back, so a failed attempt leaves nothing behind.
+pub fn pair_at(base_url: &str, machine_name: &str) -> Result<(Key, [u8; 32]), PairError> {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let bridge =
+        Bridge::pinned(base_url, TlsMode::Remember(slot.clone())).map_err(|e| PairError::Other(e.to_string()))?;
+    let key = pair(&bridge, machine_name)?;
+    let pin = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+    pin.map(|pin| (key, pin)).ok_or_else(|| PairError::Other("no certificate was seen".into()))
+}
+
 /// A paired bridge.
 #[derive(Debug)]
 pub struct Hue {

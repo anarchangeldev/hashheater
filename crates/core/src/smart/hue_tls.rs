@@ -83,6 +83,14 @@ fn is_pin_mismatch(e: &rustls::Error) -> bool {
 /// An agent that speaks HTTPS only, with the bridge `mode` allows only, and
 /// follows no redirect.
 pub fn agent(mode: TlsMode) -> Result<ureq::Agent, rustls::Error> {
+    agent_with(mode, TIMEOUT)
+}
+
+/// The longest a request may take: a bridge that accepts and goes silent
+/// can't hold the polling thread.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(crate) fn agent_with(mode: TlsMode, timeout: std::time::Duration) -> Result<ureq::Agent, rustls::Error> {
     let provider = Arc::new(ring());
     let verifier = PinVerifier { mode, algs: provider.signature_verification_algorithms };
     let config = ClientConfig::builder_with_provider(provider)
@@ -92,7 +100,15 @@ pub fn agent(mode: TlsMode) -> Result<ureq::Agent, rustls::Error> {
         .with_no_client_auth();
     let connector = ().chain(TcpConnector::default()).chain(PinnedTls { config: Arc::new(config) });
     // A redirect would take the key along, to any address and unencrypted.
-    let config = ureq::config::Config::builder().https_only(true).max_redirects(0).build();
+    // No proxy, whatever the environment says: the bridge is on this network.
+    // (ureq's default takes one from the environment, config.rs:1097, and
+    // run.rs:439 would then send the request through it.)
+    let config = ureq::config::Config::builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(timeout))
+        .proxy(None)
+        .build();
     Ok(ureq::Agent::with_parts(config, connector, DefaultResolver::default()))
 }
 
@@ -125,9 +141,15 @@ impl ServerCertVerifier for PinVerifier {
             TlsMode::Pin(_) => {
                 Err(rustls::Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(BridgeChanged)))))
             }
+            // The first certificate this agent sees, and only that one.
             TlsMode::Remember(slot) => {
-                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(cert_sha256(end_entity));
-                Ok(ServerCertVerified::assertion())
+                let seen = cert_sha256(end_entity);
+                match slot.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(seen) {
+                    first if *first == seen => Ok(ServerCertVerified::assertion()),
+                    _ => Err(rustls::Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(
+                        BridgeChanged,
+                    ))))),
+                }
             }
         }
     }
@@ -277,6 +299,19 @@ mod tests {
     // public way to build a `DigitallySignedStruct` outside a handshake.
     // What can be checked is that the schemes come from ring's provider.
     #[test]
+    fn one_pairing_attempt_takes_one_certificate_only() {
+        let slot = Arc::new(Mutex::new(None));
+        let v = verifier(TlsMode::Remember(slot.clone()));
+        assert!(check(&v, CERT).is_ok());
+        assert!(check(&v, CERT).is_ok(), "the same again");
+
+        let e = check(&v, b"another certificate").unwrap_err();
+
+        assert!(is_pin_mismatch(&e), "{e:?}");
+        assert_eq!(*slot.lock().unwrap(), Some(cert_sha256(CERT)), "the first one stays");
+    }
+
+    #[test]
     fn signature_schemes_are_ring_s() {
         let ring = ring().signature_verification_algorithms.supported_schemes();
         assert_eq!(verifier(TlsMode::Pin([0; 32])).supported_verify_schemes(), ring);
@@ -325,9 +360,7 @@ mod real_handshake {
                 let (sock, _) = l.accept().unwrap();
                 sock.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
                 let mut s = StreamOwned::new(rustls::ServerConnection::new(cfg.clone()).unwrap(), sock);
-                let mut buf = [0; 4096];
-                let n = s.read(&mut buf).unwrap_or(0);
-                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                seen.push(read_request(&mut s));
                 let _ = s.write_all(r.as_bytes());
                 s.conn.send_close_notify();
                 let _ = s.flush();
@@ -336,6 +369,29 @@ mod real_handshake {
         });
         (port, t)
     }
+    /// The whole request: headers, then as many bytes as Content-Length says
+    /// (a POST's body may come in a record of its own).
+    fn read_request(s: &mut impl Read) -> String {
+        let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+        loop {
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let len = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if got.len() >= end + 4 + len {
+                    return text;
+                }
+            }
+            match s.read(&mut buf) {
+                Ok(0) | Err(_) => return String::from_utf8_lossy(&got).into_owned(),
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
     fn ok(body: &str) -> String {
         format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
     }
@@ -381,6 +437,48 @@ mod real_handshake {
             assert_eq!(t.join().unwrap(), [""]);
         }
     }
+    #[test]
+    fn a_bridge_that_goes_silent_lets_go() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hold = std::thread::spawn(move || l.accept().map(|(s, _)| s)); // accepts, says nothing
+        let started = std::time::Instant::now();
+
+        let r = agent_with(TlsMode::Pin(cert_sha256(A.0)), std::time::Duration::from_millis(300))
+            .unwrap()
+            .get(format!("https://127.0.0.1:{port}/x"))
+            .call();
+
+        assert!(r.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+        drop(hold.join());
+    }
+
+    #[test]
+    fn pairing_gives_the_key_and_the_certificate_it_came_over() {
+        let config =
+            r#"{"bridgeid":"001788FFFE000000","swversion":"1968096020","apiversion":"1.68.0","modelid":"BSB002"}"#;
+        let key = r#"[{"success":{"username":"made-up-key"}}]"#;
+        let (port, t) = bridge(A.0, A.1, ALL_VERSIONS, vec![ok(config), ok(key)]);
+
+        let (got, pin) = crate::smart::hue::pair_at(&format!("https://127.0.0.1:{port}"), "pc").unwrap();
+
+        assert_eq!(got.expose(), "made-up-key");
+        assert_eq!(pin, cert_sha256(A.0));
+        drop(t.join());
+    }
+
+    #[test]
+    fn a_pairing_whose_handshake_fails_stores_nothing() {
+        // The certificate without its key: the handshake's signature fails.
+        let (port, t) = bridge(A.0, B.1, ALL_VERSIONS, vec![ok("{}")]);
+
+        let r = crate::smart::hue::pair_at(&format!("https://127.0.0.1:{port}"), "pc");
+
+        assert!(r.is_err(), "no key, and so no certificate to keep");
+        drop(t.join());
+    }
+
     #[test]
     fn a_redirect_to_plain_http_does_not_carry_the_key() {
         let plain = TcpListener::bind("127.0.0.1:0").unwrap();
