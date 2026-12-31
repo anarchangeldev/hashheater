@@ -284,7 +284,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Tui) {
         Command::Tui => {
-            let settings = Settings::load(hashheater_core::config::default_config_path())?;
+            let (settings, _) = Settings::load(hashheater_core::config::default_config_path())?;
             tui::run(hub(cli.sim), cli.sim, settings)?
         }
         Command::Detect => detect(cli.sim),

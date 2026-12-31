@@ -387,42 +387,88 @@ fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
     Ok(())
 }
 
+/// One part of the config: what it is called, its check, and the way back
+/// to its default. Checking and repairing both go through this list.
+type Part = (&'static str, fn(&Config) -> Result<(), String>, fn(&mut Config));
+
+const PARTS: [Part; 8] = [
+    ("guard limits", |c| c.workload.guard.validate(), |c| c.workload.guard = Default::default()),
+    ("Folding@home", |c| c.workload.folding.validate(), |c| c.workload.folding = Default::default()),
+    ("mining", |c| c.workload.mining.validate(), |c| c.workload.mining = Default::default()),
+    // What is left of the workload once its parts above are fine.
+    (
+        "heat load",
+        |c| c.workload.validate(),
+        |c| {
+            let default = crate::workload::WorkloadConfig::default();
+            (c.workload.intensity_pct, c.workload.cpu_threads) = (default.intensity_pct, default.cpu_threads);
+        },
+    ),
+    ("weather", |c| c.weather.validate(), |c| c.weather = Default::default()),
+    ("room", |c| c.room.validate(), |c| c.room = Default::default()),
+    ("this PC", Config::validate_heat, |c| c.heat = Default::default()),
+    ("electricity", Config::validate_electricity, |c| c.electricity = Default::default()),
+];
+
 impl Config {
     /// Basic sanity limits so a typo can't break the physics.
     pub fn validate(&self) -> Result<(), String> {
-        self.workload.validate()?;
-        self.weather.validate()?;
-        self.room.validate()?;
+        PARTS.iter().try_for_each(|(_, check, _)| check(self))
+    }
+
+    fn validate_heat(&self) -> Result<(), String> {
         check_ranges(&[
             ("PSU efficiency", self.heat.psu_efficiency, 0.5, 1.0),
             ("case airflow", self.heat.case_airflow_cfm, 1.0, 2000.0),
             ("rest of system", self.heat.rest_of_system_w, 0.0, 1000.0),
-            ("electricity price", self.electricity.price_per_kwh, 0.0, 10_000.0),
-        ])?;
+        ])
+    }
+
+    fn validate_electricity(&self) -> Result<(), String> {
+        check_ranges(&[("electricity price", self.electricity.price_per_kwh, 0.0, 10_000.0)])?;
         let c = &self.electricity.currency;
         if c.len() != 3 || !c.chars().all(|ch| ch.is_ascii_alphabetic()) {
             return Err("currency must be a 3-letter code like EUR".into());
         }
+
         Ok(())
     }
 
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
-        match std::fs::read_to_string(path) {
-            Ok(s) => Ok(serde_json::from_str::<Self>(&s)?.with_safe_guard()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
+    /// Put every part that fails its check back to its default, and say
+    /// which. What runs is then always valid: the file can't switch the
+    /// guard off, and one typo doesn't block every later change.
+    pub fn repair(&mut self) -> Vec<&'static str> {
+        let mut reset = Vec::new();
+        for (name, check, to_default) in PARTS {
+            if check(self).is_err() {
+                to_default(self);
+                reset.push(name);
+            }
         }
+
+        reset
     }
 
-    /// Guard limits that make no sense (a typo in the file) become the
-    /// defaults: the file must not be a way to switch the guard off or
-    /// crash it. Every other change is checked before it gets here.
-    fn with_safe_guard(mut self) -> Self {
-        if self.workload.guard.validate().is_err() {
-            self.workload.guard = Default::default();
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self::load_repaired(path)?.0)
+    }
+
+    /// The config from `path` (the defaults when there is no file), with
+    /// the parts that had to be reset. The file as it was is then kept
+    /// next to it as `config.unrepaired.json`.
+    pub fn load_repaired(path: &Path) -> anyhow::Result<(Self, Vec<&'static str>)> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut config: Self = serde_json::from_str(&text)?;
+        let reset = config.repair();
+        if !reset.is_empty() {
+            std::fs::copy(path, path.with_extension("unrepaired.json"))?;
         }
 
-        self
+        Ok((config, reset))
     }
 
     /// The file holds a wallet, the Folding@home passkey and who is home.
@@ -648,6 +694,27 @@ mod tests {
         assert_eq!(off.room.target_c, 21.5, "the rest of the file still counts");
         assert_eq!(crash.workload.guard, Default::default());
         assert_eq!(fine.workload.guard.cpu_stop_c, 80.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_part_that_is_wrong_is_reset_and_the_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!("hh-config-repair-{}", std::process::id()));
+        let path = dir.join("config.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = r#"{"room":{"name":"Office","target_c":99},
+            "workload":{"intensity_pct":500,"guard":{"cpu_stop_c":80},"folding":{"user":"me"}},
+            "electricity":{"currency":"EUR"}}"#;
+        std::fs::write(&path, file).unwrap();
+
+        let (config, reset) = Config::load_repaired(&path).unwrap();
+
+        assert_eq!(reset, ["heat load", "room"]);
+        assert_eq!(config.validate(), Ok(()));
+        assert_eq!((config.room.clone(), config.workload.intensity_pct), (RoomConfig::default(), 30.0));
+        assert_eq!((config.workload.guard.cpu_stop_c, config.workload.folding.user.as_str()), (80.0, "me"));
+        assert_eq!(config.electricity.currency, "EUR");
+        assert_eq!(std::fs::read_to_string(dir.join("config.unrepaired.json")).unwrap(), file);
         let _ = std::fs::remove_dir_all(dir);
     }
 

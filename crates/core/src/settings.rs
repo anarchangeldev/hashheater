@@ -39,14 +39,15 @@ impl Settings {
         Self { live: Arc::new(RwLock::new(config)), path }
     }
 
-    /// From `path`; the defaults when there is no file yet.
-    pub fn load(path: Option<PathBuf>) -> anyhow::Result<Self> {
-        let config = match &path {
-            Some(p) => Config::load(p)?,
-            None => Config::default(),
+    /// From `path` (the defaults when there is no file yet), and the parts
+    /// of the file that made no sense and are back at their defaults.
+    pub fn load(path: Option<PathBuf>) -> anyhow::Result<(Self, Vec<&'static str>)> {
+        let (config, reset) = match &path {
+            Some(p) => Config::load_repaired(p)?,
+            None => Default::default(),
         };
 
-        Ok(Self::new(config, path))
+        Ok((Self::new(config, path), reset))
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -74,12 +75,8 @@ impl Settings {
             return Ok(out);
         }
 
-        // Only what this change breaks is refused: a value that was wrong in
-        // the file already must not hold up every other change.
-        match next.validate() {
-            Err(why) if live.validate().as_ref() != Err(&why) => return Err(ChangeError::Invalid(why)),
-            _ => *live = next,
-        }
+        next.validate().map_err(ChangeError::Invalid)?;
+        *live = next;
         if let Some(path) = &self.path {
             live.save(path).map_err(|e| ChangeError::NotSaved(e.to_string()))?;
         }
@@ -110,7 +107,7 @@ mod tests {
     }
 
     fn in_dir(dir: &Path) -> Settings {
-        Settings::load(Some(dir.join("config.json"))).unwrap()
+        Settings::load(Some(dir.join("config.json"))).unwrap().0
     }
 
     #[test]
@@ -155,17 +152,20 @@ mod tests {
     }
 
     #[test]
-    fn a_value_wrong_since_the_file_does_not_block_other_changes() {
-        let mut from_file = Config::default();
-        from_file.electricity.currency = "crowns".into();
-        let s = Settings::new(from_file, None);
+    fn a_wrong_value_in_the_file_neither_blocks_nor_hides_later_changes() {
+        let dir = temp_dir("repaired");
+        let file = r#"{"room":{"target_c":99},"workload":{"intensity_pct":500}}"#;
+        std::fs::write(dir.join("config.json"), file).unwrap();
+        let (s, reset) = Settings::load(Some(dir.join("config.json"))).unwrap();
+        assert_eq!(reset, ["heat load", "room"]);
 
         s.set(|c| c.room.target_c = 21.5).unwrap();
-        let worse = s.set(|c| c.room.geometry.height_m = 0.0);
-        s.set(|c| c.electricity.currency = "CZK".into()).unwrap();
+        let unsafe_guard = s.set(|c| c.workload.guard.cpu_stop_c = 150.0);
+        let bad_currency = s.set(|c| c.electricity.currency = "crowns".into());
 
-        assert!(matches!(worse, Err(ChangeError::Invalid(_))));
-        assert_eq!(s.read(|c| (c.room.target_c, c.room.geometry.height_m)), (21.5, 3.0));
+        assert!(matches!(unsafe_guard, Err(ChangeError::Invalid(_))));
+        assert!(matches!(bad_currency, Err(ChangeError::Invalid(_))));
+        assert_eq!(s.read(|c| (c.room.target_c, c.workload.guard.cpu_stop_c)), (21.5, 90.0));
         assert_eq!(s.get().validate(), Ok(()));
     }
 

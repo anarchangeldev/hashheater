@@ -49,7 +49,10 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         Some(h) => (Some(h.join("config")), Some(h.join("data"))),
         None => (config::config_dir(), config::data_dir()),
     };
-    let settings = Settings::load(config_dir.as_ref().map(|d| d.join("config.json")))?;
+    let (settings, reset) = Settings::load(config_dir.as_ref().map(|d| d.join("config.json")))?;
+    if !reset.is_empty() {
+        tracing::warn!("config.json made no sense in: {}. Those are back at their defaults; the file as it was is kept as config.unrepaired.json", reset.join(", "));
+    }
     let saved_fleet = settings.read(|c| c.fleet.clone());
 
     // Simulated runs get their own database so fake data never mixes with real history.
