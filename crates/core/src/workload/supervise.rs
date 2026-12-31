@@ -77,14 +77,17 @@ impl SupervisedChild {
     pub fn kill(&mut self) {
         #[cfg(windows)]
         self.job.terminate(); // by handle: safe also after the child is gone
-        if self.reaped {
+        if std::mem::replace(&mut self.reaped, true) {
             return;
         }
+        // Group first, while the child keeps its number; then reap it.
         #[cfg(unix)]
-        kill_group(self.child.id());
+        {
+            kill_group(self.child.id());
+            self.watcher.stop();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.reaped();
     }
 
     /// Just reaped: what it started is killed now, once, and its number
