@@ -107,6 +107,14 @@ pub fn scale_hashrate(hs: f64) -> (f64, &'static str) {
     UNITS.iter().find(|(s, _)| hs >= *s).map_or((hs, "H/s"), |(s, n)| (hs / s, n))
 }
 
+impl WorkStat {
+    /// The value for the history. A hashrate is in H/s there, whatever unit
+    /// it is shown in: 950 MH/s and 1.05 GH/s belong on one scale.
+    pub fn plain_value(&self) -> f64 {
+        self.unit.split_once("H/").map_or(self.value, |(prefix, _)| self.value * unit_scale(prefix))
+    }
+}
+
 impl MinerStats {
     pub fn work_stats(&self) -> Vec<WorkStat> {
         let stat = |id: &str, label: &str, value: f64, unit: &str| WorkStat {

@@ -131,6 +131,22 @@ mod tests {
     }
 
     #[test]
+    fn history_has_one_scale_for_hashrates() {
+        let plain = |hs: f64, w: f64| {
+            let st = MinerStats { hashrate_hs: Some(hs), power_w: Some(w), ..Default::default() }.work_stats();
+            st.iter().map(|s| (s.id.clone(), s.plain_value().round())).collect::<Vec<_>>()
+        };
+        let of = |hs: f64| {
+            vec![("hashrate".to_string(), hs), ("miner_power".into(), 100.0), ("efficiency".into(), hs / 100.0)]
+        };
+        assert_eq!(plain(950e6, 100.0), of(950e6));
+        assert_eq!(plain(1.05e9, 100.0), of(1.05e9));
+        assert_eq!(plain(800.0, 100.0), of(800.0));
+        let ppd = WorkStat { id: "ppd".into(), label: "Points".into(), value: 5.0, unit: "points/day".into() };
+        assert_eq!(ppd.plain_value(), 5.0);
+    }
+
+    #[test]
     fn output_lines_are_masked() {
         let secrets = cfg(MinerKind::LolMiner).secrets();
         let l = mask("\u{1b}[32mLogin as WALLETADDR123.rig1\u{1b}[0m", &secrets);

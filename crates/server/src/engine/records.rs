@@ -113,7 +113,7 @@ impl Engine {
         }
         for m in &w.modes {
             for st in &m.stats {
-                values.push((format!("workload/{}/{}", m.mode.label(), st.id), st.value));
+                values.push((format!("workload/{}/{}", m.mode.label(), st.id), st.plain_value()));
             }
         }
         values.push(("room/base_c".into(), snap.room.base_c));
