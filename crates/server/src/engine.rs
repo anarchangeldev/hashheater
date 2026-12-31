@@ -4,7 +4,7 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, Described, LearnedOffset, RoomActivity, Thermal};
+use hashheater_core::config::{Config, Described, LearnedOffset, RoomActivity, RoomConfig, Thermal};
 use hashheater_core::room::learning::{Learning, DESCRIBED, HISTORY};
 use hashheater_core::room::report::check_typed;
 use hashheater_core::sensors::SensorHub;
@@ -393,7 +393,7 @@ impl Engine {
         // Before the others' heat is counted: whether they went on all night
         // isn't known here. In a fleet, one that did tells the temperature
         // itself; without one the night counts as unheated.
-        let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &thermal, slept);
+        let estimated = self.room_after_sleep(carried.room_c.unwrap_or(thermal.base_c), &config.room, slept);
         thermal.add("fleet", others_w);
         let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
         self.last_heat_w = pc_heat.value;
@@ -570,7 +570,7 @@ impl Engine {
 
     /// The machine slept (a Mac's monotonic clock stops then): the room
     /// cooled meanwhile with no heat from here.
-    fn room_after_sleep(&mut self, room_c: f64, thermal: &Thermal, slept: f64) -> f64 {
+    fn room_after_sleep(&mut self, room_c: f64, room: &RoomConfig, slept: f64) -> f64 {
         if slept <= 30.0 {
             return room_c;
         }
@@ -581,17 +581,18 @@ impl Engine {
             Some(Correction { at, ..c })
         });
 
-        self.without_us(room_c, thermal, slept)
+        self.without_us(room_c, &room.thermal(RoomActivity::default()), slept)
     }
 
-    /// Hours pass with this machine off or asleep: it didn't heat, but who
-    /// was in the room did. After many the result is a guess.
-    fn without_us(&mut self, room_c: f64, thermal: &Thermal, seconds: f64) -> f64 {
+    /// Hours pass with this machine off or asleep. Nobody told it what went
+    /// on meanwhile, so the room counts as `empty` and shut. After many the
+    /// result is a guess.
+    fn without_us(&mut self, room_c: f64, empty: &Thermal, seconds: f64) -> f64 {
         if seconds > 6.0 * 3600.0 {
             self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + seconds / 3600.0);
         }
 
-        thermal.after(room_c, 0.0, seconds)
+        empty.after(room_c, 0.0, seconds)
     }
 
     /// A correction given on another machine in this room, read from its
@@ -764,14 +765,20 @@ impl Engine {
         let store = self.store.as_ref()?;
         let last = store.latest("room_c", now as i64).ok()??;
         let gap = (now - last.ts as f64).max(0.0);
-        let activity = self.activity.get();
-        let (mut th, weather_on) = self.settings.read(|c| (c.room.thermal(activity), c.weather.enabled));
+        let (mut empty, weather_on) =
+            self.settings.read(|c| (c.room.thermal(RoomActivity::default()), c.weather.enabled));
         // The weather isn't there yet right after a start: what the room was
-        // cooling to when last seen is nearer than the outdoor setting.
-        let seen = store.latest("room/base_c", now as i64).ok().flatten().filter(|_| weather_on);
-        th.base_c = seen.map_or(th.base_c, |p| p.value);
+        // cooling to when last seen is nearer than the outdoor setting. Not
+        // after a week, and not with the window open then: the room lost its
+        // heat faster than it would shut.
+        let stored = |series| store.latest(series, now as i64).ok().flatten().map(|p| p.value);
+        let loss = empty.model.loss_w_per_k;
+        let shut = stored("room/loss_w_per_k").is_none_or(|then| then < loss * 1.01);
+        if weather_on && shut && gap <= 7.0 * 86_400.0 {
+            empty.base_c = stored("room/base_c").unwrap_or(empty.base_c);
+        }
 
-        Some(self.without_us(last.value, &th, gap))
+        Some(self.without_us(last.value, &empty, gap))
     }
 
     /// A correction teaches the room how far off its description is.
@@ -892,7 +899,6 @@ mod tests {
     }
 
     use crate::fleet::Member;
-    use hashheater_core::config::RoomConfig;
 
     fn member(name: &str, online: bool, snap: serde_json::Value) -> Member {
         Member {
@@ -1146,6 +1152,29 @@ mod tests {
         let room_c = e.resume_room_estimate(unix_now()).unwrap();
 
         assert!((room_c - 12.0).abs() < 0.5, "the weather's base, not the setting's: {room_c}");
+    }
+
+    #[test]
+    fn a_restart_does_not_go_by_a_base_that_says_nothing_about_today() {
+        let after = |days: i64, loss_w_per_k: f64| {
+            let settings = Settings::default();
+            settings.set(|c| c.weather.enabled = true).unwrap();
+            let mut store = Store::open_in_memory().unwrap();
+            let now = 100 * 86_400;
+            let went_by = [("room_c", 20.0), ("room/base_c", 7.0), ("room/loss_w_per_k", loss_w_per_k)];
+            store.record(now - days * 86_400, &went_by).unwrap();
+            let mut e = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
+
+            e.resume_room_estimate(now as f64).unwrap()
+        };
+        let room = Config::default().room;
+        let shut = room.thermal(RoomActivity::default());
+        let airing = room.thermal(RoomActivity { airing: true, ..Default::default() });
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+
+        assert!(near(after(6, shut.model.loss_w_per_k), 7.0), "last week's weather is the best there is");
+        assert!(near(after(8, shut.model.loss_w_per_k), shut.base_c), "too old");
+        assert!(near(after(6, airing.model.loss_w_per_k), shut.base_c), "the window was open");
     }
 
     #[test]
@@ -1463,14 +1492,18 @@ mod tests {
         asleep.step();
         let evening = asleep.ts;
         let mut store = Store::open_in_memory().unwrap();
-        store.record(evening as i64, &[("room_c", asleep.step().room.current_c)]).unwrap();
+        let evening_c = asleep.step().room.current_c;
+        store.record(evening as i64, &[("room_c", evening_c)]).unwrap();
+        let empty = settings.read(|c| c.room.thermal(RoomActivity::default()));
         let mut off = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
 
         asleep.ts += 8.0 * 3600.0;
         let asleep_c = asleep.step().room.current_c;
         let off_c = off.begin(Instant::now(), evening + 8.0 * 3600.0).room_c.unwrap();
 
-        assert!((asleep_c - off_c).abs() < 0.1, "asleep {asleep_c}, off {off_c}");
+        let nobody_c = Thermal::after(&empty, evening_c, 0.0, 8.0 * 3600.0);
+        assert!((asleep_c - nobody_c).abs() < 0.1, "asleep {asleep_c}, an empty room {nobody_c}");
+        assert!((off_c - nobody_c).abs() < 0.1, "off {off_c}, an empty room {nobody_c}");
         assert!((off.uncertain_after_h.unwrap() - asleep.engine.uncertain_after_h.unwrap()).abs() < 0.01);
     }
 
