@@ -126,3 +126,15 @@ await test('without a token the edit waits for one', async () => {
   await form.push()
   assert.equal(core.room.target_c, 20)
 })
+
+await test('a failure right after a success stays on the page', async () => {
+  settings.target_c = 21
+  await form.push()
+  assert.equal(form.state, 'saved')
+  refuse = 500
+  settings.target_c = 23
+  await form.push()
+  await new Promise((done) => setTimeout(done, 1700))
+  assert.equal(form.state, 'error')
+  refuse = null
+})

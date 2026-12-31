@@ -74,6 +74,7 @@ class Form {
   }
 
   async push() {
+    clearTimeout(this.#flash)
     if (!this.live || !this.core || !this.#loaded) {
       this.state = 'local'
       return
@@ -94,7 +95,6 @@ class Form {
       }
       this.#adopt(await this.#send(change), sent)
       this.state = 'saved'
-      clearTimeout(this.#flash)
       this.#flash = setTimeout(() => (this.state = 'idle'), 1500)
     } catch (e) {
       this.#failed(e)

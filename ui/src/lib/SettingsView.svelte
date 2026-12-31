@@ -1,6 +1,6 @@
 <script lang="ts">
   // Everything that is this machine's own, not the room's.
-  import { getToken, setToken, tokenFromApp } from './api'
+  import { ApiError, getToken, setToken, tokenFromApp } from './api'
   import { checkUpdate, installUpdate, isDesktop, openDataFolder, openInBrowser } from './desktop'
   import { form } from './form.svelte'
   import SettingsForm from './SettingsForm.svelte'
@@ -76,11 +76,23 @@
 
   let tokenInput = $state('')
   let hasToken = $state(Boolean(getToken()))
-  function saveToken() {
+  let tokenMsg = $state('')
+  /** Try the token before relying on it; a wrong one doesn't replace the one that works. */
+  async function saveToken() {
+    const before = getToken()
     setToken(tokenInput)
-    hasToken = Boolean(getToken())
     tokenInput = ''
-    form.push()
+    tokenMsg = 'Checking…'
+    try {
+      await form.patch({})
+      tokenMsg = 'The token works ✓'
+      form.push()
+    } catch (e) {
+      const wrong = e instanceof ApiError && e.status === 401
+      if (wrong) setToken(before ?? '')
+      tokenMsg = wrong ? "That isn't this machine's token." : `Saved, but it couldn't be checked: ${e instanceof Error ? e.message : e}`
+    }
+    hasToken = Boolean(getToken())
   }
 </script>
 
@@ -112,8 +124,9 @@
       <p class="muted small">Needed to save settings from a browser. Run <code>hashheater token</code> and paste it here. It stays in this browser only.</p>
       <div class="row">
         <input class="token" type="password" placeholder={hasToken ? 'saved — paste a new one to replace' : 'paste token'} bind:value={tokenInput} oninput={(e) => e.stopPropagation()} />
-        <button onclick={saveToken} disabled={!tokenInput}>Save token</button>
+        <button onclick={saveToken} disabled={!tokenInput.trim()}>Save token</button>
       </div>
+      {#if tokenMsg}<p class="muted small" role="status">{tokenMsg}</p>{/if}
     </section>
   {/if}
 
