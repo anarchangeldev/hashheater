@@ -10,7 +10,9 @@ use hashheater_core::heat::HeatSummary;
 use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, Quality, SensorHub};
 use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
-use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
+use hashheater_core::workload::guard::{GuardLimits, GuardState};
+use hashheater_core::workload::{Mode, RunState, SharedWorkload};
+use hashheater_core::DEFAULT_PORT;
 use hashheater_server::app;
 use hashheater_server::engine::{set_workload, ActivityHandle, Engine, EngineThread, LatestSnapshot, RoomObservation};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -36,8 +38,6 @@ const HISTORY_LEN: usize = 300;
 const FRAME: Duration = Duration::from_millis(80);
 const TABS: [&str; 4] = ["Heater", "Devices", "Sensors", "Settings"];
 const SETTINGS_TAB: usize = 3;
-/// Where the app or `serve` answers unless told otherwise.
-const DEFAULT_PORT: u16 = 7878;
 
 /// What a key would change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,10 +63,10 @@ fn change_by(code: KeyCode, on_settings: bool, field: Option<settings::Field>) -
 /// Why a change can't be made here. The running app keeps its own copy of
 /// the settings and would overwrite ours; a fleet only hears about changes
 /// made in the app, and its room would win again after a restart.
-fn refused(change: Change, app_running: bool, shared: bool) -> Option<&'static str> {
+fn refused(change: Change, app_running: bool, shared: bool) -> Option<String> {
     match change {
-        _ if app_running => Some("HashHeater is running, change it there (http://localhost:7878)"),
-        Change::Room if shared => Some("This room is shared with your fleet, change it in the app"),
+        _ if app_running => Some(format!("HashHeater is running, change it there (http://localhost:{DEFAULT_PORT})")),
+        Change::Room if shared => Some("This room is shared with your fleet, change it in the app".into()),
         _ => None,
     }
 }
@@ -186,7 +186,7 @@ impl App {
                     let why = change_by(k.code, on_settings, field)
                         .and_then(|c| refused(c, app::already_running(DEFAULT_PORT), self.shared));
                     if let Some(why) = why {
-                        self.status = Some((why.into(), Instant::now()));
+                        self.status = Some((why, Instant::now()));
                         continue;
                     }
                     match k.code {
@@ -227,8 +227,8 @@ impl App {
                         KeyCode::Right if editing => self.change_setting(1),
                         KeyCode::Right => self.set_tab((self.tab + 1) % n),
                         KeyCode::Left => self.set_tab((self.tab + n - 1) % n),
-                        KeyCode::Up | KeyCode::Char('+') => self.nudge_target(0.5),
-                        KeyCode::Down | KeyCode::Char('-') => self.nudge_target(-0.5),
+                        KeyCode::Up | KeyCode::Char('+') => self.nudge_target(1),
+                        KeyCode::Down | KeyCode::Char('-') => self.nudge_target(-1),
                         _ => {}
                     }
                 }
@@ -272,9 +272,16 @@ impl App {
 
     fn change_setting(&mut self, dir: i8) {
         let Some(i) = self.selected else { return };
-        let field = settings::fields(self.shared)[i];
+        self.step_setting(settings::fields(self.shared)[i], dir);
+    }
+
+    fn nudge_target(&mut self, dir: i8) {
+        self.step_setting(settings::Field::Target, dir);
+    }
+
+    fn step_setting(&mut self, field: settings::Field, dir: i8) {
         let change = self.settings.change(|c| {
-            field.adjust(c, dir);
+            field.adjust(c, dir)?;
 
             Ok(format!("{} {}", field.label(), field.value(c)))
         });
@@ -311,15 +318,6 @@ impl App {
         let p = p.clamp(0.0, 100.0);
         let msg = self.workload_set(None, Some(p));
         self.status = msg.map(|m| (m, Instant::now()));
-    }
-
-    fn nudge_target(&mut self, delta: f64) {
-        let change = self.settings.change(|c| {
-            c.room.target_c = (c.room.target_c + delta).clamp(5.0, 35.0);
-
-            Ok(format!("Target {:.1} °C", c.room.target_c))
-        });
-        self.changed(change);
     }
 
     fn draw(&mut self, f: &mut Frame) {
@@ -667,13 +665,13 @@ fn workload_line(s: &Snapshot) -> Line<'static> {
     Line::from(spans)
 }
 
-fn temp_color(c: f64) -> Color {
-    if c >= 85.0 {
-        HOT
-    } else if c >= 75.0 {
-        WARN
-    } else {
-        Color::Reset
+/// Red from where the guard stops the part, yellow while a stopped one would
+/// still have to cool.
+fn temp_color(d: &DeviceSample, limits: &GuardLimits) -> Color {
+    match (d.temp_c, limits.stop_c(d.kind)) {
+        (Some(t), Some(stop)) if t.value >= stop => HOT,
+        (Some(t), Some(stop)) if t.value > stop - limits.rearm_drop_c => WARN,
+        _ => Color::Reset,
     }
 }
 
@@ -686,12 +684,12 @@ fn draw_devices(f: &mut Frame, area: Rect, s: &Snapshot) {
             DeviceKind::Storage => "DISK",
             DeviceKind::Computer => "TOTAL",
         };
-        let temp = d.temp_c.map(|t| t.value);
         Row::new(vec![
             Cell::from(kind).fg(EMBER),
             Cell::from(d.name.clone()),
             Cell::from(fmt(d.power_w, "W")),
-            Cell::from(temp.map_or("—".into(), |t| format!("{t:.0} °C"))).fg(temp.map_or(Color::Reset, temp_color)),
+            Cell::from(d.temp_c.map_or("—".into(), |t| format!("{:.0} °C", t.value)))
+                .fg(temp_color(d, &s.workload.limits)),
             Cell::from(d.load_pct.map_or("—".into(), |l| format!("{l:.0} %"))),
             Cell::from(d.fan_pct.map_or("—".into(), |l| format!("{l:.0} %"))),
             Cell::from(d.power_limit_w.map_or("—".into(), |l| format!("{l:.0} W"))),
@@ -818,6 +816,57 @@ mod tests {
         let mut a = app();
         change(Arc::make_mut(a.snap.as_mut().unwrap()));
         render(&mut a, 120, 34)
+    }
+
+    /// The colour of a part's temperature on the Devices tab.
+    fn colour_at(kind: DeviceKind, temp_c: f64, change: impl FnOnce(&mut Snapshot)) -> Color {
+        let mut a = app();
+        a.tab = 1;
+        let s = Arc::make_mut(a.snap.as_mut().unwrap());
+        s.devices.truncate(1);
+        s.devices[0].kind = kind;
+        s.devices[0].temp_c = Some(hashheater_core::sensors::Reading::measured(temp_c));
+        change(s);
+        let mut t = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        t.draw(|f| a.draw(f)).unwrap();
+        let cells = &t.backend().buffer().content;
+
+        cells[cells.iter().position(|c| c.symbol() == "°").unwrap() - 2].fg
+    }
+
+    #[test]
+    fn hot_is_what_the_guard_stops_at() {
+        for (kind, stop) in [(DeviceKind::Gpu, 83.0), (DeviceKind::Cpu, 90.0), (DeviceKind::Storage, 70.0)] {
+            let at = |temp_c| colour_at(kind, temp_c, |_| ());
+            assert_eq!([at(stop), at(stop - 1.0), at(stop - 10.0)], [HOT, WARN, Color::Reset], "{kind:?}");
+        }
+        assert_eq!(colour_at(DeviceKind::Gpu, 60.0, |s| s.workload.limits.gpu_stop_c = 60.0), HOT);
+        assert_eq!(colour_at(DeviceKind::Board, 95.0, |_| ()), Color::Reset, "not guarded");
+    }
+
+    #[test]
+    fn the_core_says_how_far_the_target_goes() {
+        let mut a = app();
+        a.settings.set(|c| c.room.target_c = 39.5).unwrap();
+
+        a.nudge_target(1);
+        assert_eq!(a.settings.read(|c| c.room.target_c), 40.0);
+        a.nudge_target(1);
+
+        assert_eq!(a.settings.read(|c| c.room.target_c), 40.0);
+        assert_eq!(a.status.unwrap().0, "target temperature must be between 0 and 40");
+    }
+
+    #[test]
+    fn a_currency_not_on_the_list_is_kept() {
+        let mut a = app();
+        a.settings.set(|c| c.electricity.currency = "NOK".into()).unwrap();
+        a.selected = settings::FIELDS.iter().position(|f| *f == settings::Field::Currency);
+
+        a.change_setting(1);
+
+        assert_eq!(a.settings.read(|c| c.electricity.currency.clone()), "NOK");
+        assert_eq!(a.status.unwrap().0, "NOK isn't on the list here, change it in the app");
     }
 
     #[test]

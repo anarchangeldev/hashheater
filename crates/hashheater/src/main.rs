@@ -50,7 +50,7 @@ enum Command {
     },
     /// Run the engine with the local API and web dashboard
     Serve {
-        #[arg(long, default_value_t = 7878)]
+        #[arg(long, default_value_t = hashheater_core::DEFAULT_PORT)]
         port: u16,
         /// Turn the fleet on (LAN + mDNS) for this run, whatever the saved setting is
         #[arg(long)]

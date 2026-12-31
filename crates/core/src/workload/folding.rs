@@ -25,8 +25,10 @@
 //!   HashHeater can't pause it. A marker file says "HashHeater started this";
 //!   while it exists, the next HashHeater pauses the client as soon as it
 //!   connects. A clean stop pauses at once and removes the marker.
-//! - HashHeater only ever pauses folding it started: folding the user runs on
-//!   their own is left alone.
+//! - HashHeater only ever pauses folding that is its own: what it started, and
+//!   folding already running when Science is turned on (that becomes its own,
+//!   so turning Science off pauses it). With Science off, folding the user
+//!   runs is left alone, also when the machine is hot.
 
 use super::{WorkStat, Workload, WorkloadKind};
 use crate::sensors::{Availability, DeviceKind};
@@ -692,7 +694,9 @@ enum Action {
 /// Pure decision: should the client fold or pause?
 fn decide(started: bool, leased: bool, owned: bool, folding: bool) -> Action {
     if started && leased {
-        if folding {
+        // Folding the user started before Science was on becomes ours too, so
+        // a guard trip, a stop or a hung engine pause it like any of our work.
+        if folding && owned {
             Action::Nothing
         } else {
             Action::Fold
@@ -1385,6 +1389,8 @@ mod tests {
     fn decides_fold_and_pause() {
         assert_eq!(decide(true, true, false, false), Action::Fold);
         assert_eq!(decide(true, true, true, true), Action::Nothing);
+        // Folding already when Science starts: it becomes ours.
+        assert_eq!(decide(true, true, false, true), Action::Fold);
         // Lease ran out: pause what we started.
         assert_eq!(decide(true, false, true, true), Action::Pause);
         assert_eq!(decide(false, false, true, true), Action::Pause);
@@ -1582,6 +1588,31 @@ mod tests {
         // No renewal (engine hung): the worker pauses on its own.
         assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
         assert!(!w.running());
+    }
+
+    #[test]
+    fn folding_already_running_is_ours_once_science_is_on() {
+        // A guard trip, Science turned off and the app closing all stop it.
+        let (addr, rx) = fake_client(false); // the user started it
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        w.start(1.0, Instant::now() + Duration::from_secs(30)).unwrap();
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"), "taken over");
+
+        w.stop();
+
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"));
+    }
+
+    #[test]
+    fn folding_already_running_pauses_when_the_lease_runs_out() {
+        let (addr, rx) = fake_client(false);
+        let mut w = FoldingAtHome::with(addr, None);
+        wait_connected(&mut w);
+        w.start(1.0, Instant::now() + Duration::from_millis(600)).unwrap();
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("fold"));
+
+        assert_eq!(next_state_cmd(&rx).as_deref(), Some("pause"), "engine hung");
     }
 
     #[test]

@@ -6,6 +6,9 @@
 /// Version with the git commit it was built from, e.g. `0.1.0 (d5fde46)`.
 pub const VERSION: &str = env!("HASHHEATER_VERSION");
 
+/// Where the app or `serve` answers unless told otherwise.
+pub const DEFAULT_PORT: u16 = 7878;
+
 pub mod config;
 pub mod heat;
 pub mod physics;
