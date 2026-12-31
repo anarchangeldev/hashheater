@@ -4,7 +4,12 @@ This is about machines on the network that are **not** in your fleet. Machines
 with the fleet password share more, over an encrypted link: see
 [fleet-protocol.md](fleet-protocol.md).
 
-HashHeater serves its API on the LAN when the fleet is on. One rule decides
+HashHeater serves its API on the LAN when the fleet is on, on the networks you
+approved. It looks which ones it is on every 10 seconds, so a change can take
+that long to count, and up to 40 when another network happens to give the
+machine the very same address.
+
+One rule decides
 what peers that are not this machine may see:
 
 **Hide only what is sensitive or can be abused. Everything else may be seen.**
