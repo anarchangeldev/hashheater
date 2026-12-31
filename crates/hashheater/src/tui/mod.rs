@@ -228,8 +228,8 @@ impl App {
                         KeyCode::Right if editing => self.change_setting(1),
                         KeyCode::Right => self.set_tab((self.tab + 1) % n),
                         KeyCode::Left => self.set_tab((self.tab + n - 1) % n),
-                        KeyCode::Up | KeyCode::Char('+') => self.nudge_target(0.5),
-                        KeyCode::Down | KeyCode::Char('-') => self.nudge_target(-0.5),
+                        KeyCode::Up | KeyCode::Char('+') => self.nudge_target(1),
+                        KeyCode::Down | KeyCode::Char('-') => self.nudge_target(-1),
                         _ => {}
                     }
                 }
@@ -273,7 +273,14 @@ impl App {
 
     fn change_setting(&mut self, dir: i8) {
         let Some(i) = self.selected else { return };
-        let field = settings::fields(self.shared)[i];
+        self.step_setting(settings::fields(self.shared)[i], dir);
+    }
+
+    fn nudge_target(&mut self, dir: i8) {
+        self.step_setting(settings::Field::Target, dir);
+    }
+
+    fn step_setting(&mut self, field: settings::Field, dir: i8) {
         let change = self.settings.change(|c| {
             field.adjust(c, dir);
 
@@ -312,15 +319,6 @@ impl App {
         let p = p.clamp(0.0, 100.0);
         let msg = self.workload_set(None, Some(p));
         self.status = msg.map(|m| (m, Instant::now()));
-    }
-
-    fn nudge_target(&mut self, delta: f64) {
-        let change = self.settings.change(|c| {
-            c.room.target_c = (c.room.target_c + delta).clamp(5.0, 35.0);
-
-            Ok(format!("Target {:.1} °C", c.room.target_c))
-        });
-        self.changed(change);
     }
 
     fn draw(&mut self, f: &mut Frame) {
@@ -845,6 +843,19 @@ mod tests {
         }
         assert_eq!(colour_at(DeviceKind::Gpu, 60.0, |s| s.workload.limits.gpu_stop_c = 60.0), HOT);
         assert_eq!(colour_at(DeviceKind::Board, 95.0, |_| ()), Color::Reset, "not guarded");
+    }
+
+    #[test]
+    fn the_core_says_how_far_the_target_goes() {
+        let mut a = app();
+        a.settings.set(|c| c.room.target_c = 39.5).unwrap();
+
+        a.nudge_target(1);
+        assert_eq!(a.settings.read(|c| c.room.target_c), 40.0);
+        a.nudge_target(1);
+
+        assert_eq!(a.settings.read(|c| c.room.target_c), 40.0);
+        assert_eq!(a.status.unwrap().0, "target temperature must be between 0 and 40");
     }
 
     #[test]
