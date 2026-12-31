@@ -140,12 +140,14 @@ impl MinerProfile {
         self.miner != MinerKind::None && self.binary.as_ref().is_some_and(|b| !b.as_os_str().is_empty())
     }
 
-    /// The copy other machines may see: no wallet, no password, no binary path.
+    /// The copy other machines may see: no wallet (also not one
+    /// typed into the pool address), no password, no binary path.
     pub fn redacted(&self) -> MinerProfile {
         let hide = |s: &str| if s.is_empty() { String::new() } else { REDACTED.to_string() };
         MinerProfile {
             wallet: hide(&self.wallet),
             password: hide(&self.password),
+            pool: public_pool(&self.pool),
             binary: self.binary.as_ref().map(|_| PathBuf::from(REDACTED)),
             extra_args: self.extra_args.iter().map(|_| REDACTED.to_string()).collect(),
             revenue: match &self.revenue {
@@ -166,6 +168,9 @@ impl MinerProfile {
         }
         if self.password == REDACTED {
             self.password = current.password.clone();
+        }
+        if self.pool.contains(REDACTED) {
+            self.pool = current.pool.clone();
         }
         if self.binary.as_deref() == Some(std::path::Path::new(REDACTED)) {
             self.binary = current.binary.clone();
@@ -303,7 +308,6 @@ impl MinerProfile {
         }
     }
 
-    /// The miner's command line (contains the wallet: never log it).
     /// The login sent to the pool. Kryptex and unMineable read the worker
     /// only from the login (`krx….worker`, `BTC:addr.worker#ref`) and ignore
     /// a separate worker flag, so it is added there unless the login already
@@ -322,6 +326,7 @@ impl MinerProfile {
         }
     }
 
+    /// The miner's command line (contains the wallet: never log it).
     pub fn args(&self) -> Vec<String> {
         let algo = self.algorithm_or_default().to_string();
         let pool = self.pool.clone();
@@ -407,13 +412,41 @@ impl MinerProfile {
 
     /// Strings that must never show up in anything HashHeater keeps or shows.
     /// The wallet and the pool password, and anything long in the extra
-    /// arguments that isn't a flag: a wallet may be typed there too, and the
-    /// miner's last output line travels on (events, other machines).
+    /// arguments that isn't a flag or in the pool address besides the host: a
+    /// wallet may be typed there too, and the miner's last output line travels
+    /// on (events, other machines).
     pub(super) fn secrets(&self) -> Vec<String> {
         let typed = self.extra_args.iter().filter(|a| !a.contains('{')).flat_map(|a| typed_values(a));
+        let (_, login, _, path) = pool_parts(&self.pool);
+        let in_pool = [login, path].into_iter().flat_map(typed_values);
 
-        [&self.wallet, &self.password].into_iter().filter(|s| s.len() >= 3).cloned().chain(typed).collect()
+        [&self.wallet, &self.password]
+            .into_iter()
+            .filter(|s| s.len() >= 3)
+            .cloned()
+            .chain(typed)
+            .chain(in_pool)
+            .collect()
     }
+}
+
+/// A pool address as (scheme, login, host and port, path); what isn't there is empty.
+fn pool_parts(pool: &str) -> (&str, &str, &str, &str) {
+    let (scheme, rest) = pool.split_once("://").unwrap_or(("", pool));
+    let (login, rest) = rest.rsplit_once('@').unwrap_or(("", rest));
+    let (host, path) = rest.split_once(['/', '?', '#']).unwrap_or((rest, ""));
+
+    (scheme, login, host, path)
+}
+
+/// The address without a login or a path, where some pools want the wallet.
+fn public_pool(pool: &str) -> String {
+    let (scheme, login, host, path) = pool_parts(pool);
+    let scheme = if scheme.is_empty() { String::new() } else { format!("{scheme}://") };
+    let login = if login.is_empty() { String::new() } else { format!("{REDACTED}@") };
+    let path = if path.is_empty() { String::new() } else { format!("/{REDACTED}") };
+
+    format!("{scheme}{login}{host}{path}")
 }
 
 /// The long values in one extra argument, without the flag they belong to:

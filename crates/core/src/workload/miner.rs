@@ -107,6 +107,30 @@ mod tests {
     }
 
     #[test]
+    fn a_wallet_typed_into_the_pool_address_is_a_secret_too() {
+        let shown = |pool: &str| {
+            let c = MinerProfile { pool: pool.into(), ..cfg(MinerKind::SrbMiner) };
+            let mut back = c.redacted();
+            let shown = back.pool.clone();
+            back.keep_secrets_from(&c);
+            assert_eq!(back, c, "comes back whole");
+            shown
+        };
+        assert_eq!(shown("stratum+tcp://pool.example:4444"), "stratum+tcp://pool.example:4444");
+        assert_eq!(shown("pool.example:4444"), "pool.example:4444");
+        assert_eq!(
+            shown("stratum1+tcp://POOLWALLET678.rig1:x@pool.example:4444"),
+            "stratum1+tcp://(hidden)@pool.example:4444"
+        );
+        assert_eq!(shown("POOLWALLET678/rig1@pool.example:4444"), "(hidden)@pool.example:4444");
+        assert_eq!(shown("http://pool.example:4444/POOLWALLET678/rig1"), "http://pool.example:4444/(hidden)");
+
+        let c = MinerProfile { pool: "stratum://POOLWALLET678.rig1@pool.example:4444".into(), ..Default::default() };
+        let line = mask("connected to pool.example as POOLWALLET678.rig1", &c.secrets());
+        assert_eq!(line, format!("connected to pool.example as {REDACTED}.rig1"));
+    }
+
+    #[test]
     fn output_lines_are_masked() {
         let secrets = cfg(MinerKind::LolMiner).secrets();
         let l = mask("\u{1b}[32mLogin as WALLETADDR123.rig1\u{1b}[0m", &secrets);

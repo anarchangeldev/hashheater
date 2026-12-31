@@ -13,7 +13,7 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
 
 - the API token
 - the Folding@home passkey
-- mining wallets and pool passwords
+- mining wallets and pool passwords, also when typed into the pool address
 - miner and earnings-script paths and arguments (arguments can carry
   secrets, paths show the OS user name)
 - the fleet password, who is linked and who is asking to join
