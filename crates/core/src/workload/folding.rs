@@ -112,11 +112,6 @@ pub fn launch(exe: &std::path::Path) -> anyhow::Result<()> {
 /// adds up there unless they pick another team.
 pub const HASHHEATER_TEAM: u32 = 1068802;
 
-/// The team's page in the official statistics.
-pub fn team_stats_url(team: u32) -> String {
-    format!("https://stats.foldingathome.org/team/{team}")
-}
-
 /// When Science is turned on, a client in no team joins the HashHeater team,
 /// unless the user picked a team in HashHeater (0 = stay in none). A client
 /// in another team is left alone, so nobody's points are taken.

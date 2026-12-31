@@ -55,7 +55,6 @@ struct Peer {
 #[derive(Clone, Default)]
 pub struct Fleet {
     peers: Arc<RwLock<HashMap<String, Peer>>>,
-    pub self_name: String,
 }
 
 impl Fleet {
@@ -122,12 +121,6 @@ pub struct Running {
     daemon: ServiceDaemon,
     fullname: String,
     stop: Arc<AtomicBool>,
-}
-
-impl Running {
-    pub fn stop(self) {
-        // Drop does the work.
-    }
 }
 
 impl Drop for Running {
@@ -217,7 +210,7 @@ fn unix_now() -> f64 {
 /// on VPN or other interfaces.
 pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> anyhow::Result<Running> {
     anyhow::ensure!(!addrs.is_empty(), "no home network address");
-    let fleet = Fleet { peers: Arc::default(), self_name: name.clone() };
+    let fleet = Fleet::default();
 
     let daemon = ServiceDaemon::new()?;
     daemon.disable_interface(IfKind::All)?;

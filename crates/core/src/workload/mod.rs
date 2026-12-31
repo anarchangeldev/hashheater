@@ -53,7 +53,6 @@ pub enum WorkloadKind {
     CpuHeat,
     SimHeat,
     FoldingAtHome,
-    Boinc,
     Miner,
     /// A mode with nothing behind it yet.
     NotBuilt,

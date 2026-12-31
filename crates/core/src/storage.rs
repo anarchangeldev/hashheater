@@ -212,20 +212,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Integrate a power series (W) into energy (kWh) over `[from, to]`.
-    pub fn energy_kwh(&self, series: &str, from: i64, to: i64) -> anyhow::Result<f64> {
-        let pts = self.series(series, from, to)?;
-        let joules: f64 = pts
-            .windows(2)
-            .map(|w| {
-                // Cap gaps so a night with the app closed doesn't count as heating.
-                let dt = (w[1].ts - w[0].ts).clamp(0, 2 * HOUR) as f64;
-                (w[0].value + w[1].value) / 2.0 * dt
-            })
-            .sum();
-        Ok(joules / 3.6e6)
-    }
-
     pub fn log_event(
         &mut self,
         ts: i64,
@@ -239,22 +225,6 @@ impl Store {
             params![ts, level.as_str(), kind, message, data.map(|d| d.to_string())],
         )?;
         Ok(self.conn.last_insert_rowid())
-    }
-
-    pub fn mark_delivered(&mut self, id: i64) -> anyhow::Result<()> {
-        self.conn.execute("UPDATE events SET delivered = 1 WHERE id = ?1", params![id])?;
-        Ok(())
-    }
-
-    pub fn event(&self, id: i64) -> anyhow::Result<Option<Event>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id, ts, level, kind, message, data, delivered FROM events WHERE id = ?1",
-                params![id],
-                row_to_event,
-            )
-            .optional()?)
     }
 
     /// Save a work session (insert the first time, then update); returns its id.
@@ -378,16 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn energy_of_constant_400w_for_an_hour() {
-        let mut s = Store::open_in_memory().unwrap();
-        for t in (0..=3600).step_by(10) {
-            s.record(t, &[("heat_w", 400.0)]).unwrap();
-        }
-        let kwh = s.energy_kwh("heat_w", 0, 3600).unwrap();
-        assert!((kwh - 0.4).abs() < 1e-9, "{kwh}");
-    }
-
-    #[test]
     fn downsampling_keeps_the_average() {
         let mut s = Store::open_in_memory().unwrap();
         // Two days of 10-second samples alternating 300/500 W.
@@ -401,18 +361,6 @@ mod tests {
         assert!(old.iter().all(|p| (p.value - 400.0).abs() < 1e-9));
         let recent = s.series("heat_w", now - 60, now).unwrap();
         assert!(recent.len() > 1, "last day stays raw");
-    }
-
-    #[test]
-    fn events_are_kept_until_delivered() {
-        let mut s = Store::open_in_memory().unwrap();
-        let data = serde_json::json!({ "room_c": 22.1 });
-        let id = s.log_event(5, Level::Info, "room.target_reached", "Room is at 22 °C", Some(&data)).unwrap();
-        let e = s.event(id).unwrap().unwrap();
-        assert!(!e.delivered);
-        assert_eq!(e.data.unwrap()["room_c"], 22.1);
-        s.mark_delivered(id).unwrap();
-        assert!(s.recent_events(10).unwrap()[0].delivered);
     }
 
     #[test]

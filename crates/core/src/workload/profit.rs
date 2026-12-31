@@ -484,10 +484,6 @@ impl Switcher {
 pub const NICEHASH_INFO_URL: &str = "https://api2.nicehash.com/main/api/v2/public/simplemultialgo/info";
 pub const ZPOOL_URL: &str = "https://www.zpool.ca/api/status";
 
-pub fn coingecko_url(currency: &str) -> String {
-    coingecko_prices_url(&[], currency)
-}
-
 /// One CoinGecko call for BTC and every coin the profiles need.
 pub fn coingecko_prices_url(ids: &[String], currency: &str) -> String {
     let mut all = vec!["bitcoin".to_string()];

@@ -64,16 +64,11 @@ impl CustomHeats {
     }
 }
 
-/// Placeholders a custom miner's arguments may use.
-pub const PLACEHOLDERS: [&str; 6] = ["{pool}", "{wallet}", "{worker}", "{password}", "{algorithm}", "{api_port}"];
-
 /// What HashHeater knows about a supported miner.
 #[derive(Debug, Clone, Copy)]
 pub struct Preset {
     pub kind: MinerKind,
     pub name: &'static str,
-    /// Official release page (the UI links here; HashHeater never downloads).
-    pub releases: &'static str,
     /// Default local API port.
     pub api_port: u16,
     pub api_path: &'static str,
@@ -87,7 +82,6 @@ pub const PRESETS: [Preset; 4] = [
     Preset {
         kind: MinerKind::SrbMiner,
         name: "SRBMiner-MULTI",
-        releases: "https://github.com/doktor83/SRBMiner-Multi/releases",
         api_port: 44_101,
         api_path: "/",
         heats: &[DeviceKind::Gpu],
@@ -97,7 +91,6 @@ pub const PRESETS: [Preset; 4] = [
     Preset {
         kind: MinerKind::OneZeroMiner,
         name: "OneZeroMiner",
-        releases: "https://github.com/OneZeroMiner/onezerominer/releases",
         api_port: 44_102,
         api_path: "/",
         heats: &[DeviceKind::Gpu],
@@ -107,7 +100,6 @@ pub const PRESETS: [Preset; 4] = [
     Preset {
         kind: MinerKind::LolMiner,
         name: "lolMiner",
-        releases: "https://github.com/Lolliedieb/lolMiner-releases/releases",
         api_port: 44_103,
         api_path: "/",
         heats: &[DeviceKind::Gpu],
@@ -117,7 +109,6 @@ pub const PRESETS: [Preset; 4] = [
     Preset {
         kind: MinerKind::Xmrig,
         name: "XMRig",
-        releases: "https://github.com/xmrig/xmrig/releases",
         api_port: 44_104,
         api_path: "/1/summary",
         heats: &[DeviceKind::Cpu],
@@ -153,7 +144,8 @@ pub struct MinerProfile {
     /// Local API port; `None` = the preset's.
     pub api_port: Option<u16>,
     /// Extra arguments passed to the miner as they are. For a custom
-    /// miner, its whole command line, with [`PLACEHOLDERS`] filled in.
+    /// miner, its whole command line, with `{pool}`, `{wallet}`, `{worker}`,
+    /// `{password}`, `{algorithm}` and `{api_port}` filled in.
     pub extra_args: Vec<String>,
     /// Custom miner: what it heats.
     pub custom_heats: CustomHeats,
@@ -946,7 +938,6 @@ struct Shared {
     child: Option<SupervisedChild>,
     lease: Option<Instant>,
     stats: Option<(Instant, MinerStats)>,
-    api_error: Option<String>,
     /// Why the miner ended on its own (exit code + last output line).
     exited: Option<String>,
     tail: VecDeque<String>,
@@ -1224,7 +1215,6 @@ impl MinerWorkload {
             let mut s = lock(&self.shared);
             s.tail.clear();
             s.stats = None;
-            s.api_error = None;
             s.exited = None;
         }
         self.spawn_readers(&mut child);
@@ -1309,14 +1299,9 @@ impl MinerWorkload {
                 }
                 next_api = Instant::now() + API_EVERY;
                 // Outside the lock: may take up to the timeout.
-                let r = http_get_json(port, path, API_TIMEOUT);
-                let mut s = lock(&shared);
-                match r {
-                    Ok(v) => {
-                        s.stats = Some((Instant::now(), parse_stats(kind, &v)));
-                        s.api_error = None;
-                    }
-                    Err(e) => s.api_error = Some(e),
+                // No answer: the last numbers stay until they are too old.
+                if let Ok(v) = http_get_json(port, path, API_TIMEOUT) {
+                    lock(&shared).stats = Some((Instant::now(), parse_stats(kind, &v)));
                 }
             }
         });
