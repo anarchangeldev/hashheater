@@ -109,6 +109,9 @@ export function setKind(b: Boundary, kind: BoundaryKind) {
 /** A window or door: the stored flag, or (older configs) its name. */
 export const isOpening = (b: Boundary) => b.opening === true || /window|door|okno|dveř|dvere/i.test(b.name)
 
+/** Doors no door is as large as. The list of surfaces used to add them as large as the wall. */
+export const hugeDoors = (bs: Boundary[]) => bs.filter((b) => b.opening && /door|dveř|dvere/i.test(b.name) && b.area_m2 > 4)
+
 // Typical U-values, W/(m²·K). Rough guides; calibration refines the room later.
 export interface Preset {
   group: string
@@ -139,6 +142,15 @@ export const PRESETS: Preset[] = [
   { group: 'Inner wall', kind: 'heated', face: 'wall', name: 'Wall to a heated room', u: 1.5 },
   { group: 'Inner wall', kind: 'unheated', face: 'wall', name: 'Wall to an unheated stairwell', u: 1.2 },
 ]
+
+/** A first guess at how big a picked surface is, m². A wall gets what the others leave of all four walls. */
+export function firstArea(g: Geometry, bs: Boundary[], p: Preset): number {
+  if (p.opening) return p.group === 'Door' ? 1.8 : 1.5
+  if (p.face !== 'wall') return spotArea(g, { face: p.face, side: null })
+  const r = resolveAreas(g, bs)
+  const left = bs.reduce((s, b, i) => (faceOf(b) === 'wall' ? s - r[i] : s), spotArea(g, { face: 'wall', side: null }))
+  return left > 0.5 ? left : g.width_m * g.height_m
+}
 
 export const KIND_LABEL: Record<BoundaryKind, string> = { outdoor: 'outdoors', unheated: 'unheated space', heated: 'heated room' }
 

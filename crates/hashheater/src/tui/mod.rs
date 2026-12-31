@@ -97,7 +97,7 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> any
         history: VecDeque::with_capacity(HISTORY_LEN),
         fire: Fire::new(),
         tab: 0,
-        status: reset_notice(reset).map(|notice| (notice, Instant::now())),
+        status: reset_notice(reset).map(|notice| (Err(notice), Instant::now())),
         sim,
         observation,
         activity,
@@ -136,7 +136,8 @@ struct App {
     history: VecDeque<u64>,
     fire: Fire,
     tab: usize,
-    status: Option<(String, Instant)>,
+    /// The last thing said: what was done, or why not.
+    status: Option<(Result<String, String>, Instant)>,
     sim: bool,
     observation: RoomObservation,
     activity: ActivityHandle,
@@ -186,7 +187,7 @@ impl App {
                     let why = change_by(k.code, on_settings, field)
                         .and_then(|c| refused(c, app::already_running(DEFAULT_PORT), self.shared));
                     if let Some(why) = why {
-                        self.status = Some((why, Instant::now()));
+                        self.say(Err(why));
                         continue;
                     }
                     match k.code {
@@ -199,7 +200,7 @@ impl App {
                         KeyCode::Char('a') => {
                             let a = self.activity.update(|a| a.airing = !a.airing);
                             let msg = if a.airing { "Airing — window open" } else { "Airing stopped" };
-                            self.status = Some((msg.into(), Instant::now()));
+                            self.say(Ok(msg.into()));
                         }
                         KeyCode::Char('w') => self.toggle_heat(),
                         KeyCode::Char('[') => self.nudge_intensity(-10.0),
@@ -207,16 +208,16 @@ impl App {
                         KeyCode::Char('h') => {
                             let a = self.activity.update(|a| a.space_heater = !a.space_heater);
                             let msg = if a.space_heater { "Space heater on" } else { "Space heater off" };
-                            self.status = Some((msg.into(), Instant::now()));
+                            self.say(Ok(msg.into()));
                         }
                         KeyCode::Char('p') => {
                             let a = self.activity.update(|a| a.people = (a.people + 1) % 4);
-                            self.status = Some((format!("People in the room: {}", a.people), Instant::now()));
+                            self.say(Ok(format!("People in the room: {}", a.people)));
                         }
                         KeyCode::Char('c') => {
                             let a = self.activity.update(|a| a.cat = !a.cat);
                             let msg = if a.cat { "🐈 Cat counted in the model" } else { "Cat no longer counted" };
-                            self.status = Some((msg.into(), Instant::now()));
+                            self.say(Ok(msg.into()));
                         }
                         KeyCode::Up if editing => self.selected = self.selected.and_then(|i| i.checked_sub(1)),
                         KeyCode::Down if on_settings => {
@@ -247,27 +248,25 @@ impl App {
             KeyCode::Enter => {
                 let text = buf.replace(',', ".");
                 self.input = None;
-                let msg = match text.parse::<f64>() {
-                    Ok(t) => match self.observation.set(t) {
-                        Ok(()) => format!("Room set to {t:.1} °C — thanks, the model will learn from it"),
-                        Err(e) => e,
-                    },
-                    Err(_) => format!("\"{text}\" is not a temperature"),
-                };
-                self.status = Some((msg, Instant::now()));
+                let set = text.parse::<f64>().map_err(|_| format!("\"{text}\" is not a temperature")).and_then(|t| {
+                    self.observation.set(t)?;
+
+                    Ok(format!("Room set to {t:.1} °C — thanks, the model will learn from it"))
+                });
+                self.say(set);
             }
             _ => {}
         }
     }
 
+    fn say(&mut self, what: Result<String, String>) {
+        self.status = Some((what, Instant::now()));
+    }
+
     /// What to say about a change of settings: what it is now, or why not.
     fn changed(&mut self, change: Result<String, ChangeError>) {
-        let msg = match change {
-            Ok(now) if self.settings.path().is_some() => format!("{now} — saved"),
-            Ok(now) => now,
-            Err(e) => e.to_string(),
-        };
-        self.status = Some((msg, Instant::now()));
+        let saved = if self.settings.path().is_some() { " — saved" } else { "" };
+        self.say(change.map(|now| format!("{now}{saved}")).map_err(|e| e.to_string()));
     }
 
     fn change_setting(&mut self, dir: i8) {
@@ -293,22 +292,19 @@ impl App {
         self.selected = None;
     }
 
-    fn workload_set(&mut self, mode: Option<Mode>, intensity: Option<f64>) -> Option<String> {
-        Some(match set_workload(&self.workload, &self.settings, mode, intensity) {
-            Ok(st) if st.mode == Mode::Heat => {
-                format!("Heat load on at {:.0} % — starts after a guard check", st.intensity_pct)
-            }
-            Ok(st) => format!("Heat load off (intensity {:.0} %)", st.intensity_pct),
-            Err(e) => e,
-        })
+    fn workload_set(&mut self, mode: Option<Mode>, intensity: Option<f64>) {
+        let set = set_workload(&self.workload, &self.settings, mode, intensity);
+        self.say(set.map(|st| match st.mode {
+            Mode::Heat => format!("Heat load on at {:.0} % — starts after a guard check", st.intensity_pct),
+            _ => format!("Heat load off (intensity {:.0} %)", st.intensity_pct),
+        }));
     }
 
     /// `w`: built-in heat load on/off.
     fn toggle_heat(&mut self) {
         let on = self.workload.lock().map(|w| w.mode() == Mode::Heat).unwrap_or(false);
         let mode = if on { Mode::Off } else { Mode::Heat };
-        let msg = self.workload_set(Some(mode), None);
-        self.status = msg.map(|m| (m, Instant::now()));
+        self.workload_set(Some(mode), None);
     }
 
     /// `[` / `]`: heat load intensity ±10 % (remembered in the config).
@@ -316,8 +312,7 @@ impl App {
         let now = self.workload.lock().map(|w| w.status().intensity_pct).unwrap_or(0.0);
         let p = ((now + delta) / 10.0).round() * 10.0;
         let p = p.clamp(0.0, 100.0);
-        let msg = self.workload_set(None, Some(p));
-        self.status = msg.map(|m| (m, Instant::now()));
+        self.workload_set(None, Some(p));
     }
 
     fn draw(&mut self, f: &mut Frame) {
@@ -374,7 +369,10 @@ impl App {
             ])
         } else {
             match &self.status {
-                Some((msg, at)) if at.elapsed() < Duration::from_secs(3) => Line::from(format!(" {msg}")).fg(OK),
+                Some((said, at)) if at.elapsed() < Duration::from_secs(3) => match said {
+                    Ok(done) => Line::from(format!(" {done}")).fg(OK),
+                    Err(why) => Line::from(format!(" {why}")).fg(WARN),
+                },
                 _ if self.tab == SETTINGS_TAB && self.selected.is_some() => Line::from(vec![
                     key(" ↑/↓"),
                     txt(" pick  "),
@@ -854,7 +852,21 @@ mod tests {
         a.nudge_target(1);
 
         assert_eq!(a.settings.read(|c| c.room.target_c), 40.0);
-        assert_eq!(a.status.unwrap().0, "target temperature must be between 0 and 40");
+        assert_eq!(a.status.unwrap().0, Err("target temperature must be between 0 and 40".into()));
+    }
+
+    #[test]
+    fn a_refusal_does_not_look_like_a_success() {
+        let mut a = app();
+        let mut said_in = |dir| {
+            a.nudge_target(dir);
+            let mut t = Terminal::new(TestBackend::new(120, 34)).unwrap();
+            t.draw(|f| a.draw(f)).unwrap();
+            t.backend().buffer()[(1, 33)].fg
+        };
+        assert_eq!(said_in(-1), OK);
+
+        assert_eq!((0..100).map(|_| said_in(1)).last(), Some(WARN), "past the highest target");
     }
 
     #[test]
@@ -866,7 +878,7 @@ mod tests {
         a.change_setting(1);
 
         assert_eq!(a.settings.read(|c| c.electricity.currency.clone()), "NOK");
-        assert_eq!(a.status.unwrap().0, "NOK isn't on the list here, change it in the app");
+        assert_eq!(a.status.unwrap().0, Err("NOK isn't on the list here, change it in the app".into()));
     }
 
     #[test]
