@@ -885,7 +885,6 @@ mod tests {
         assert_eq!(w.take_exit(), None, "told once");
     }
 
-    /// The watchdog reads the miner's API and stats() shows it.
     /// A miner that only redraws its progress line (\r, never \n) and
     /// prints one endless line, read while it still runs.
     #[test]
@@ -929,6 +928,32 @@ mod tests {
         assert!(seen.iter().any(|l| l == "progress 9999"));
     }
 
+    /// A line longer than is kept: no part of a secret is left in it.
+    #[test]
+    fn a_cut_line_keeps_no_part_of_a_secret() {
+        let secret = "WALLETSECRET123456".to_string();
+        let mut line = "\u{1b}[32m".repeat(10);
+        line.push_str(&secret);
+        // The secret again, across where the kept bytes end.
+        let end = lane::LINE_MAX + secret.len();
+        line.push_str(&"x".repeat(end - 10 - line.len()));
+        line.push_str(&secret);
+        line.push_str(&"x".repeat(1000));
+        line.push('\n');
+        let shared = Arc::new(Mutex::new(Shared::default()));
+
+        lane::read_output(line.as_bytes(), &shared, std::slice::from_ref(&secret));
+
+        let tail: Vec<String> = lock(&shared).tail.iter().cloned().collect();
+        assert_eq!(tail.len(), 1);
+        assert!(tail[0].len() <= lane::LINE_MAX);
+        assert!(tail[0].contains(REDACTED));
+        for n in 4..=secret.len() {
+            assert!(!tail[0].contains(&secret[..n]), "a part of the secret is left: {}", &secret[..n]);
+        }
+    }
+
+    /// The watchdog reads the miner's API and stats() shows it.
     #[test]
     fn stats_come_from_the_api() {
         use std::net::TcpListener;

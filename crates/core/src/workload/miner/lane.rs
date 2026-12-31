@@ -36,20 +36,22 @@ pub(super) fn strip_ansi(s: &str) -> String {
 /// kept up to [`LINE_MAX`] bytes, so a miner that never ends a line can't
 /// grow the buffer.
 pub(super) fn read_output(mut r: impl Read, shared: &Mutex<Shared>, secrets: &[String]) {
+    let longest_secret = secrets.iter().map(String::len).max().unwrap_or(0);
     // A secret that starts within the kept part is masked whole before the cut.
-    let keep = LINE_MAX + secrets.iter().map(String::len).max().unwrap_or(0);
+    let keep = LINE_MAX + longest_secret;
     let mut line = Vec::with_capacity(256);
+    let mut dropped = false;
     let mut chunk = [0u8; 8 << 10];
-    let push = |line: &mut Vec<u8>| {
+    let push = |line: &mut Vec<u8>, dropped: &mut bool| {
         let mut text = mask(&String::from_utf8_lossy(line), secrets);
         line.clear();
-        if text.len() > LINE_MAX {
-            let mut cut = LINE_MAX;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            text.truncate(cut);
+        // Bytes were dropped: the kept ones may end in part of a secret,
+        // which masking can't see. Its end goes, wherever it is now.
+        if std::mem::take(dropped) {
+            let kept = text.len().saturating_sub(longest_secret);
+            truncate_at(&mut text, kept);
         }
+        truncate_at(&mut text, LINE_MAX);
         if text.is_empty() {
             return;
         }
@@ -67,13 +69,26 @@ pub(super) fn read_output(mut r: impl Read, shared: &Mutex<Shared>, secrets: &[S
         };
         for &b in &chunk[..n] {
             if b == b'\n' || b == b'\r' {
-                push(&mut line);
+                push(&mut line, &mut dropped);
             } else if line.len() < keep {
                 line.push(b);
+            } else {
+                dropped = true;
             }
         }
     }
-    push(&mut line);
+    push(&mut line, &mut dropped);
+}
+
+/// Cut `text` to at most `max` bytes, on a character boundary.
+fn truncate_at(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut cut = max;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
 }
 
 pub(super) const TAIL_LINES: usize = 40;
