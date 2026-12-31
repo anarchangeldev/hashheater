@@ -24,3 +24,17 @@ export function edits(loaded: unknown, edited: unknown): unknown {
   }
   return Object.keys(out).length ? out : undefined
 }
+
+/**
+ * `typed` with every emptied number put back from `saved` (the same place
+ * in it): an empty or unreadable number field is not a change. Lists are
+ * matched item by item.
+ */
+export function refill<T>(typed: T, saved: unknown): T {
+  const empty = typed == null || (typeof typed === 'number' && Number.isNaN(typed))
+  if (typeof saved === 'number') return (empty ? saved : typed) as T
+  if (Array.isArray(typed)) return typed.map((v, i) => refill(v, Array.isArray(saved) ? saved[i] : undefined)) as T
+  if (!isObject(typed)) return typed
+  const from = isObject(saved) ? saved : {}
+  return Object.fromEntries(Object.entries(typed).map(([k, v]) => [k, refill(v, from[k])])) as T
+}

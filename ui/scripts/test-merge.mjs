@@ -12,7 +12,7 @@ const src = fs.readFileSync(path.join(here, '../src/lib/merge.ts'), 'utf8')
 const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
 const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hh-merge-')), 'merge.mjs')
 fs.writeFileSync(out, js)
-const { edits, same } = await import(pathToFileURL(out).href)
+const { edits, refill, same } = await import(pathToFileURL(out).href)
 
 let n = 0
 function test(name, fn) {
@@ -43,5 +43,15 @@ test('a field the page started without', () => {
 test('same compares by value', () => {
   assert.ok(same({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] }))
   assert.ok(!same({ a: [1] }, { a: [1, 2] }))
+})
+test('an emptied number goes back to the saved one, nothing else does', () => {
+  const saved = { room: { height_m: 3, name: 'Office' }, walls: [{ area_m2: 12, behind_c: null }], sensor: 'x' }
+  const typed = { room: { height_m: null, name: '' }, walls: [{ area_m2: NaN, behind_c: null }, { area_m2: null }], sensor: null }
+  assert.deepEqual(refill(typed, saved), {
+    room: { height_m: 3, name: '' },
+    walls: [{ area_m2: 12, behind_c: null }, { area_m2: null }],
+    sensor: null,
+  })
+  assert.equal(edits(saved.room, refill({ height_m: null, name: 'Office' }, saved.room)), undefined)
 })
 console.log(`${n} tests passed`)

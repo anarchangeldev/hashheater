@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { ApiError, fromCore, getConfig, getFleetMembers, getFleetRoom, getToken, patchConfig, setToken, toCore, tokenFromApp, getWeather, patchRoom, searchPlace, type CoreConfig, type RoomDescription, type WeatherConfig, type WeatherStatus } from './api'
   import { resetSettings, saveSettings, settings, DEFAULTS, type Boundary, type BoundaryKind, type Face, type Settings, type Side } from './settings.svelte'
-  import { edits, same } from './merge'
+  import { edits, refill, same } from './merge'
 
   import RoomBox from './RoomBox.svelte'
   import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, isOpening, parseRoomPlan, resolveAreas, type ScanResult } from './room'
@@ -351,6 +351,9 @@
       } else {
         saveState = 'error'
         error = e instanceof Error ? e.message : String(e)
+        // A refused value goes back to the saved one, so it can't hold up the next edit.
+        if (e instanceof ApiError && e.status === 422) Object.assign(settings, structuredClone(loaded))
+        saveSettings()
       }
     }
   }
@@ -364,10 +367,11 @@
     // the room learned would start over.
     const number = e?.target instanceof HTMLInputElement && e.target.type === 'number' ? e.target : null
     if (number && e?.type === 'input') return
+    // An emptied number is not a change: the saved value comes back, and
+    // the other fields are saved as usual.
     if (number && number.value.trim() === '') {
-      saveState = 'error'
-      error = 'a number is missing; fill it in and it will be saved'
-      return
+      Object.assign(settings, refill($state.snapshot(settings) as Settings, loaded ?? DEFAULTS))
+      saveSettings()
     }
     timer = setTimeout(push, 400)
   }
@@ -403,7 +407,7 @@
     <div class="row">
       <label>Name <span><input maxlength="40" placeholder="e.g. Office" bind:value={settings.room_name} /></span></label>
     </div>
-    <p class="muted small">Other HashHeaters in your fleet see the name. Machines with the same room name are grouped together, count each other's heat and share 📍 corrections. People and the cat stay on each machine, so set them on every machine in the room.</p>
+    <p class="muted small">Other HashHeaters in your fleet see the name. Machines in the same room count each other's heat and share 📍 corrections. With a fleet password the room is one for all of them, people and the cat included (choose the room on the Fleet page). Without one, machines are grouped by this name, and people and the cat are set on each machine.</p>
     <label class="inline-check"><input type="checkbox" bind:checked={settings.room_away} /> This machine isn't in a heated room right now (e.g. a laptop at work)</label>
     {#if fleetRooms.length}
       <h4>Rooms in your fleet</h4>
@@ -656,7 +660,7 @@
     <section class="card" id="set-pc">
       <h3>🖥️ This PC</h3>
       <div class="row">
-        <label>PSU efficiency <span><input type="number" min="50" max="100" step="1" value={Math.round(settings.pc.psu_efficiency * 100)} oninput={(e) => settings.pc && (settings.pc.psu_efficiency = Number(e.currentTarget.value) / 100)} /> %</span></label>
+        <label>PSU efficiency <span><input type="number" min="50" max="100" step="1" value={Math.round(settings.pc.psu_efficiency * 100)} oninput={(e) => settings.pc && e.currentTarget.value.trim() && (settings.pc.psu_efficiency = Number(e.currentTarget.value) / 100)} /> %</span></label>
         <label>Rest of system <span><input type="number" min="0" max="1000" step="5" bind:value={settings.pc.rest_of_system_w} /> W</span></label>
         <label>Case airflow <span><input type="number" min="1" max="2000" step="5" bind:value={settings.pc.case_airflow_cfm} /> CFM</span></label>
       </div>
@@ -711,7 +715,8 @@
   {/if}
 
   <footer>
-    <span class={['status', saveState]}>
+    <!-- Pinned to the window: the page is long, and a save that failed must be seen where the person is. -->
+    <span class={['status', saveState]} role="status">
       {#if saveState === 'saving'}Saving…
       {:else if saveState === 'saved'}Saved ✓
       {:else if saveState === 'local'}Saved in this browser (no HashHeater core running)
@@ -789,6 +794,8 @@
   button:hover:not(:disabled) { color: var(--text); }
   button:disabled { opacity: 0.4; cursor: default; }
   .status { font-size: 0.9rem; }
+  .status:not(.idle) { position: fixed; right: 20px; bottom: 20px; z-index: 10; padding: 8px 14px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+  .status.needs-token, .status.error { border-color: var(--warn); }
   .status.saved { color: var(--ok); }
   .status.saving, .status.local { color: var(--muted); }
   .status.needs-token, .status.error { color: var(--warn); }
