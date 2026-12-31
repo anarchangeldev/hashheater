@@ -466,6 +466,7 @@ impl MinerWorkload {
         &mut self,
         mut cmd: Command,
         lease: Instant,
+        now: Instant,
         port: u16,
         path: &'static str,
         kind: MinerKind,
@@ -489,7 +490,7 @@ impl MinerWorkload {
             s.launched
         };
         self.running_cfg = Some(self.cfg.clone());
-        self.started_at = Some(Instant::now());
+        self.started_at = Some(now);
         // No watchdog, no miner: nothing else would end it when the lease runs out.
         if let Err(e) = self.spawn_watchdog(port, path, kind, launched) {
             self.stop();
@@ -611,12 +612,12 @@ impl Workload for MinerWorkload {
         self.cfg.heats()
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant, _now: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()> {
         let binary = self.cfg.binary.clone().unwrap_or_default();
         // Look at the binary afresh, not as it was at the last poll.
         self.binary_ok.retain(|(p, _, _)| *p != binary);
         let cfg = self.cfg.clone();
-        if let Some(r) = self.not_ready(&cfg, Instant::now()) {
+        if let Some(r) = self.not_ready(&cfg, now) {
             anyhow::bail!("{r}");
         }
         let mut cmd = Command::new(&binary);
@@ -626,7 +627,7 @@ impl Workload for MinerWorkload {
         }
         let kind = self.cfg.api_kind();
         let (port, path) = (self.cfg.api_port(), preset(kind).map_or("", |p| p.api_path));
-        self.launch(cmd, lease, port, path, kind)
+        self.launch(cmd, lease, now, port, path, kind)
     }
 
     fn set_intensity(&mut self, _intensity: f64) {}
@@ -656,6 +657,8 @@ impl Workload for MinerWorkload {
     }
 
     fn running(&self) -> bool {
+        // No `now` is given here: the lease is held to real time, as the
+        // watchdog that ends the miner holds it.
         let s = lock(&self.shared);
         s.child.is_some() && s.lease.is_some_and(|l| Instant::now() < l)
     }
@@ -672,9 +675,8 @@ impl Workload for MinerWorkload {
         }
     }
 
-    fn poll(&mut self, _now: Instant) {
+    fn poll(&mut self, now: Instant) {
         self.ctx = (self.source)();
-        let now = Instant::now();
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         self.learn(now);
         self.choose(now, ts);

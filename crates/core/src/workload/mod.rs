@@ -1390,20 +1390,49 @@ mod tests {
         let mut m = m.with_workload(Mode::Mining, Box::new(mining));
         m.set(Some(Mode::Mining), None, 0.0).unwrap();
 
+        let attempt = || handle.lock().unwrap().restart.as_ref().map(|r| r.attempt);
         for s in 0..=60 {
             tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
             let st = m.status();
             assert!(st.state != RunState::Running && !st.running, "{s} s: {:?}", st.state);
             assert_eq!(m.retry_at, None, "{s} s: only the lane plans its next try");
+            // What a tick tried is shown from the next tick's poll.
+            match s {
+                1..=30 => assert_eq!(attempt(), Some(1), "{s} s: the first try, and the lane waits 30 s"),
+                31.. => assert_eq!(attempt(), Some(2), "{s} s: the second try at 30 s, on the manager's clock"),
+                _ => {}
+            }
         }
 
         let restart = handle.lock().unwrap().restart.clone().expect("the failed try is shown");
         assert!(restart.reason.contains("could not start miner"), "why it failed is told here: {}", restart.reason);
-        // The lanes keep real time: within these simulated seconds only the
-        // first try happened, and the next is on the lane's own backoff.
-        assert_eq!(restart.attempt, 1, "the manager adds no tries of its own");
-        assert!((25.0..=30.0).contains(&restart.in_s), "{}", restart.in_s);
+        // The lanes go by the manager's clock: tries at 0 and 30 s, and the
+        // third waits 60 s, until 90 s.
+        assert_eq!(restart.attempt, 2, "the manager adds no tries of its own");
+        assert_eq!(restart.in_s, 30.0);
         m.set(Some(Mode::Off), None, 61.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lanes_retry_falls_due_on_the_managers_clock() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-retry-clock-{}", std::process::id()));
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining_that_cannot_start(&dir)));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+        // A workload's events reach the manager at its next tick, so each
+        // count is of the tries made one tick (one second) earlier.
+        let tries = |m: &mut WorkloadManager, s: u64| {
+            tick(m, 50.0, t0 + Duration::from_secs(s), 100.0);
+            m.take_events().iter().filter(|e| e.message.contains("didn't start")).count()
+        };
+
+        assert_eq!(tries(&mut m, 0), 0);
+        assert_eq!(tries(&mut m, 1), 1, "the first try at once");
+        let waiting: usize = (2..=30).map(|s| tries(&mut m, s)).sum();
+        assert_eq!(waiting, 0, "nothing more through 29 s: the lane waits 30 s");
+        assert_eq!(tries(&mut m, 31), 1, "the second try at 30 s, on the manager's clock");
+        m.set(Some(Mode::Off), None, 31.0).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

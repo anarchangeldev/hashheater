@@ -278,14 +278,14 @@ impl Workload for MiningWorkload {
         }
     }
 
-    fn start(&mut self, _intensity: f64, lease: Instant, _now: Instant) -> anyhow::Result<()> {
+    fn start(&mut self, _intensity: f64, lease: Instant, now: Instant) -> anyhow::Result<()> {
         self.lease = Some(lease);
         // The watcher only runs while Mining is on: look once now, so no
         // miner starts during a game.
         if !self.gate.paused() {
             let gaming = self.gaming();
             if let Some(g) = scan_once(&gaming) {
-                if let Some(GateChange::Paused(g)) = self.gate.update(Some(g), gaming.resume_after(), Instant::now()) {
+                if let Some(GateChange::Paused(g)) = self.gate.update(Some(g), gaming.resume_after(), now) {
                     self.event("workload.mining.pause", format!("Mining paused: {g} is running"));
                 }
             }
@@ -299,7 +299,7 @@ impl Workload for MiningWorkload {
         }
         // On: the lanes start in `supervise`, each when its try is due.
         self.on = true;
-        self.supervise(Instant::now(), true);
+        self.supervise(now, true);
         Ok(())
     }
 
@@ -310,7 +310,7 @@ impl Workload for MiningWorkload {
         self.main.renew(until, now);
         self.cpu.renew(until, now);
         // Called after the guard said yes: lanes that are due may start now.
-        self.supervise(Instant::now(), true);
+        self.supervise(now, true);
     }
 
     fn stop(&mut self) {
@@ -351,10 +351,9 @@ impl Workload for MiningWorkload {
         self.cpu.poll(now);
         // Mining is on: start a lane that became ready, whose profile
         // changed, or whose miner quit (with growing waits); pause for games.
-        self.supervise(Instant::now(), false);
+        self.supervise(now, false);
         let cpu_on = self.ctx.lock().map(|c| c.mining.cpu_lane.enabled).unwrap_or(false);
         let cpu_state = cpu_on.then(|| Box::new(self.cpu.handle().lock().unwrap_or_else(|e| e.into_inner()).clone()));
-        let now = Instant::now();
         let resume_after = self.gaming().resume_after();
         let paused = (self.on && self.gate.paused()).then(|| GamePaused {
             game: self.games.game().or_else(|| self.gate.game().map(str::to_string)),
