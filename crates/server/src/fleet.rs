@@ -62,6 +62,17 @@ struct Peer {
 }
 
 impl Peer {
+    /// What an announcement under its name says.
+    fn announced(&mut self, addrs: impl Iterator<Item = IpAddr>, port: u16, version: Option<&str>, id: Option<&str>) {
+        // Address records can arrive in several events; keep them all.
+        merge_addrs(&mut self.addrs, addrs);
+        self.port = port;
+        self.version = version.map(str::to_owned);
+        self.id =
+            id.filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_owned);
+        self.discovered = Some(Instant::now());
+    }
+
     /// It sent `snap` from `ip`.
     fn answered(&mut self, ip: IpAddr, snap: serde_json::Value) {
         // The live snapshot knows the version better than an
@@ -298,16 +309,12 @@ pub fn start(port: u16, name: String, service_id: &str, addrs: &[Ipv4Addr]) -> a
                     if !map.contains_key(&instance) && !make_room(&mut map) {
                         continue;
                     }
-                    let p = map.entry(instance).or_default();
-                    // Address records can arrive in several events; keep them all.
-                    merge_addrs(&mut p.addrs, info.get_addresses().iter().copied());
-                    p.port = info.get_port();
-                    p.version = info.get_property_val_str("version").map(str::to_owned);
-                    p.id = info
-                        .get_property_val_str("id")
-                        .filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-                        .map(str::to_owned);
-                    p.discovered = Some(Instant::now());
+                    map.entry(instance).or_default().announced(
+                        info.get_addresses().iter().copied(),
+                        info.get_port(),
+                        info.get_property_val_str("version"),
+                        info.get_property_val_str("id"),
+                    );
                 }
             }
         }
@@ -336,35 +343,38 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let targets: Vec<(String, Vec<IpAddr>, u16)> = match peers.read() {
-            Ok(map) => map.iter().map(|(n, p)| (n.clone(), p.addrs.clone(), p.port)).collect(),
-            Err(_) => continue,
-        };
-        // All at once: one machine that doesn't answer must not make the
-        // others look gone while the round waits for it.
-        let results: Vec<_> = std::thread::scope(|s| {
-            let asked: Vec<_> = targets
-                .iter()
-                .map(|(_, addrs, port)| {
-                    s.spawn(|| addrs.iter().find_map(|ip| Some((*ip, fetch(&agent, *ip, *port).ok()?))))
-                })
-                .collect();
-            asked.into_iter().map(|a| a.join().ok().flatten()).collect()
-        });
-        for ((name, ..), result) in targets.into_iter().zip(results) {
-            let Ok(mut map) = peers.write() else { continue };
-            let Some(p) = map.get_mut(&name) else { continue };
-            match result {
-                Some((ip, snap)) => p.answered(ip, snap),
-                None => p.error = Some("not answering".into()),
-            }
-        }
+        ask_all(&peers, &agent);
         // Forget machines that are long gone.
         if let Ok(mut map) = peers.write() {
             map.retain(|_, p| {
                 let seen = p.last_good.or(p.discovered);
                 seen.is_some_and(|t| t.elapsed() < FORGET_AFTER)
             });
+        }
+    }
+}
+
+/// One round: ask every machine for its snapshot.
+fn ask_all(peers: &RwLock<HashMap<String, Peer>>, agent: &ureq::Agent) {
+    let targets: Vec<(String, Vec<IpAddr>, u16)> = match peers.read() {
+        Ok(map) => map.iter().map(|(n, p)| (n.clone(), p.addrs.clone(), p.port)).collect(),
+        Err(_) => return,
+    };
+    // All at once: one machine that doesn't answer must not make the
+    // others look gone while the round waits for it.
+    let results: Vec<_> = std::thread::scope(|s| {
+        let asked: Vec<_> = targets
+            .iter()
+            .map(|(_, addrs, port)| s.spawn(|| addrs.iter().find_map(|ip| Some((*ip, fetch(agent, *ip, *port).ok()?)))))
+            .collect();
+        asked.into_iter().map(|a| a.join().ok().flatten()).collect()
+    });
+    for ((name, ..), result) in targets.into_iter().zip(results) {
+        let Ok(mut map) = peers.write() else { continue };
+        let Some(p) = map.get_mut(&name) else { continue };
+        match result {
+            Some((ip, snap)) => p.answered(ip, snap),
+            None => p.error = Some("not answering".into()),
         }
     }
 }
