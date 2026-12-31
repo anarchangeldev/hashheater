@@ -253,8 +253,13 @@ fn main() {
     let core_for_exit = core.clone();
     let mut builder = tauri::Builder::default();
     if !is_dev() {
-        // First of all plugins: starting the app again only shows its window.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
+        // First of all plugins: starting the app again only shows its window,
+        // and not even that when it was the computer that started it.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !starts_hidden(args, false) {
+                show_main(app);
+            }
+        }));
     }
     builder
         .plugin(tauri_plugin_updater::Builder::new().build())
