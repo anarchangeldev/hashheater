@@ -14,6 +14,8 @@
   let password = $state('')
   let passwordTouched = $state(false)
   let msg = $state('')
+  /** Why it can't be read; gone with the next answer. */
+  let unread = $state('')
   const LINK = { off: 'Off', connecting: 'Connecting…', connected: 'Connected', failed: 'Not connected' }
 
   function show(s: MqttStatus, fill: boolean) {
@@ -22,13 +24,11 @@
   }
   async function load() {
     try {
-      const first = status === null
       // What is being typed stays as typed.
-      show(await getMqtt(), first)
-      // Why it could not be read is over; why a save was refused stays.
-      if (first) msg = ''
+      show(await getMqtt(), status === null)
+      unread = ''
     } catch (e) {
-      msg = why(e)
+      unread = why(e)
     }
   }
   async function save(enabled: boolean) {
@@ -82,6 +82,7 @@
   </div>
   <p class="small" role="status">{LINK[status.link]}{#if status.error}: <span class="warn">{status.error}</span>{/if}</p>
   {/if}
+  {#if unread}<p class="warn small" role="alert">{unread}</p>{/if}
   {#if msg}<p class="warn small" role="alert">{msg}</p>{/if}
   <p class="muted small">
     The connection to the broker is not encrypted, so it only works with a broker on this machine or on your home network,
