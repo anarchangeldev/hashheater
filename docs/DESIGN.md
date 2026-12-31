@@ -137,7 +137,8 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 - 🟠 Tray icon (colour by heat output, right-click mode switch), desktop widget
 
 ### Phase 4 — Workloads & safety ← *in progress*
-- ✅ **Watchdog**: workloads die with the app; no unsupervised miner ever
+- ✅ **Watchdog**: the heat load and the miner die with the app
+  (Folding@home is its own program, see `SAFETY.md`)
   (heat load threads live in-process and hold a lease the engine renews
   every second; external workloads go through `SupervisedChild`: Job Object
   with kill-on-close on Windows, process group + `PDEATHSIG` on Linux —
@@ -150,10 +151,13 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
   `GET/POST /api/workload`; every change in the event log. After a restart
   heating is off unless "resume the last mode" is chosen; intensity is
   remembered. Later: an `auto` start (thermostat, phase 5)
-- 🔴 Mining: XMRig (CPU), GPU miners on Kryptex pool, stats
-- 🔴 Folding@home, BOINC, stats
-- 🔴 Mode switch: earn / science / pause / **auto** (rule-based, user-configurable)
-- 🟠 Game auto-pause: detection (Steam, fullscreen) + configurable list + picker from running processes
+- ✅ Mining: XMRig (CPU), GPU miners or any other program; profiles, prices,
+  switching to the most profitable one, stats
+- ✅ Folding@home through its own client, stats · 🟠 BOINC
+- ✅ Mode switch: heat / science / mining / off ·
+  🔴 **auto** (rule-based, user-configurable)
+- ✅ Mining pauses for games: game library folders + configurable list ·
+  🟠 fullscreen detection, picker from running processes
 - 🟠 "I'm gaming" hotkey / Stream Deck button: pause and resume only what we paused
 
 ### Phase 5 — Thermostat & schedule
@@ -164,7 +168,9 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 - 🟠 Open window/door detection — with "that's not true" feedback that the model learns from
 
 ### Phase 6 — Room intelligence
-- 🔴 Online calibration of the room model (RLS / Kalman), confidence in UI
+- ✅ The room model learns an offset from corrections; `hashheater
+  model-report` says how far off the estimates were ·
+  🔴 learning more than the offset, confidence in UI
 - 🟠 Two-node model (air + walls)
 - ✅ Separate boundaries instead of one base temperature: outdoors (outer
   walls + windows), unheated space (cellar/attic), heated neighbours — each
@@ -175,13 +181,15 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 - 🟠 Scan import: RoomPlan USDZ and IFC (need sample files first)
 - ✅ Machines in the same room: a room name; machines with the same name
   count each other's heat; "away" for a machine that heats no room
-- 🟠 Shared room description: take the room from another machine in the
-  same room instead of describing it twice (with fleet pairing)
+- ✅ Shared rooms: machines with one fleet password keep one description,
+  history and set of switches per room, with a main machine and a stand-in
+  (see `fleet-protocol.md`)
 - 🟠 Which room a machine is in from its location (geo / network): tricky
   when several rooms share one location, so it suggests and asks
-- 🟠 Other heat sources (space heater, radiator, people) as on/off inputs,
-  recorded with every correction so calibration isn't fooled by them
-- 🔴 Outdoor temperature from Open-Meteo (location in config)
+- ✅ Space heater, airing, people and the cat as inputs, recorded with every
+  correction so learning isn't fooled by them · 🟠 radiator
+- ✅ Outdoor temperature from Open-Meteo (off by default; the place is
+  rounded and only sent to the weather service and the own fleet)
 - 🟠 Room thermometers (USB/BLE, HA, MQTT), smart plug for real wall power
 - 🟠 Humidity: feels-like temperature, dew point, condensation warning
 - ⚪ Room heat map (multiple sensors)
@@ -193,7 +201,7 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 
 ### Phase 8 — Smart home & integrations
 - 🔴 MQTT + Home Assistant auto-discovery, HA **climate entity**
-- 🔴 Prometheus `/metrics` + example Grafana dashboard
+- ✅ Prometheus `/metrics` · 🟠 example Grafana dashboard
 - 🟠 Notifications: webhooks, ntfy, Telegram, Discord (fallback: event log)
 - 🟠 Discord Rich Presence ("🔥 Heating 380 W · folding proteins")
 - 🟢 Voice assistants via HA (Google, Alexa, Siri)
@@ -216,6 +224,7 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 
 ### Phase 12 — Fleet
 - ✅ mDNS discovery, household overview grouped by room
+- ✅ Fleet password, joining with 6 digits, encrypted links
 - 🟠 Apartment map
 - 🟢 Fleet thermostat: split the load across machines
 - ⚪ Anonymous public community stats
