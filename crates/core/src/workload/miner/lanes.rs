@@ -14,12 +14,12 @@ pub struct MiningWorkload {
     cpu: MinerWorkload,
     lease: Option<Instant>,
     /// A lane that failed to start is tried again only after this.
-    retry_at: [Option<Instant>; 2],
+    pub(super) retry_at: [Option<Instant>; 2],
     /// Mining mode wants the miners running (set by `start`, cleared by
     /// `stop`). While it is set, a miner that quits is started again.
     on: bool,
     /// Failed tries per lane since it last ran fine, and why the last one failed.
-    attempts: [u32; 2],
+    pub(super) attempts: [u32; 2],
     last_error: [Option<String>; 2],
     /// When each lane's miner last started.
     started_at: [Option<Instant>; 2],
@@ -37,10 +37,6 @@ pub(super) const LANE_RETRY_MAX: Duration = Duration::from_secs(600);
 pub(super) const RAN_FINE: Duration = Duration::from_secs(600);
 
 /// Wait before try `attempt` (1, 2, …): 30 s, 1, 2, 4, 8, 10 min.
-///
-/// A miner that quit by itself uses up two tries per restart today (the
-/// quit, then the retry that reports why it quit), so it comes back later
-/// than this list says: after about 1.5, 6 and 18 minutes.
 pub(super) fn backoff(attempt: u32) -> Duration {
     let s = 30u64.saturating_mul(1u64 << attempt.saturating_sub(1).min(5));
     Duration::from_secs(s).min(LANE_RETRY_MAX)
@@ -94,10 +90,16 @@ impl MiningWorkload {
         w.availability() == Availability::Available
     }
 
-    fn start_lane(&mut self, i: usize, lease: Instant) -> anyhow::Result<()> {
-        let w = if i == 0 { &mut self.main } else { &mut self.cpu };
-        let r = w.start(1.0, lease);
-        let now = Instant::now();
+    fn lane_mut(&mut self, i: usize) -> &mut MinerWorkload {
+        if i == 0 {
+            &mut self.main
+        } else {
+            &mut self.cpu
+        }
+    }
+
+    fn start_lane(&mut self, i: usize, lease: Instant, now: Instant) -> anyhow::Result<()> {
+        let r = self.lane_mut(i).start(1.0, lease);
         match &r {
             Ok(()) => {
                 self.retry_at[i] = None;
@@ -132,7 +134,7 @@ impl MiningWorkload {
     }
 
     /// Restart lanes that quit, pause for games; called from `poll`.
-    fn supervise(&mut self, now: Instant) {
+    pub(super) fn supervise(&mut self, now: Instant) {
         let gaming = self.ctx.lock().map(|c| c.mining.gaming.clone()).unwrap_or_default();
         // Look at running programs only while Mining is on.
         self.games.want(if self.on { Some(&gaming) } else { None });
@@ -161,8 +163,13 @@ impl MiningWorkload {
             let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
             if self.was_started[i] && !started {
                 self.was_started[i] = false;
-                if self.on && !self.gate.paused() {
+                // Only a miner that ended by itself is a failed try. One
+                // stopped here for another profile is started again below,
+                // at once.
+                let ended = self.lane_mut(i).take_exit();
+                if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
                     self.attempts[i] = self.attempts[i].saturating_add(1);
+                    self.last_error[i] = Some(why);
                     let wait = backoff(self.attempts[i]);
                     self.retry_at[i] = Some(now + wait);
                     self.event(
@@ -184,7 +191,7 @@ impl MiningWorkload {
             let w = self.lanes()[i];
             if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
                 let first = self.attempts[i] == 0;
-                if let Err(e) = self.start_lane(i, lease) {
+                if let Err(e) = self.start_lane(i, lease, now) {
                     if !first || self.attempts[i] > 1 {
                         let wait = self.retry_at[i].map_or(0, |t| t.saturating_duration_since(now).as_secs());
                         self.event(
@@ -259,7 +266,7 @@ impl Workload for MiningWorkload {
             if !Self::ready(self.lanes()[i]) {
                 continue;
             }
-            match self.start_lane(i, lease) {
+            match self.start_lane(i, lease, Instant::now()) {
                 Ok(()) => any = true,
                 Err(e) => {
                     first_err.get_or_insert(e);

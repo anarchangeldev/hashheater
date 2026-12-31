@@ -184,6 +184,13 @@ impl MinerProfile {
         }
     }
 
+    /// Whether `other` would start the same process as this profile.
+    pub(super) fn starts_like(&self, other: &Self) -> bool {
+        let started_with = |p: &Self| (p.id.clone(), p.miner, p.binary.clone(), p.args(), p.api_port(), p.api_kind());
+
+        started_with(self) == started_with(other)
+    }
+
     pub fn api_port(&self) -> u16 {
         self.api_port.or_else(|| preset(self.api_kind()).map(|p| p.api_port)).unwrap_or(0)
     }

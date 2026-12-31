@@ -46,6 +46,8 @@ pub(super) struct Shared {
     /// Why the miner ended on its own (exit code + last output line).
     pub(super) exited: Option<String>,
     pub(super) tail: VecDeque<String>,
+    /// Counts the miners started; a watchdog ends when it is no longer its own.
+    launched: u64,
 }
 
 pub(super) fn lock(s: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -83,10 +85,18 @@ pub struct MinerWorkload {
     scripts: ScriptFeed,
     state: MiningHandle,
     pub(super) shared: Arc<Mutex<Shared>>,
+    /// Held by this and by every live watchdog thread.
+    pub(super) watchdogs: Arc<()>,
     events: Vec<WorkloadEvent>,
 }
 
 impl MinerWorkload {
+    /// Why the miner ended by itself, told once. `None` when it runs, never
+    /// ran, or was stopped from here.
+    pub(super) fn take_exit(&mut self) -> Option<String> {
+        lock(&self.shared).exited.take()
+    }
+
     /// `source` gives the current settings (read on every poll, so changes
     /// apply without a restart of HashHeater).
     pub fn new(source: MiningSource) -> Self {
@@ -105,6 +115,7 @@ impl MinerWorkload {
             scripts: ScriptFeed::default(),
             state: MiningHandle::default(),
             shared: Arc::default(),
+            watchdogs: Arc::default(),
             events: Vec::new(),
         };
         w.choose(Instant::now(), 0.0);
@@ -323,15 +334,18 @@ impl MinerWorkload {
             s.exited = None;
         }
         self.spawn_readers(&mut child);
-        {
+        let launched = {
             let mut s = lock(&self.shared);
             s.lease = Some(lease);
             s.child = Some(child);
-        }
+            s.launched += 1;
+
+            s.launched
+        };
         self.running_cfg = Some(self.cfg.clone());
         self.started_at = Some(Instant::now());
         // No watchdog, no miner: nothing else would end it when the lease runs out.
-        if let Err(e) = self.spawn_watchdog(port, path, kind) {
+        if let Err(e) = self.spawn_watchdog(port, path, kind, launched) {
             self.stop();
             anyhow::bail!("could not watch the miner: {e}");
         }
@@ -376,9 +390,11 @@ impl MinerWorkload {
 
     /// Watchdog: kills the miner when the lease runs out (even if the engine
     /// hangs), notices when it quits, and reads its API.
-    fn spawn_watchdog(&self, port: u16, path: &'static str, kind: MinerKind) -> std::io::Result<()> {
+    fn spawn_watchdog(&self, port: u16, path: &'static str, kind: MinerKind, launched: u64) -> std::io::Result<()> {
         let shared = Arc::clone(&self.shared);
+        let alive = Arc::clone(&self.watchdogs);
         let watchdog = std::thread::Builder::new().name("miner-watchdog".into()).spawn(move || {
+            let _alive = alive;
             let mut next_api = Instant::now() + Duration::from_secs(3);
             loop {
                 std::thread::sleep(Duration::from_millis(250));
@@ -386,6 +402,10 @@ impl MinerWorkload {
                     let mut guard = lock(&shared);
                     let s = &mut *guard;
                     let now = Instant::now();
+                    // Another miner was started meanwhile: it has its own watchdog.
+                    if s.launched != launched {
+                        return;
+                    }
                     let Some(child) = s.child.as_mut() else { return };
                     if s.lease.is_none_or(|l| now >= l) {
                         child.kill();
@@ -474,13 +494,6 @@ impl Workload for MinerWorkload {
     }
 
     fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
-        if let Some(why) = lock(&self.shared).exited.take() {
-            // It quit by itself last time: don't loop restarting a broken
-            // setup. The manager shows this; changing mode tries again.
-            if !why.starts_with("lease") {
-                anyhow::bail!("{why}");
-            }
-        }
         if let Some((reason, _)) = self.cfg.missing() {
             anyhow::bail!("{reason}");
         }
@@ -550,10 +563,13 @@ impl Workload for MinerWorkload {
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         self.learn(now);
         self.choose(now, ts);
-        // Another profile chosen, or its settings changed under the running
-        // miner: stop it; the manager starts the chosen one on its next tick.
-        if self.started() && self.running_cfg.as_ref().is_some_and(|c| *c != self.cfg) {
-            self.stop();
+        // Another profile chosen, or what the running miner was started
+        // with changed: stop it, and it is started again at once. A new name
+        // or expected hashrate is no reason to.
+        match &self.running_cfg {
+            Some(running) if self.started() && !running.starts_like(&self.cfg) => self.stop(),
+            Some(_) if self.started() => self.running_cfg = Some(self.cfg.clone()),
+            _ => {}
         }
     }
 

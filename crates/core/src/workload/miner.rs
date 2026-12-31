@@ -346,8 +346,8 @@ mod tests {
         assert!(l.args().contains(&"krxABC123.pc".to_string()));
     }
 
-    /// A custom "miner" that is a shell command, as one mining workload.
-    fn shell_mining(script: &str, gaming: super::super::gaming::GamePause) -> MiningWorkload {
+    /// The setup of a custom "miner" that is a shell command.
+    fn shell_context(script: &str, gaming: super::super::gaming::GamePause) -> MiningContext {
         #[cfg(windows)]
         let (bin, args) = (
             PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\cmd.exe"),
@@ -362,11 +362,17 @@ mod tests {
             extra_args: args,
             ..Default::default()
         };
-        let ctx = MiningContext {
+        MiningContext {
             mining: MiningConfig { selected: Some("sh".into()), profiles: vec![p], gaming, ..Default::default() },
             price_per_kwh: 5.5,
             currency: "CZK".into(),
-        };
+        }
+    }
+
+    /// A custom "miner" that is a shell command, as one mining workload.
+    fn shell_mining(script: &str, gaming: super::super::gaming::GamePause) -> MiningWorkload {
+        let ctx = shell_context(script, gaming);
+
         MiningWorkload::new(Box::new(move || ctx.clone()))
     }
 
@@ -400,6 +406,80 @@ mod tests {
         assert!(!w.started());
         w.poll();
         assert!(w.handle().lock().unwrap().restart.is_none());
+    }
+
+    /// Wait (really, but briefly) until the lane's miner has ended.
+    fn until_ended(w: &MiningWorkload) {
+        let t = Instant::now();
+        while w.lanes()[0].started() {
+            assert!(t.elapsed() < Duration::from_secs(5), "the stand-in miner should have ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_miner_that_keeps_quitting_is_tried_again_after_30_60_and_120_seconds() {
+        let mut w = shell_mining("exit 3", no_games());
+        w.poll();
+        let mut now = Instant::now();
+        w.start(1.0, now + Duration::from_secs(3600)).unwrap();
+
+        for (attempt, wait_s) in [(1, 30), (2, 60), (3, 120)] {
+            until_ended(&w);
+            w.supervise(now);
+            let wait = w.retry_at[0].expect("a retry is planned").saturating_duration_since(now);
+            assert_eq!((w.attempts[0], wait.as_secs()), (attempt, wait_s));
+
+            now += wait - Duration::from_secs(1);
+            w.supervise(now);
+            assert!(w.retry_at[0].is_some(), "not before its time (try {attempt})");
+
+            now += Duration::from_secs(2);
+            w.supervise(now);
+            assert!(w.retry_at[0].is_none(), "started again when the wait was over (try {attempt})");
+        }
+    }
+
+    #[test]
+    fn editing_or_switching_a_profile_is_not_a_crash() {
+        #[cfg(windows)]
+        let long = "ping -n 30 127.0.0.1 >NUL";
+        #[cfg(unix)]
+        let long = "sleep 30";
+        let setup = Arc::new(Mutex::new(shell_context(long, no_games())));
+        let source = setup.clone();
+        let mut w = MiningWorkload::new(Box::new(move || source.lock().unwrap().clone()));
+        w.poll();
+        w.start(1.0, Instant::now() + Duration::from_secs(3600)).unwrap();
+        let restarts =
+            |w: &mut MiningWorkload| w.take_events().iter().filter(|e| e.kind == "workload.mining.restart").count();
+
+        // A new name starts nothing: the same miner goes on.
+        setup.lock().unwrap().mining.profiles[0].name = "Renamed".into();
+        w.poll();
+        assert!(w.lanes()[0].started());
+        assert_eq!((w.attempts[0], w.retry_at[0], restarts(&mut w)), (0, None, 0));
+
+        // Other arguments need another process: at once, and not as a failed try.
+        setup.lock().unwrap().mining.profiles[0].extra_args.push("# changed".into());
+        w.poll();
+        assert!(w.lanes()[0].started(), "started again in the same poll");
+        assert_eq!((w.attempts[0], w.retry_at[0], restarts(&mut w)), (0, None, 0));
+        w.stop();
+    }
+
+    #[test]
+    fn a_miner_started_again_at_once_has_one_watchdog() {
+        let mut w = single(cfg(MinerKind::Xmrig));
+        let lease = Instant::now() + Duration::from_secs(30);
+        w.launch(long_running(), lease, 1, "/", MinerKind::Xmrig).unwrap();
+
+        w.stop();
+        w.launch(long_running(), lease, 1, "/", MinerKind::Xmrig).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+
+        assert_eq!(Arc::strong_count(&w.watchdogs) - 1, 1, "the first miner's watchdog is gone");
+        w.stop();
     }
 
     #[test]
@@ -592,7 +672,7 @@ mod tests {
         let t = Instant::now();
         w.stop();
         assert!(!w.started() && t.elapsed() < Duration::from_secs(5));
-        // A miner that quits by itself: start() reports why once.
+        // A miner that quits by itself: why is told once.
         #[cfg(windows)]
         let quick = {
             let mut c = Command::new("cmd");
@@ -613,8 +693,9 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(200));
         assert!(w.output_tail().iter().all(|l| !l.contains("WALLETADDR123")), "{:?}", w.output_tail());
-        let err = w.start(1.0, Instant::now() + Duration::from_secs(5)).unwrap_err().to_string();
-        assert!(err.contains("miner quit") && !err.contains("WALLETADDR123"), "{err}");
+        let why = w.take_exit().expect("it ended by itself");
+        assert!(why.contains("miner quit") && !why.contains("WALLETADDR123"), "{why}");
+        assert_eq!(w.take_exit(), None, "told once");
     }
 
     /// The watchdog reads the miner's API and stats() shows it.
