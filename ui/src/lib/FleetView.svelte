@@ -263,7 +263,8 @@
       </h3>
     {/if}
     <section class="grid">
-      {#each room.members as { m, i } (m.name)}
+      <!-- Not by name: two computers can have the same one. -->
+      {#each room.members as { m, i } (i)}
         <article class={['card', 'member', { offline: !m.online && !connecting(m) }]}>
           <div class="head">
             <span class={['dot', { on: m.online }]}></span>
