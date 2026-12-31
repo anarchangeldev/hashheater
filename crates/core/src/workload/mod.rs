@@ -376,6 +376,15 @@ pub struct WorkloadStatus {
     pub adjustable: bool,
 }
 
+impl WorkloadStatus {
+    /// For another machine: why a program didn't start can quote what it printed.
+    pub fn redact_for_network(&mut self) {
+        if let Some(stopped) = self.stopped.as_mut().filter(|s| s.reason.starts_with(FAILED_TO_START)) {
+            stopped.reason = FAILED_TO_START.into();
+        }
+    }
+}
+
 impl Default for WorkloadStatus {
     fn default() -> Self {
         Self {

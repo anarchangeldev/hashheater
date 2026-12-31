@@ -7,6 +7,7 @@
 
 use crate::config::Config;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 #[derive(Debug)]
@@ -32,11 +33,13 @@ pub struct Settings {
     live: Arc<RwLock<Config>>,
     /// `None`: kept in memory only (simulated runs, tests).
     path: Option<PathBuf>,
+    /// The file is behind what is live. Changed under the lock of `live` only.
+    unsaved: Arc<AtomicBool>,
 }
 
 impl Settings {
     pub fn new(config: Config, path: Option<PathBuf>) -> Self {
-        Self { live: Arc::new(RwLock::new(config)), path }
+        Self { live: Arc::new(RwLock::new(config)), path, unsaved: Default::default() }
     }
 
     /// From `path` (the defaults when there is no file yet), and the parts
@@ -66,19 +69,21 @@ impl Settings {
     }
 
     /// Change the settings. `edit` gets a copy of the current ones and may
-    /// refuse; an unchanged copy is not written.
+    /// refuse; an unchanged copy is not written, unless the last try failed.
     pub fn change<T>(&self, edit: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, ChangeError> {
         let mut live = self.live.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = live.clone();
         let out = edit(&mut next).map_err(ChangeError::Invalid)?;
-        if next == *live {
+        if next == *live && !self.unsaved.load(Ordering::Relaxed) {
             return Ok(out);
         }
 
         next.validate().map_err(ChangeError::Invalid)?;
         *live = next;
         if let Some(path) = &self.path {
-            live.save(path).map_err(|e| ChangeError::NotSaved(e.to_string()))?;
+            let saved = live.save(path);
+            self.unsaved.store(saved.is_err(), Ordering::Relaxed);
+            saved.map_err(|e| ChangeError::NotSaved(e.to_string()))?;
         }
 
         Ok(out)
@@ -149,6 +154,45 @@ mod tests {
 
         assert!(matches!(result, Err(ChangeError::NotSaved(_))));
         assert_eq!(s.read(|c| c.room.target_c), 21.5);
+    }
+
+    #[test]
+    fn saving_the_same_again_after_a_failure_writes_it() {
+        let dir = temp_dir("again");
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let s = Settings::new(Config::default(), Some(blocked.join("config.json")));
+        let save = || s.set(|c| c.room.target_c = 21.5);
+
+        assert!(matches!((save(), save()), (Err(ChangeError::NotSaved(_)), Err(ChangeError::NotSaved(_)))));
+        std::fs::remove_file(&blocked).unwrap();
+        save().unwrap();
+
+        assert_eq!(in_dir(&blocked).read(|c| c.room.target_c), 21.5);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_kept_aside_does_not_stop_the_start() {
+        let dir = temp_dir("aside");
+        std::fs::write(dir.join("config.json"), r#"{"room":{"target_c":99}}"#).unwrap();
+        std::fs::create_dir(dir.join("config.unrepaired.json")).unwrap();
+
+        let (_, reset) = Settings::load(Some(dir.join("config.json"))).unwrap();
+
+        assert_eq!(reset, ["room"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_file_kept_aside_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("private");
+        std::fs::write(dir.join("config.json"), r#"{"room":{"target_c":99}}"#).unwrap();
+
+        in_dir(&dir);
+
+        let kept = std::fs::metadata(dir.join("config.unrepaired.json")).unwrap();
+        assert_eq!(kept.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

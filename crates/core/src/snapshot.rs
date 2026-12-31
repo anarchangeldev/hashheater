@@ -128,8 +128,6 @@ pub struct Snapshot {
     pub network_base_c: f64,
 }
 
-use crate::workload::FAILED_TO_START;
-
 impl Snapshot {
     /// The copy served to other machines (fleet peers on the LAN): who is
     /// in the room stays on this machine.
@@ -147,10 +145,7 @@ impl Snapshot {
         }
         s.room.base_c = s.network_base_c;
         s.room.learned = None;
-        // Why a program didn't start can quote what it printed.
-        if let Some(stopped) = s.workload.stopped.as_mut().filter(|st| st.reason.starts_with(FAILED_TO_START)) {
-            stopped.reason = FAILED_TO_START.into();
-        }
+        s.workload.redact_for_network();
         s
     }
 

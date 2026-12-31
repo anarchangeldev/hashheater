@@ -128,9 +128,9 @@ pub(crate) struct WorkloadChange {
     intensity_pct: Option<f64>,
 }
 
-pub(crate) async fn workload_status(State(st): State<AppState>) -> Response {
+pub(crate) async fn workload_status(State(st): State<AppState>, caller: Caller) -> Response {
     match st.workload.lock() {
-        Ok(w) => Json(w.status()).into_response(),
+        Ok(w) => caller.json(w.status()),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

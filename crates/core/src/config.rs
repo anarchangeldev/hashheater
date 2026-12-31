@@ -498,7 +498,8 @@ impl Config {
         let mut config: Self = serde_json::from_str(&text)?;
         let reset = config.repair();
         if !reset.is_empty() {
-            std::fs::copy(path, path.with_extension("unrepaired.json"))?;
+            // Only a copy to look at: without one HashHeater starts all the same.
+            let _ = write_private(&path.with_extension("unrepaired.json"), text.as_bytes());
         }
 
         Ok((config, reset))

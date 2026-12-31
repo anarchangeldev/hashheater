@@ -13,6 +13,7 @@ use hashheater_core::config::Config;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::Event;
 use hashheater_core::workload::miner::{MiningConfig, MiningState};
+use hashheater_core::workload::WorkloadStatus;
 use serde::Serialize;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -78,6 +79,14 @@ impl Shown for Config {
 impl Shown for MiningConfig {
     fn for_others(self) -> Self {
         self.redacted()
+    }
+}
+
+impl Shown for WorkloadStatus {
+    fn for_others(mut self) -> Self {
+        self.redact_for_network();
+
+        self
     }
 }
 

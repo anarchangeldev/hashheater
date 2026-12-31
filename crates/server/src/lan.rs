@@ -616,6 +616,9 @@ impl FleetControl {
         // Asked before the lock, as in `status`.
         let here = if wanted { home_addrs() } else { Vec::new() };
         let Ok(mut i) = self.inner.lock() else { return };
+        if i.wanted && !wanted {
+            return; // turned on just now, and whoever did that comes here next
+        }
         let here = if i.wanted { here } else { Vec::new() };
         // An approval of an unidentified network lasts only while we're on it.
         let nets: Vec<String> = here.iter().map(|a| a.network.clone()).collect();
