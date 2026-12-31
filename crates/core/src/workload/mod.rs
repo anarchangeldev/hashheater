@@ -662,18 +662,37 @@ impl WorkloadManager {
         ts: f64,
     ) {
         self.limits = cfg.guard;
+        self.poll_all(cfg);
+        self.resume_or_give_up(now);
+        self.update_blocked(devices);
+        let dt = self.check_guard(devices, now);
+        self.stop_strays();
+        if !self.start_or_renew(heat_w, now, ts) {
+            return;
+        }
+        self.track_heat(devices, heat_w, dt);
+    }
+
+    /// Hand every workload the settings and let it look around.
+    fn poll_all(&mut self, cfg: &WorkloadConfig) {
         for (_, w) in self.slots.iter_mut() {
             w.configure(cfg);
             w.poll();
             self.events.extend(w.take_events());
         }
+    }
+
+    fn resume_or_give_up(&mut self, now: Instant) {
         self.try_resume();
         // Resuming is for the start: work must not begin by itself hours
         // later, when what was missing turns up.
         if self.pending_resume.is_some() && now > *self.resume_until.get_or_insert(now + RESUME_WITHIN) {
             self.pending_resume = None;
         }
-        // Can each mode run here at all? Known even while off, so UIs can say so.
+    }
+
+    /// Can each mode run here at all? Known even while off, so UIs can say so.
+    fn update_blocked(&mut self, devices: &[DeviceSample]) {
         self.blocked = self
             .slots
             .iter()
@@ -682,6 +701,10 @@ impl WorkloadManager {
                 Some((*m, Blocked { code: guard::missing_code(k), message: guard::missing_message(k) }))
             })
             .collect();
+    }
+
+    /// Run the guard and tell of its changes. Returns the seconds since the last tick.
+    fn check_guard(&mut self, devices: &[DeviceSample], now: Instant) -> f64 {
         let age = self.last_tick.map(|t| now.saturating_duration_since(t)).unwrap_or_default();
         let dt = age.as_secs_f64().max(0.0);
         self.last_tick = Some(now);
@@ -711,8 +734,11 @@ impl WorkloadManager {
                 }
             }
         }
+        dt
+    }
 
-        // Only the current mode's workload may run.
+    /// Only the current mode's workload may run.
+    fn stop_strays(&mut self) {
         let mode = self.mode;
         let mut strays = Vec::new();
         for (m, w) in self.slots.iter_mut() {
@@ -724,7 +750,12 @@ impl WorkloadManager {
         for label in strays {
             self.event(Level::Warning, "workload.stop", format!("{label} stopped: not the current mode"));
         }
+    }
 
+    /// Start, renew or stop the current mode's workload as the guard
+    /// allows. False when the mode has no workload (the tick ends there).
+    fn start_or_renew(&mut self, heat_w: Option<Reading>, now: Instant, ts: f64) -> bool {
+        let mode = self.mode;
         let lease = now + std::time::Duration::from_secs_f64(self.limits.stale_after_s);
         let want = mode != Mode::Off && self.guard_state.is_ok();
         let intensity = self.intensity;
@@ -732,7 +763,7 @@ impl WorkloadManager {
         let idle_known = self.baseline_w.is_some() || heat_w.is_none();
         if want {
             let may_start = idle_known && self.retry_at.is_none_or(|at| now >= at);
-            let Some(w) = self.slot_mut(mode) else { return };
+            let Some(w) = self.slot_mut(mode) else { return false };
             if w.started() {
                 w.set_intensity(intensity);
                 w.renew(lease);
@@ -770,9 +801,12 @@ impl WorkloadManager {
                 _ => RunState::Paused,
             };
         }
+        true
+    }
 
-        // Added heat = heat now − heat while idle. While the work waits, any
-        // extra heat is someone else's (a game's): neither ours nor idle.
+    /// Added heat = heat now − heat while idle. While the work waits, any
+    /// extra heat is someone else's (a game's): neither ours nor idle.
+    fn track_heat(&mut self, devices: &[DeviceSample], heat_w: Option<Reading>, dt: f64) {
         let running = self.slots.iter().any(|(_, w)| w.running());
         match (heat_w, self.any_started()) {
             (Some(h), false) => {
@@ -788,7 +822,7 @@ impl WorkloadManager {
             }
             (None, _) => self.added_w = None,
         }
-        let shown = if mode == Mode::Off { Mode::Heat } else { mode };
+        let shown = if self.mode == Mode::Off { Mode::Heat } else { self.mode };
         self.hint_max_w = self.slot(shown).and_then(|w| w.power_hint_w(devices, 1.0));
     }
 
