@@ -12,7 +12,7 @@
     type MiningState,
     type Revenue,
   } from './api'
-  import { edits } from './merge'
+  import { edits, refill } from './merge'
   import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
   import Hashrate from './Hashrate.svelte'
@@ -165,6 +165,9 @@
 
   async function save() {
     if (!cfg) return
+    // An emptied number is not a change here; in a profile it means "not known".
+    const { profiles: _, ...rest } = $state.snapshot(cfg)
+    Object.assign(cfg, refill(rest, loaded))
     const clean: MiningConfig = {
       ...$state.snapshot(cfg),
       profiles: cfg.profiles.map((p) => ({

@@ -48,7 +48,7 @@ impl Engine {
             let resumed = self
                 .store
                 .as_ref()
-                .and_then(|st| st.sessions(1).ok())
+                .and_then(|st| st.sessions(None, 1).ok())
                 .and_then(|mut v| v.pop())
                 .filter(|s| same(s) && s.last >= ts - SESSION_RESUME_S);
             self.session = Some(resumed.unwrap_or_else(|| WorkSession {

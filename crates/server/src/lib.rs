@@ -170,6 +170,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/history", get(history))
         .route("/api/events", get(events))
         .route("/api/sessions", get(sessions))
+        .route("/api/sessions/totals", get(session_totals))
         .route("/api/weather", get(weather_status))
         .route("/metrics", get(metrics));
 
@@ -609,6 +610,7 @@ mod tests {
             "/api/events",
             "/api/weather",
             "/api/sessions",
+            "/api/sessions/totals?mode=mining",
             "/metrics",
         ];
         for route in routes {

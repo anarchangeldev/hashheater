@@ -47,6 +47,7 @@ pub(crate) async fn weather_status(State(st): State<AppState>, _: OnlyHere) -> R
 
 #[derive(Deserialize)]
 pub(crate) struct SessionsQuery {
+    mode: Option<String>,
     limit: Option<usize>,
 }
 
@@ -54,10 +55,29 @@ pub(crate) struct SessionsQuery {
 pub(crate) async fn sessions(State(st): State<AppState>, Query(q): Query<SessionsQuery>) -> Response {
     let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
     let limit = q.limit.unwrap_or(500).min(5000);
-    let result =
-        tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.sessions(limit)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        store.lock().map_err(|_| anyhow::anyhow!("lock"))?.sessions(q.mode.as_deref(), limit)
+    })
+    .await;
     match result {
         Ok(Ok(s)) => Json(s).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TotalsQuery {
+    mode: String,
+}
+
+/// Everything ever done in one mode, per currency.
+pub(crate) async fn session_totals(State(st): State<AppState>, Query(q): Query<TotalsQuery>) -> Response {
+    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
+    let result =
+        tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.work_totals(&q.mode))
+            .await;
+    match result {
+        Ok(Ok(t)) => Json(t).into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }

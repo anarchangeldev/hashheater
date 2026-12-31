@@ -1143,7 +1143,7 @@ mod tests {
             e.mining.lock().unwrap().currency = currency.into();
             e.track_session(&mining, 1.0, ts, Instant::now());
         }
-        let sessions = e.store.as_ref().unwrap().sessions(10).unwrap();
+        let sessions = e.store.as_ref().unwrap().sessions(None, 10).unwrap();
         let currencies: Vec<_> = sessions.iter().map(|s| (s.start, s.currency.as_deref())).collect();
         assert_eq!(currencies, [(1002, Some("EUR")), (1000, Some("CZK"))]);
     }

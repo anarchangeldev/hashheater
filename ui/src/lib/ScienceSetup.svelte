@@ -130,18 +130,18 @@
   const devices = $derived<FoldDevices>(core?.workload?.folding?.devices ?? 'client')
   const hasGpu = $derived(fd?.gpus.some((g) => g.supported) ?? false)
   let devMsg = $state('')
-  async function setDevices(d: FoldDevices) {
+  /** The menu shows what is saved, also when saving failed. */
+  async function setDevices(menu: HTMLSelectElement) {
     if (!core?.workload) return
+    const d = menu.value as FoldDevices
     devMsg = ''
-    if (!getToken()) {
-      devMsg = 'Add the API token in Settings first.'
-      return
-    }
     try {
+      if (!getToken()) throw new Error('Add the API token in Settings first.')
       core = await patchConfig({ workload: { folding: { devices: d } } })
       devMsg = d === 'client' ? 'Saved.' : 'Saved — the client follows within a few seconds while Science is on.'
     } catch (e) {
-      devMsg = e instanceof ApiError ? e.message : String(e)
+      menu.value = devices
+      devMsg = e instanceof Error ? e.message : String(e)
     }
   }
 
@@ -255,7 +255,7 @@
           <li><span>Version</span><b>{fd.version || '—'}</b></li>
           <li>
             <span>Fold on</span>
-            <select value={devices} disabled={!core} onchange={(e) => setDevices(e.currentTarget.value as FoldDevices)}>
+            <select value={devices} disabled={!core} onchange={(e) => setDevices(e.currentTarget)}>
               <option value="client">as set in the Folding@home web control</option>
               <option value="auto">everything this machine has{hasGpu ? ' (CPU + GPU)' : ' (CPU)'}</option>
               {#if hasGpu}<option value="gpu">graphics card only</option>{/if}

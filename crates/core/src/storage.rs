@@ -70,6 +70,18 @@ pub struct WorkSession {
     pub currency: Option<String>,
 }
 
+/// All sessions of one mode added up, per currency: crowns and euros don't mix.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkTotals {
+    pub currency: Option<String>,
+    pub sessions: i64,
+    pub seconds: f64,
+    pub energy_kwh: f64,
+    pub revenue: f64,
+    pub cost: f64,
+    pub btc: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
@@ -254,13 +266,13 @@ impl Store {
         }
     }
 
-    /// The newest work sessions first.
-    pub fn sessions(&self, limit: usize) -> anyhow::Result<Vec<WorkSession>> {
+    /// The newest work sessions first, of one mode or of all.
+    pub fn sessions(&self, mode: Option<&str>, limit: usize) -> anyhow::Result<Vec<WorkSession>> {
         let mut st = self.conn.prepare_cached(
             "SELECT id, mode, label, start, last, seconds, energy_kwh, revenue, cost, btc, currency
-             FROM work_sessions ORDER BY start DESC, id DESC LIMIT ?1",
+             FROM work_sessions WHERE ?1 IS NULL OR mode = ?1 ORDER BY start DESC, id DESC LIMIT ?2",
         )?;
-        let rows = st.query_map(params![limit as i64], |r| {
+        let rows = st.query_map(params![mode, limit as i64], |r| {
             Ok(WorkSession {
                 id: Some(r.get(0)?),
                 mode: r.get(1)?,
@@ -275,6 +287,27 @@ impl Store {
                 currency: r.get(10)?,
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Everything ever done in a mode, the currency used last first.
+    pub fn work_totals(&self, mode: &str) -> anyhow::Result<Vec<WorkTotals>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT currency, COUNT(*), TOTAL(seconds), TOTAL(energy_kwh), TOTAL(revenue), TOTAL(cost), TOTAL(btc)
+             FROM work_sessions WHERE mode = ?1 GROUP BY currency ORDER BY MAX(start) DESC",
+        )?;
+        let rows = st.query_map(params![mode], |r| {
+            Ok(WorkTotals {
+                currency: r.get(0)?,
+                sessions: r.get(1)?,
+                seconds: r.get(2)?,
+                energy_kwh: r.get(3)?,
+                revenue: r.get(4)?,
+                cost: r.get(5)?,
+                btc: r.get(6)?,
+            })
+        })?;
+
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -394,9 +427,40 @@ mod tests {
         other.id = None;
         other.start = 500;
         st.save_session(&other).unwrap();
-        let all = st.sessions(10).unwrap();
+        let all = st.sessions(None, 10).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].start, 500, "newest first");
         assert_eq!((all[1].last, all[1].seconds, all[1].revenue), (160, 60.0, Some(0.03)));
+    }
+
+    #[test]
+    fn work_totals_cover_every_session_of_a_mode() {
+        let mut st = Store::open_in_memory().unwrap();
+        let mut save = |mode: &str, start: i64, currency: Option<&str>| {
+            let s = WorkSession {
+                id: None,
+                mode: mode.into(),
+                label: "x".into(),
+                start,
+                last: start + 60,
+                seconds: 60.0,
+                energy_kwh: 0.5,
+                revenue: currency.map(|_| 2.0),
+                cost: None,
+                btc: None,
+                currency: currency.map(Into::into),
+            };
+            st.save_session(&s).unwrap();
+        };
+        save("mining", 1, Some("EUR"));
+        (2..12).for_each(|t| save("mining", t, Some("CZK")));
+        save("heat", 20, None);
+
+        let mining = st.work_totals("mining").unwrap();
+        let of: Vec<_> = mining.iter().map(|t| (t.currency.as_deref(), t.sessions, t.revenue, t.cost)).collect();
+        assert_eq!(of, [(Some("CZK"), 10, 20.0, 0.0), (Some("EUR"), 1, 2.0, 0.0)]);
+        assert_eq!(st.work_totals("heat").unwrap()[0].seconds, 60.0);
+        assert!(st.work_totals("science").unwrap().is_empty());
+        assert_eq!(st.sessions(Some("heat"), 5).unwrap().len(), 1, "not crowded out by newer mining");
     }
 }

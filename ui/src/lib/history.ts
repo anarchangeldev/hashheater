@@ -17,6 +17,17 @@ export interface Session {
   currency: string | null
 }
 
+/** Everything ever done in a mode in one currency, as `GET /api/sessions/totals` gives it. */
+export interface CurrencyTotals {
+  currency: string | null
+  sessions: number
+  seconds: number
+  energy_kwh: number
+  revenue: number
+  cost: number
+  btc: number
+}
+
 export interface Totals {
   seconds: number
   kwh: number
@@ -32,13 +43,16 @@ export interface Day extends Totals {
   sessions: number
 }
 
-/** The currency money is added up in: the newest one. Sessions come newest first. */
-export const currencyOf = (all: Session[]) => all.find((s) => s.currency)?.currency ?? ''
+/** The currency money is added up in: the newest one. Both lists come newest first. */
+export const currencyOf = (all: { currency: string | null }[]) => all.find((s) => s.currency)?.currency ?? ''
 
-/** Adds up `share` (0–1) of each session. Money in another currency is left out. */
-function add(parts: { s: Session; share: number }[], currency: string): Totals {
-  const sum = (f: (s: Session) => number | null) => parts.reduce((a, { s, share }) => a + (f(s) ?? 0) * share, 0)
-  const money = (s: Session) => (s.currency ?? currency) === currency
+/** What is added up: a session, or many of them already. */
+type Part = Omit<CurrencyTotals, 'sessions' | 'revenue' | 'cost' | 'btc'> & Pick<Session, 'revenue' | 'cost' | 'btc'>
+
+/** Adds up `share` (0–1) of each part. Money in another currency is left out. */
+function add(parts: { s: Part; share: number }[], currency: string): Totals {
+  const sum = (f: (s: Part) => number | null) => parts.reduce((a, { s, share }) => a + (f(s) ?? 0) * share, 0)
+  const money = (s: Part) => (s.currency ?? currency) === currency
   return {
     seconds: sum((s) => s.seconds),
     kwh: sum((s) => s.energy_kwh),
@@ -48,7 +62,7 @@ function add(parts: { s: Session; share: number }[], currency: string): Totals {
   }
 }
 
-export const totals = (all: Session[]) => add(all.map((s) => ({ s, share: 1 })), currencyOf(all))
+export const totals = (all: Part[]) => add(all.map((s) => ({ s, share: 1 })), currencyOf(all))
 
 const midnight = (ts: number, plusDays = 0) => {
   const d = new Date(ts * 1000)

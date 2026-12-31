@@ -1,18 +1,23 @@
 <script lang="ts">
   // Past work sessions of one mode: all-time totals, days and sessions.
   import { untrack } from 'svelte'
-  import { currencyOf, perDay, type Session, totals } from './history'
+  import { currencyOf, type CurrencyTotals, perDay, type Session, totals } from './history'
 
   let { mode, live = true }: { mode: 'mining' | 'science' | 'heat'; live?: boolean } = $props()
 
+  /** The newest runs; the totals cover every one. */
   let all = $state<Session[]>([])
+  let sums = $state<CurrencyTotals[]>([])
   let error = $state('')
   let showAll = $state(false)
+  async function get<T>(url: string): Promise<T> {
+    const r = await fetch(url)
+    if (!r.ok) throw new Error(r.status === 404 ? 'history is off' : `HTTP ${r.status}`)
+    return r.json()
+  }
   async function load() {
     try {
-      const r = await fetch('/api/sessions?limit=2000')
-      if (!r.ok) throw new Error(r.status === 404 ? 'history is off' : `HTTP ${r.status}`)
-      all = ((await r.json()) as Session[]).filter((s) => s.mode === mode)
+      ;[all, sums] = await Promise.all([get<Session[]>(`/api/sessions?mode=${mode}&limit=1000`), get<CurrencyTotals[]>(`/api/sessions/totals?mode=${mode}`)])
       error = ''
     } catch (e) {
       error = e instanceof Error ? e.message : String(e)
@@ -27,8 +32,9 @@
   })
 
   const money = $derived(mode === 'mining')
-  const cur = $derived(currencyOf(all))
-  const total = $derived(totals(all))
+  const cur = $derived(currencyOf(sums))
+  const total = $derived(totals(sums))
+  const count = $derived(sums.reduce((n, s) => n + s.sessions, 0))
   const days = $derived(perDay(all))
   const date = (ts: number) => new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })
   const dur = (s: number) => {
@@ -51,7 +57,7 @@
     <p class="muted small">Nothing yet. Every run is recorded from now on.</p>
   {:else}
     <div class="tot">
-      <div><span class="label">All time</span><b>{dur(total.seconds)}</b><small>{all.length} session{all.length === 1 ? '' : 's'}</small></div>
+      <div><span class="label">All time</span><b>{dur(total.seconds)}</b><small>{count} session{count === 1 ? '' : 's'}</small></div>
       {#if money}
         <div><span class="label">Earned</span><b>{amount(total.revenue)}</b><small>{sats(total.sat)}</small></div>
         <div><span class="label">Electricity</span><b>{amount(total.cost)}</b><small>{total.kwh.toFixed(1)} kWh extra</small></div>
@@ -78,12 +84,12 @@
       </tbody>
     </table></div>
 
-    {#if money && all.some((s) => s.currency && s.currency !== cur)}
+    {#if money && sums.some((s) => s.currency && s.currency !== cur)}
       <p class="muted small">Only money in {cur} is added up. What was estimated in another currency is in the sessions below.</p>
     {/if}
 
     <details>
-      <summary>Sessions ({all.length})</summary>
+      <summary>Sessions ({count})</summary>
       <div class="wide"><table>
         <thead><tr><th>Started</th><th>Ran</th><th>What</th>{#if money}<th>Earned</th><th>BTC</th>{:else}<th>Extra energy</th>{/if}</tr></thead>
         <tbody>
@@ -97,7 +103,7 @@
           {/each}
         </tbody>
       </table></div>
-      {#if all.length > 10}<button class="linkish" onclick={() => (showAll = !showAll)}>{showAll ? 'Show fewer' : `Show all ${all.length}`}</button>{/if}
+      {#if all.length > 10}<button class="linkish" onclick={() => (showAll = !showAll)}>{showAll ? 'Show fewer' : all.length < count ? `Show the last ${all.length}` : `Show all ${count}`}</button>{/if}
     </details>
   {/if}
 </section>
