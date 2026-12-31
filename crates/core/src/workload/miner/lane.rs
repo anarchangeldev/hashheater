@@ -32,32 +32,53 @@ pub(super) fn strip_ansi(s: &str) -> String {
 }
 
 /// Read what a miner prints into the tail, secrets masked, until it ends.
-pub(super) fn read_output(r: impl Read, shared: &Mutex<Shared>, secrets: &[String]) {
-    let mut r = std::io::BufReader::new(r);
-    let mut buf = Vec::new();
-    // Miners redraw lines with \r; split on both.
-    loop {
-        buf.clear();
-        match r.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+/// Lines end at \n or \r (miners redraw progress lines with \r) and are
+/// kept up to [`LINE_MAX`] bytes, so a miner that never ends a line can't
+/// grow the buffer.
+pub(super) fn read_output(mut r: impl Read, shared: &Mutex<Shared>, secrets: &[String]) {
+    // A secret that starts within the kept part is masked whole before the cut.
+    let keep = LINE_MAX + secrets.iter().map(String::len).max().unwrap_or(0);
+    let mut line = Vec::with_capacity(256);
+    let mut chunk = [0u8; 8 << 10];
+    let push = |line: &mut Vec<u8>| {
+        let mut text = mask(&String::from_utf8_lossy(line), secrets);
+        line.clear();
+        if text.len() > LINE_MAX {
+            let mut cut = LINE_MAX;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
         }
-        let text = String::from_utf8_lossy(&buf);
-        for part in text.split('\r') {
-            let line = mask(part, secrets);
-            if line.is_empty() {
-                continue;
+        if text.is_empty() {
+            return;
+        }
+        let mut s = lock(shared);
+        if s.tail.len() >= TAIL_LINES {
+            s.tail.pop_front();
+        }
+        s.tail.push_back(text);
+    };
+    loop {
+        let n = match r.read(&mut chunk) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for &b in &chunk[..n] {
+            if b == b'\n' || b == b'\r' {
+                push(&mut line);
+            } else if line.len() < keep {
+                line.push(b);
             }
-            let mut s = lock(shared);
-            if s.tail.len() >= TAIL_LINES {
-                s.tail.pop_front();
-            }
-            s.tail.push_back(line);
         }
     }
+    push(&mut line);
 }
 
 pub(super) const TAIL_LINES: usize = 40;
+/// The longest line kept of what a miner prints, bytes (its start is kept).
+pub(super) const LINE_MAX: usize = 4096;
 pub(super) const API_EVERY: Duration = Duration::from_secs(2);
 pub(super) const API_TIMEOUT: Duration = Duration::from_millis(800);
 /// Stats older than this are not shown.

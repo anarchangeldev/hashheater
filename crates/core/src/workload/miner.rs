@@ -20,7 +20,7 @@ use crate::storage::Level;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -886,6 +886,49 @@ mod tests {
     }
 
     /// The watchdog reads the miner's API and stats() shows it.
+    /// A miner that only redraws its progress line (\r, never \n) and
+    /// prints one endless line, read while it still runs.
+    #[test]
+    fn output_with_only_carriage_returns_is_split_and_bounded() {
+        struct Progress {
+            data: Vec<u8>,
+            at: usize,
+            shared: Arc<Mutex<Shared>>,
+            seen_while_running: Option<Vec<String>>,
+        }
+        impl Read for Progress {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.at == self.data.len() {
+                    // Still running (the first time it is asked for more): what is in the tail now.
+                    let shared = &self.shared;
+                    self.seen_while_running.get_or_insert_with(|| lock(shared).tail.iter().cloned().collect());
+                    return Ok(0);
+                }
+                let n = buf.len().min(8 << 10).min(self.data.len() - self.at);
+                buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+                self.at += n;
+                Ok(n)
+            }
+        }
+        let mut data = Vec::new();
+        for i in 0..10_000 {
+            data.extend_from_slice(format!("progress {i}\r").as_bytes());
+        }
+        data.extend_from_slice(&[b'x'; 100_000]);
+        data.extend_from_slice(b"\rprogress done\r");
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut r = Progress { data, at: 0, shared: Arc::clone(&shared), seen_while_running: None };
+
+        lane::read_output(&mut r, &shared, &[]);
+
+        let seen = r.seen_while_running.expect("read to the end");
+        assert_eq!(seen.last().map(String::as_str), Some("progress done"), "split on \\r as it comes");
+        assert!(seen.len() <= TAIL_LINES);
+        let long = seen.iter().find(|l| l.starts_with('x')).expect("the long line, cut");
+        assert_eq!(long.len(), lane::LINE_MAX, "its start is kept");
+        assert!(seen.iter().any(|l| l == "progress 9999"));
+    }
+
     #[test]
     fn stats_come_from_the_api() {
         use std::net::TcpListener;
