@@ -12,6 +12,11 @@ await test('the three choices and their numbers', () => {
   assert.equal(teamFor('other', 1234, 0), 1234)
 })
 
+await test('a team is a whole number', () => {
+  assert.throws(() => teamFor('other', 1.5, 1234), { message: 'The team is a whole number.' })
+  assert.equal(teamFor('none', 1.5, 1234), 0, 'only when it is the one to save')
+})
+
 await test('another team waits for its number', () => {
   assert.equal(teamFor('other', null, 0), 0)
   assert.equal(teamFor('other', null, null), null)

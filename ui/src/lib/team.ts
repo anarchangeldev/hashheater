@@ -10,6 +10,9 @@ export const choiceOf = (team: number | null): TeamChoice =>
 
 /** The number to save; "another team" without its number yet changes nothing. */
 export function teamFor(choice: TeamChoice, typed: number | null, saved: number | null): number | null {
-  if (choice === 'other') return typed ?? saved
+  if (choice === 'other') {
+    if (typed !== null && !Number.isInteger(typed)) throw new Error('The team is a whole number.')
+    return typed ?? saved
+  }
   return choice === 'none' ? 0 : null
 }

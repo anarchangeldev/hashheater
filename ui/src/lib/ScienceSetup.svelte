@@ -135,8 +135,8 @@
     whoNote.clear()
     if (!folding) return
     const sent = $state.snapshot(who)
-    const team = teamFor(choice, teamNumber, folding.team)
     try {
+      const team = teamFor(choice, teamNumber, folding.team)
       // Who folds; what folds has its own switch above.
       const { devices: _, ...identity } = sent
       const changed = edits(folding, { ...identity, user: sent.user.trim(), passkey: sent.passkey.trim(), team })
