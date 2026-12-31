@@ -191,6 +191,12 @@ pub trait Workload: Send {
     }
     /// Things the workload decided by itself (e.g. a miner switching
     /// profiles), for the event log. Drained after every poll.
+    /// The guard tripped on overheating (`true`) or let go (`false`). A
+    /// client that works outside HashHeater pauses that work while hot and
+    /// says what it paused (once per trip).
+    fn overheated(&mut self, _hot: bool) -> Option<String> {
+        None
+    }
     fn take_events(&mut self) -> Vec<WorkloadEvent> {
         Vec::new()
     }
@@ -686,6 +692,17 @@ impl WorkloadManager {
             _ => &[],
         };
         let verdict = self.guard.check(&self.limits, devices, age, required, now);
+        // Overheating (only that) also pauses work the user runs outside HashHeater.
+        let hot = matches!(verdict, GuardState::Tripped { .. });
+        let paused: Vec<String> = self.slots.iter_mut().filter_map(|(_, w)| w.overheated(hot)).collect();
+        if !paused.is_empty() {
+            let what = paused.join(", ");
+            self.event(
+                Level::Warning,
+                "workload.guard.paused",
+                format!("Guard: {} — paused {what}", verdict.describe()),
+            );
+        }
         if verdict != self.guard_state {
             let same_kind = std::mem::discriminant(&verdict) == std::mem::discriminant(&self.guard_state);
             let was_ok = self.guard_state.is_ok();
@@ -860,6 +877,8 @@ mod tests {
         idle: Arc<std::sync::atomic::AtomicBool>,
         /// Can't be started (a client that is restarting).
         broken: Arc<std::sync::atomic::AtomicBool>,
+        /// The client works outside HashHeater (started by the user).
+        foreign: Arc<std::sync::atomic::AtomicBool>,
     }
     struct Fake(Probe, f64);
     impl Workload for Fake {
@@ -899,6 +918,9 @@ mod tests {
         }
         fn effective(&self) -> f64 {
             self.1
+        }
+        fn overheated(&mut self, hot: bool) -> Option<String> {
+            (hot && self.0.foreign.swap(false, Ordering::SeqCst)).then(|| "fake work outside HashHeater".into())
         }
     }
 
@@ -966,6 +988,32 @@ mod tests {
         let kinds: Vec<_> = m.take_events().iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&"workload.guard.trip") && kinds.contains(&"workload.guard.rearm"));
         assert_eq!(kinds.iter().filter(|k| **k == "workload.guard.trip").count(), 1, "one event per trip");
+    }
+
+    #[test]
+    fn overheating_pauses_work_started_outside_hashheater_and_says_so() {
+        let (mut m, p, t0) = setup();
+        p.foreign.store(true, Ordering::SeqCst);
+        tick(&mut m, 60.0, t0, 100.0);
+        assert!(m.take_events().is_empty());
+        tick(&mut m, 95.0, t0 + Duration::from_secs(1), 100.0);
+        let events = m.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, "workload.guard.paused");
+        assert!(events[0].message.contains("fake work outside HashHeater"), "{}", events[0].message);
+        assert!(events[0].message.contains("limit 90"), "{}", events[0].message);
+    }
+
+    #[test]
+    fn only_overheating_pauses_outside_work() {
+        let (mut m, p, t0) = setup();
+        p.foreign.store(true, Ordering::SeqCst);
+        tick(&mut m, 50.0, t0 + Duration::from_secs(10), 100.0); // stale
+        let mut d = cpu(50.0);
+        d[0].temp_c = None;
+        m.tick(&d, None, &WorkloadConfig::default(), t0 + Duration::from_secs(11), 0.0); // missing
+        assert!(p.foreign.load(Ordering::SeqCst), "left alone");
+        assert!(m.take_events().is_empty());
     }
 
     #[test]

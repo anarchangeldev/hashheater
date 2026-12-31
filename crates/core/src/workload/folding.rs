@@ -658,6 +658,8 @@ struct Inner {
     lease: Option<Instant>,
     settings: FoldingConfig,
     exit: bool,
+    /// The guard tripped on overheating: pause any folding, also the user's.
+    overheat: bool,
     // Set by the worker.
     connected: bool,
     view: ClientView,
@@ -690,7 +692,11 @@ enum Action {
 }
 
 /// Pure decision: should the client fold or pause?
-fn decide(started: bool, leased: bool, owned: bool, folding: bool) -> Action {
+fn decide(started: bool, leased: bool, owned: bool, folding: bool, overheat: bool) -> Action {
+    if overheat && !owned {
+        // Folding the user runs is paused only for overheating, and stays theirs.
+        return if folding { Action::Pause } else { Action::Nothing };
+    }
     if started && leased {
         if folding {
             Action::Nothing
@@ -812,9 +818,9 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         let now = Instant::now();
         let leased = g.lease.is_some_and(|l| now < l);
         let action = if g.exit {
-            decide(false, false, g.owned, view.folding)
+            decide(false, false, g.owned, view.folding, false)
         } else {
-            decide(g.started, leased, g.owned, view.folding)
+            decide(g.started, leased, g.owned, view.folding, g.overheat)
         };
         // Told to fold but not confirmed yet: it may be about to.
         let action = if action == Action::Release && last_fold.is_some() { Action::Pause } else { action };
@@ -1122,6 +1128,15 @@ impl Workload for FoldingAtHome {
     fn adjustable(&self) -> bool {
         false
     }
+    fn overheated(&mut self, hot: bool) -> Option<String> {
+        let mut g = self.shared.lock();
+        let was = std::mem::replace(&mut g.overheat, hot);
+        let theirs = hot && !was && g.connected && !g.owned && g.view.folding;
+        drop(g);
+        self.shared.wake.notify_all();
+        theirs.then(|| "Folding@home, which was running outside HashHeater".into())
+    }
+
     fn identity(&self) -> Option<super::ClientIdentity> {
         self.connected.then(|| super::ClientIdentity {
             user: self.view.user.clone(),
@@ -1383,14 +1398,17 @@ mod tests {
 
     #[test]
     fn decides_fold_and_pause() {
-        assert_eq!(decide(true, true, false, false), Action::Fold);
-        assert_eq!(decide(true, true, true, true), Action::Nothing);
+        assert_eq!(decide(true, true, false, false, false), Action::Fold);
+        assert_eq!(decide(true, true, true, true, false), Action::Nothing);
         // Lease ran out: pause what we started.
-        assert_eq!(decide(true, false, true, true), Action::Pause);
-        assert_eq!(decide(false, false, true, true), Action::Pause);
-        assert_eq!(decide(false, false, true, false), Action::Release);
-        // The user's own folding is left alone.
-        assert_eq!(decide(false, false, false, true), Action::Nothing);
+        assert_eq!(decide(true, false, true, true, false), Action::Pause);
+        assert_eq!(decide(false, false, true, true, false), Action::Pause);
+        assert_eq!(decide(false, false, true, false, false), Action::Release);
+        // The user's own folding is left alone...
+        assert_eq!(decide(false, false, false, true, false), Action::Nothing);
+        // ...unless the machine overheats.
+        assert_eq!(decide(false, false, false, true, true), Action::Pause);
+        assert_eq!(decide(false, false, false, false, true), Action::Nothing);
     }
 
     #[test]
