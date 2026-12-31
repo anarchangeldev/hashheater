@@ -1439,7 +1439,7 @@ mod tests {
         let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
         let expected = json!({
             "enabled": false, "host": "192.168.1.5", "port": 1883, "user": "heater", "password_set": true,
-            "link": "off", "error": null,
+            "link": "off", "error": null, "left_behind": false,
         });
         assert_eq!(shown, expected, "where and who, never the password");
         for method in ["GET", "PUT", "DELETE"] {
@@ -1483,6 +1483,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_emptied_broker_password_is_gone() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let app = router(state, UiSource::None);
+        let broker = |password: &str| json!({ "enabled": false, "host": "127.0.0.1", "port": 1, "user": "heater", "password": password });
+
+        call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker("pw-marker"))).await;
+        let (status, shown) = call(app, mqtt_call("PUT", "127.0.0.1", broker(""))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(shown.contains(r#""password_set":false"#), "{shown}");
+        assert_eq!(mqtt.setup().unwrap().password, "");
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_broker_that_is_gone_says_the_machine_is_still_in_home_assistant() {
+        let state = state_with_snapshot();
+        let mqtt = state.mqtt.clone().unwrap();
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (_stop, asked) = tokio::sync::watch::channel(false);
+        let names = mqtt::payload::Names { id: "0a1b2c3d".into(), machine: "test-pc".into() };
+        tokio::spawn(mqtt::publish::run(
+            mqtt.clone(),
+            names,
+            state.latest.clone(),
+            std::time::Duration::from_secs(30),
+            asked,
+        ));
+        let app = router(state, UiSource::None);
+        let broker = json!({ "enabled": true, "host": "127.0.0.1", "port": nobody });
+        let (_, set) = call(app.clone(), mqtt_call("PUT", "127.0.0.1", broker)).await;
+        assert!(set.contains(r#""left_behind":false"#), "{set}");
+        while mqtt.status().link != mqtt::Link::Failed(mqtt::Why::Unreachable) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let (status, forgotten) = call(app, mqtt_call("DELETE", "127.0.0.1", json!({}))).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(forgotten.contains(r#""left_behind":true"#) && forgotten.contains(r#""host":null"#), "{forgotten}");
+    }
+
+    #[tokio::test]
     async fn a_broker_away_from_home_is_refused() {
         let state = state_with_snapshot();
         let mqtt = state.mqtt.clone().unwrap();
@@ -1504,7 +1547,13 @@ mod tests {
 
         for method in ["GET", "PUT", "DELETE"] {
             let broker = json!({ "enabled": true, "host": "127.0.0.1", "port": 1883 });
-            assert_eq!(call(app.clone(), mqtt_call(method, "127.0.0.1", broker)).await.0, StatusCode::NOT_FOUND);
+            assert_eq!(
+                call(app.clone(), mqtt_call(method, "127.0.0.1", broker.clone())).await.0,
+                StatusCode::NOT_FOUND
+            );
+            let (status, why) = call(app.clone(), mqtt_call(method, "192.168.1.30", broker)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method}: another machine isn't told that it is simulated");
+            assert!(!why.contains("simulated"), "{why}");
         }
     }
 

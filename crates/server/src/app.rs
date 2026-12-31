@@ -152,7 +152,12 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
     // Simulated numbers are nobody's home: they go to no broker.
     let mqtt = (!opts.sim).then(|| crate::mqtt::Mqtt::load(Some(token_path.with_file_name("mqtt-broker"))));
     let names = crate::mqtt::payload::Names { id: fleet.service_id().to_string(), machine: crate::fleet::host_name() };
-    let telling = mqtt.clone().map(|m| crate::mqtt::publish::spawn(m, names, latest.clone())).transpose()?;
+    // Without its thread nothing is told; everything else works as ever.
+    let telling = mqtt.clone().and_then(|m| {
+        let thread = crate::mqtt::publish::spawn(m, names, latest.clone());
+
+        thread.inspect_err(|e| tracing::warn!("MQTT is not available: its thread didn't start: {e}")).ok()
+    });
 
     let state = AppState {
         latest,

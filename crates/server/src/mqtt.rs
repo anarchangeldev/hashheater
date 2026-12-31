@@ -63,6 +63,11 @@ impl Setup {
 
         Ok(())
     }
+
+    /// `self`, if it is a broker to talk to now.
+    pub fn wanted(self) -> Option<Self> {
+        Some(self).filter(|s| s.enabled && s.check().is_ok())
+    }
 }
 
 /// How the connection to the broker is.
@@ -89,11 +94,24 @@ impl Why {
     pub fn sentence(self) -> &'static str {
         match self {
             Why::Unreachable => "the broker can't be reached",
-            Why::Refused => "the broker refused the user name or password",
+            Why::Refused => "the broker refused HashHeater: check the user name and password, then save again",
             Why::Broke => "the connection to the broker broke",
         }
     }
 }
+
+/// The connection, and whether this machine is still in Home Assistant
+/// against the owner's wish.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Status {
+    pub link: Link,
+    /// The broker could not be told to take this machine out of Home
+    /// Assistant when MQTT was turned off, forgotten or pointed elsewhere.
+    pub left_behind: bool,
+}
+
+/// How long a route waits for the publishing thread to act on a change.
+const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The broker setup and the state of the connection: the one place both
 /// are read and changed. The routes change the setup, the publishing
@@ -104,8 +122,12 @@ pub struct Mqtt(Arc<Inner>);
 struct Inner {
     /// `None`: kept in memory only (tests).
     path: Option<PathBuf>,
-    setup: watch::Sender<Option<Setup>>,
-    link: Mutex<Link>,
+    /// The setup, and how many times it was set.
+    setup: watch::Sender<(u64, Option<Setup>)>,
+    status: Mutex<Status>,
+    /// The last change the publishing thread is done with. `None`: no
+    /// thread follows the setup.
+    done: watch::Sender<Option<u64>>,
 }
 
 impl Default for Mqtt {
@@ -125,27 +147,24 @@ impl Mqtt {
 
             setup
         });
+        let (setup, done) = (watch::Sender::new((0, setup)), watch::Sender::new(None));
 
-        Self(Arc::new(Inner { path, setup: watch::Sender::new(setup), link: Default::default() }))
+        Self(Arc::new(Inner { path, setup, status: Default::default(), done }))
     }
 
     /// The setup as it is now.
     pub fn setup(&self) -> Option<Setup> {
-        self.0.setup.borrow().clone()
+        self.0.setup.borrow().1.clone()
     }
 
-    /// The broker to talk to now, if any.
-    pub fn wanted(&self) -> Option<Setup> {
-        self.setup().filter(|s| s.enabled && s.check().is_ok())
-    }
-
-    /// Told about every change of the setup.
-    pub fn changes(&self) -> watch::Receiver<Option<Setup>> {
+    /// Told about every change of the setup, with its number.
+    pub fn changes(&self) -> watch::Receiver<(u64, Option<Setup>)> {
         self.0.setup.subscribe()
     }
 
-    /// Set the broker, or forget it with `None`. Checked, written, then live.
-    pub fn set(&self, setup: Option<Setup>) -> Result<(), String> {
+    /// Set the broker, or forget it with `None`. Checked, written, then
+    /// live. The number of this change, to wait for with [`Mqtt::settled`].
+    pub fn set(&self, setup: Option<Setup>) -> Result<u64, String> {
         if let Some(s) = &setup {
             s.check()?;
         }
@@ -160,17 +179,34 @@ impl Mqtt {
             // The error names a path on this machine, and goes to this machine only.
             written.map_err(|e| format!("the broker could not be saved: {e}"))?;
         }
-        self.0.setup.send_replace(setup);
+        let mut change = 0;
+        self.0.setup.send_modify(|(n, live)| {
+            *n += 1;
+            (change, *live) = (*n, setup);
+        });
 
-        Ok(())
+        Ok(change)
     }
 
-    pub fn link(&self) -> Link {
-        *self.0.link.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Wait until the publishing thread has acted on `change`: the old
+    /// broker was told to forget this machine, or could not be. Not for
+    /// ever, and not at all when no thread follows the setup.
+    pub async fn settled(&self, change: u64) {
+        let mut done = self.0.done.subscribe();
+        let acted = done.wait_for(|done| done.is_none_or(|done| done >= change));
+        let _ = tokio::time::timeout(SETTLES_WITHIN, acted).await;
     }
 
-    fn tell(&self, link: Link) {
-        *self.0.link.lock().unwrap_or_else(PoisonError::into_inner) = link;
+    pub fn status(&self) -> Status {
+        *self.0.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tell(&self, change: impl FnOnce(&mut Status)) {
+        change(&mut self.0.status.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn done_with(&self, change: Option<u64>) {
+        self.0.done.send_replace(change);
     }
 }
 
@@ -222,7 +258,7 @@ mod tests {
 
         mqtt.set(Some(broker("192.168.1.5"))).unwrap();
 
-        assert_eq!(Mqtt::load(Some(path.clone())).wanted(), Some(broker("192.168.1.5")));
+        assert_eq!(Mqtt::load(Some(path.clone())).setup(), Some(broker("192.168.1.5")));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -246,7 +282,7 @@ mod tests {
             let path = temp_file(tag);
             std::fs::write(&path, text).unwrap();
 
-            assert_eq!(Mqtt::load(Some(path)).wanted(), None, "{tag}");
+            assert_eq!(Mqtt::load(Some(path)).setup().and_then(Setup::wanted), None, "{tag}");
         }
     }
 
@@ -257,7 +293,7 @@ mod tests {
         mqtt.set(Some(Setup { enabled: false, ..broker("127.0.0.1") })).unwrap();
 
         assert!(mqtt.setup().is_some());
-        assert_eq!(mqtt.wanted(), None);
+        assert_eq!(mqtt.setup().and_then(Setup::wanted), None);
     }
 
     #[test]

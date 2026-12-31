@@ -81,6 +81,20 @@ fn temperatures(s: &Snapshot) -> impl Iterator<Item = (String, &str, f64)> {
     s.devices.iter().filter_map(|d| Some((key(&d.id), d.name.as_str(), d.temp_c?.value))).take(MOST_DEVICES)
 }
 
+/// The devices Home Assistant is told about, key → name.
+pub type Devices = BTreeMap<String, String>;
+
+/// Add the devices of `s` that have a temperature now to `seen`. None is
+/// ever taken out: a reading missing once must not take a device out of
+/// Home Assistant and put it back.
+pub fn notice(seen: &mut Devices, s: &Snapshot) {
+    for (key, name, _) in temperatures(s) {
+        if seen.len() < MOST_DEVICES {
+            seen.entry(key).or_insert_with(|| name.to_string());
+        }
+    }
+}
+
 impl State {
     /// From a snapshot that went through [`for_broker`].
     pub fn of(s: &Snapshot) -> Self {
@@ -106,7 +120,7 @@ impl State {
 /// The discovery messages, (topic, payload): retained, one per value, all
 /// of one device. An empty payload on the same topic takes the value out
 /// of Home Assistant again.
-pub fn discovery(names: &Names, s: &Snapshot) -> Vec<(String, Value)> {
+pub fn discovery(names: &Names, devices: &Devices) -> Vec<(String, Value)> {
     let device = names.device();
     let temperature =
         json!({ "device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement" });
@@ -157,7 +171,7 @@ pub fn discovery(names: &Names, s: &Snapshot) -> Vec<(String, Value)> {
         ("sensor", "guard".into(), "Guard state".into(), value("guard"), diagnostic.clone()),
         ("sensor", "stopped".into(), "Last stop".into(), value("stopped"), diagnostic),
     ];
-    for (key, name, _) in temperatures(s) {
+    for (key, name) in devices {
         let mut class = temperature.clone();
         class["entity_category"] = "diagnostic".into();
         entities.push((
@@ -210,6 +224,14 @@ pub(crate) mod tests {
         Names { id: "0a1b2c3d".into(), machine: "test-pc".into() }
     }
 
+    /// The discovery of a machine that saw only `s`.
+    pub(crate) fn discovered(s: &Snapshot) -> Vec<(String, Value)> {
+        let mut seen = Devices::new();
+        notice(&mut seen, s);
+
+        discovery(&names(), &seen)
+    }
+
     /// A snapshot of simulated hardware with people and a cat in the room.
     pub(crate) fn snapshot() -> Snapshot {
         let mut hub = SensorHub::simulated();
@@ -253,7 +275,7 @@ pub(crate) mod tests {
     fn every_value_home_assistant_is_told_about_is_in_the_state() {
         let snap = for_broker(&snapshot());
         let state = serde_json::to_value(State::of(&snap)).unwrap();
-        let told = discovery(&names(), &snap);
+        let told = discovered(&snap);
 
         assert!(told.len() > 11, "the device temperatures are there too");
         for (topic, payload) in &told {
@@ -270,7 +292,7 @@ pub(crate) mod tests {
 
     #[test]
     fn topics_and_ids_are_made_of_the_install_id_and_nothing_else() {
-        let told = discovery(&names(), &for_broker(&snapshot()));
+        let told = discovered(&for_broker(&snapshot()));
         let mut ids: Vec<_> = told.iter().map(|(_, p)| p["unique_id"].as_str().unwrap()).collect();
 
         for (topic, payload) in &told {
@@ -286,8 +308,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_device_without_a_reading_for_once_stays_discovered() {
+        let mut snap = for_broker(&snapshot());
+        let mut seen = Devices::new();
+        notice(&mut seen, &snap);
+        let before = discovery(&names(), &seen);
+        snap.devices.iter_mut().for_each(|d| d.temp_c = None);
+
+        notice(&mut seen, &snap);
+
+        assert_eq!(discovery(&names(), &seen), before);
+        assert!(serde_json::to_value(State::of(&snap)).unwrap()["devices"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
     fn the_classes_are_ones_home_assistant_knows() {
-        let told = discovery(&names(), &for_broker(&snapshot()));
+        let told = discovered(&for_broker(&snapshot()));
         let of = |object: &str| &told.iter().find(|(t, _)| t.ends_with(&format!("/{object}/config"))).unwrap().1;
 
         assert_eq!(

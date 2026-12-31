@@ -7,8 +7,8 @@ use crate::*;
 /// What this machine's own pages show: where the broker is and who logs
 /// in, never the password.
 fn view(mqtt: &Mqtt) -> Response {
-    let setup = mqtt.setup();
-    let (link, error) = match mqtt.link() {
+    let (setup, status) = (mqtt.setup(), mqtt.status());
+    let (link, error) = match status.link {
         Link::Off => ("off", None),
         Link::Connecting => ("connecting", None),
         Link::Connected => ("connected", None),
@@ -23,8 +23,18 @@ fn view(mqtt: &Mqtt) -> Response {
         "password_set": setup.as_ref().is_some_and(|s| !s.password.is_empty()),
         "link": link,
         "error": error,
+        // Still in Home Assistant, though turned off or forgotten here.
+        "left_behind": status.left_behind,
     }))
     .into_response()
+}
+
+/// The answer to a change, once the old broker was told to forget this
+/// machine or turned out not to be reachable: the answer says which.
+async fn settled(mqtt: &Mqtt, change: u64) -> Response {
+    mqtt.settled(change).await;
+
+    view(mqtt)
 }
 
 /// Simulated runs talk to no broker.
@@ -44,6 +54,7 @@ pub(crate) struct MqttChange {
     #[serde(default)]
     user: String,
     /// Left out: the saved one, as long as broker and user stay the same.
+    /// Empty: none, also when one was saved.
     password: Option<String>,
 }
 
@@ -59,7 +70,7 @@ pub(crate) async fn put_mqtt(State(st): State<AppState>, _: OnlyHere, _: Token, 
     let password = c.password.or(saved).unwrap_or_default();
 
     match mqtt.set(Some(Setup { enabled: c.enabled, host, port: c.port, user: c.user, password })) {
-        Ok(()) => view(mqtt),
+        Ok(change) => settled(mqtt, change).await,
         Err(why) => refuse(why),
     }
 }
@@ -68,7 +79,7 @@ pub(crate) async fn forget_mqtt(State(st): State<AppState>, _: OnlyHere, _: Toke
     let Some(mqtt) = &st.mqtt else { return not_here() };
 
     match mqtt.set(None) {
-        Ok(()) => view(mqtt),
+        Ok(change) => settled(mqtt, change).await,
         Err(why) => (StatusCode::INTERNAL_SERVER_ERROR, why).into_response(),
     }
 }
