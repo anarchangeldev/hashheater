@@ -21,6 +21,8 @@ pub struct MiningWorkload {
     /// Failed tries per lane since it last ran fine, and why the last one failed.
     pub(super) attempts: [u32; 2],
     last_error: [Option<String>; 2],
+    /// The setup the tries above failed with: another one starts afresh.
+    failed: [Option<MinerProfile>; 2],
     /// When each lane's miner last started.
     started_at: [Option<Instant>; 2],
     was_started: [bool; 2],
@@ -63,6 +65,7 @@ impl MiningWorkload {
             on: false,
             attempts: [0; 2],
             last_error: [None, None],
+            failed: [None, None],
             started_at: [None; 2],
             was_started: [false; 2],
             games: crate::workload::gaming::GameWatch::new(),
@@ -98,6 +101,15 @@ impl MiningWorkload {
         }
     }
 
+    /// The lane's failed tries no longer count (it ran fine, another setup
+    /// was chosen, or Mining was turned off).
+    fn forget_tries(&mut self, i: usize) {
+        self.retry_at[i] = None;
+        self.attempts[i] = 0;
+        self.last_error[i] = None;
+        self.failed[i] = None;
+    }
+
     fn start_lane(&mut self, i: usize, lease: Instant, now: Instant) -> anyhow::Result<()> {
         let r = self.lane_mut(i).start(1.0, lease);
         match &r {
@@ -109,6 +121,7 @@ impl MiningWorkload {
             Err(e) => {
                 self.attempts[i] = self.attempts[i].saturating_add(1);
                 self.last_error[i] = Some(e.to_string());
+                self.failed[i] = Some(self.lanes()[i].chosen().clone());
                 let wait = if self.on { backoff(self.attempts[i]) } else { LANE_RETRY };
                 self.retry_at[i] = Some(now + wait);
             }
@@ -158,6 +171,12 @@ impl MiningWorkload {
             }
             _ => {}
         }
+        // A corrected or another setup doesn't wait out the old one's retry.
+        for i in 0..2 {
+            if self.failed[i].as_ref().is_some_and(|failed| !failed.starts_like(self.lanes()[i].chosen())) {
+                self.forget_tries(i);
+            }
+        }
         // A miner that quit by itself.
         for i in 0..2 {
             let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
@@ -170,6 +189,7 @@ impl MiningWorkload {
                 if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
                     self.attempts[i] = self.attempts[i].saturating_add(1);
                     self.last_error[i] = Some(why);
+                    self.failed[i] = Some(self.lanes()[i].chosen().clone());
                     let wait = backoff(self.attempts[i]);
                     self.retry_at[i] = Some(now + wait);
                     self.event(
@@ -179,8 +199,7 @@ impl MiningWorkload {
                 }
             }
             if self.started_at[i].is_some_and(|t| now.saturating_duration_since(t) >= RAN_FINE) && running {
-                self.attempts[i] = 0;
-                self.last_error[i] = None;
+                self.forget_tries(i);
             }
         }
         if !self.on || self.gate.paused() {
@@ -296,9 +315,7 @@ impl Workload for MiningWorkload {
     fn stop(&mut self) {
         self.lease = None;
         self.on = false;
-        self.retry_at = [None; 2];
-        self.attempts = [0; 2];
-        self.last_error = [None, None];
+        (0..2).for_each(|i| self.forget_tries(i));
         self.was_started = [false; 2];
         self.main.stop();
         self.cpu.stop();

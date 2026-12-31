@@ -36,10 +36,14 @@ pub struct MiningState {
 }
 
 impl MiningState {
-    /// The copy other machines may see: no game name, no pool account.
+    /// The copy other machines may see: no game name, no pool account, and
+    /// nothing a miner printed (its last line can name a path).
     pub fn redact_for_network(&mut self) {
         if let Some(p) = &mut self.paused {
             p.game = None;
+        }
+        if let Some(r) = &mut self.restart {
+            r.reason = "stopped".into();
         }
         for p in &mut self.profiles {
             p.account = None;

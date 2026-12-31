@@ -91,6 +91,11 @@ pub struct MinerWorkload {
 }
 
 impl MinerWorkload {
+    /// The profile this lane runs or would run.
+    pub(super) fn chosen(&self) -> &MinerProfile {
+        &self.cfg
+    }
+
     /// Why the miner ended by itself, told once. `None` when it runs, never
     /// ran, or was stopped from here.
     pub(super) fn take_exit(&mut self) -> Option<String> {

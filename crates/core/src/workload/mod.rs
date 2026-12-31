@@ -414,6 +414,10 @@ pub type SharedWorkload = Arc<Mutex<WorkloadManager>>;
 /// Baseline heat follows idle power with this time constant, s.
 const BASELINE_TAU_S: f64 = 30.0;
 
+/// How the reason of a failed start begins; what follows may quote the
+/// program, so other machines get only this much.
+pub const FAILED_TO_START: &str = "failed to start";
+
 const MODES: [Mode; 3] = [Mode::Heat, Mode::Science, Mode::Mining];
 
 /// How long after the first tick the last run's mode may still be resumed.
@@ -711,7 +715,7 @@ impl WorkloadManager {
                     Err(e) => {
                         self.state = RunState::Failed;
                         self.event(Level::Critical, "workload.failed", format!("{label} failed to start: {e}"));
-                        self.stopped = Some(StopInfo { ts, reason: format!("failed to start: {e}") });
+                        self.stopped = Some(StopInfo { ts, reason: format!("{FAILED_TO_START}: {e}") });
                     }
                 }
             }

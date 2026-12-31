@@ -469,6 +469,58 @@ mod tests {
     }
 
     #[test]
+    fn a_corrected_setup_starts_at_once_with_a_clean_slate() {
+        let setup = Arc::new(Mutex::new(shell_context("exit 3", no_games())));
+        let source = setup.clone();
+        let mut w = MiningWorkload::new(Box::new(move || source.lock().unwrap().clone()));
+        w.poll();
+        let now = Instant::now();
+        w.start(1.0, now + Duration::from_secs(3600)).unwrap();
+        until_ended(&w);
+        w.supervise(now);
+        assert_eq!((w.attempts[0], w.retry_at[0].is_some()), (1, true), "the wrong setup waits for its retry");
+
+        // A new name is not a correction.
+        setup.lock().unwrap().mining.profiles[0].name = "Renamed".into();
+        w.poll();
+        assert_eq!((w.attempts[0], w.lanes()[0].started()), (1, false));
+
+        // Other arguments are: no waiting out the old setup's retry.
+        #[cfg(windows)]
+        let long = "ping -n 30 127.0.0.1 >NUL";
+        #[cfg(unix)]
+        let long = "sleep 30";
+        *setup.lock().unwrap().mining.profiles[0].extra_args.last_mut().unwrap() = long.into();
+        w.poll();
+
+        assert!(w.lanes()[0].started());
+        assert_eq!((w.attempts[0], w.retry_at[0]), (0, None));
+        assert!(w.handle().lock().unwrap().restart.is_none(), "and the old reason is gone");
+        w.stop();
+    }
+
+    #[test]
+    fn what_a_miner_printed_stays_on_this_machine() {
+        let mut w = shell_mining("echo cannot open /home/someone/miner/config.json; exit 3", no_games());
+        w.poll();
+        let now = Instant::now();
+        w.start(1.0, now + Duration::from_secs(3600)).unwrap();
+        until_ended(&w);
+        std::thread::sleep(Duration::from_millis(200));
+        w.poll();
+
+        let here = w.handle().lock().unwrap().clone();
+        let mut elsewhere = here.clone();
+        elsewhere.redact_for_network();
+
+        let reason = |s: &MiningState| s.restart.as_ref().map(|r| r.reason.clone()).unwrap_or_default();
+        assert!(reason(&here).contains("/home/someone/miner/config.json"), "{}", reason(&here));
+        assert!(!serde_json::to_string(&elsewhere).unwrap().contains("someone"));
+        assert_eq!(elsewhere.restart.map(|r| r.attempt), Some(1), "that it is being tried again may be seen");
+        w.stop();
+    }
+
+    #[test]
     fn a_miner_started_again_at_once_has_one_watchdog() {
         let mut w = single(cfg(MinerKind::Xmrig));
         let lease = Instant::now() + Duration::from_secs(30);

@@ -600,6 +600,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn why_work_stopped_is_told_to_other_machines_without_the_program_output() {
+        use hashheater_core::storage::{Event, Level};
+        let printed = "cannot open /home/someone/miner/config.json";
+        let ev = |kind: &str, message: String| Event {
+            id: 0,
+            ts: 0,
+            level: Level::Info,
+            kind: kind.into(),
+            message,
+            data: Some(serde_json::json!({ "reason": printed })),
+            delivered: false,
+        };
+        let log = vec![
+            ev("workload.mining.restart", format!("GPU miner didn't start ({printed}); next try in 60 s")),
+            ev("workload.failed", format!("Miner failed to start: {printed}")),
+            Event { data: None, ..ev("workload.start", "CPU heat load started at 30 %".into()) },
+        ];
+        let mut snapshot = state_with_snapshot().latest.borrow().clone().unwrap().as_ref().clone();
+        let stopped = |reason: &str| hashheater_core::workload::StopInfo { ts: 0.0, reason: reason.into() };
+        snapshot.workload.stopped = Some(stopped(&format!("failed to start: {printed}")));
+        let mut off = snapshot.clone();
+        off.workload.stopped = Some(stopped("turned off"));
+
+        let here =
+            serde_json::to_string(&(Caller::Here.sees(log.clone()), Caller::Here.sees(snapshot.clone()))).unwrap();
+        let (their_log, their_snapshot) = (Caller::Elsewhere.sees(log), Caller::Elsewhere.sees(snapshot));
+        let elsewhere = serde_json::to_string(&(&their_log, &their_snapshot)).unwrap();
+
+        assert!(here.matches("someone").count() >= 5, "this machine sees it all");
+        assert!(!elsewhere.contains("someone"), "{elsewhere}");
+        assert_eq!(their_log.len(), 3, "that it happened may be seen");
+        assert_eq!(their_log[2].message, "CPU heat load started at 30 %");
+        assert_eq!(their_snapshot.workload.stopped.map(|s| s.reason), Some("failed to start".to_string()));
+        assert_eq!(Caller::Elsewhere.sees(off).workload.stopped.map(|s| s.reason), Some("turned off".to_string()));
+    }
+
     #[test]
     fn events_lose_games_and_presence_for_the_lan() {
         use hashheater_core::storage::{Event, Level};

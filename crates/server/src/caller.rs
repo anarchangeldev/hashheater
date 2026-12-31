@@ -95,9 +95,16 @@ impl Shown for Vec<Event> {
         // Who is in the room.
         self.retain(|e| !private_event(&e.kind));
         for e in self.iter_mut() {
-            // Which game runs is this machine's business.
-            if e.kind == "workload.mining.pause" {
-                e.message = "Mining paused: a game is running".into();
+            // Which game runs is this machine's business, and so is what a
+            // program printed when it stopped or didn't start (it can name a path).
+            let told = match e.kind.as_str() {
+                "workload.mining.pause" => Some("Mining paused: a game is running"),
+                "workload.mining.restart" => Some("The miner stopped; it is started again"),
+                "workload.failed" => Some("The work failed to start"),
+                _ => None,
+            };
+            if let Some(told) = told {
+                e.message = told.into();
                 e.data = None;
             }
             // The other room events carry who is home too.
