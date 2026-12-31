@@ -176,7 +176,7 @@
   {#if !w}
     <section class="card empty">
       <h3>Workload</h3>
-      <p class="muted">Connect to a running HashHeater to control the heat load. Nothing runs from demo data.</p>
+      <p class="muted">{live ? 'Waiting for HashHeater…' : 'Connect to a running HashHeater to control the heat load. Nothing runs from demo data.'}</p>
     </section>
   {:else}
     <section class="hero">
