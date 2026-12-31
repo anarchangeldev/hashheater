@@ -166,6 +166,35 @@ impl MiningWorkload {
     /// The only place lanes start: `may_start` is set only after the guard
     /// said yes this tick (from `start` and `renew`), never from `poll`.
     pub(super) fn supervise(&mut self, now: Instant, may_start: bool) {
+        self.pause_for_games(now);
+        // A corrected or another setup doesn't wait out the old one's retry.
+        for i in 0..2 {
+            if self.failed[i].as_ref().is_some_and(|failed| !failed.starts_like(self.lanes()[i].chosen())) {
+                self.forget_tries(i);
+            }
+        }
+        (0..2).for_each(|i| self.note_quit(i, now));
+        if !may_start || !self.on || self.gate.paused() {
+            return;
+        }
+        let Some(lease) = self.lease.filter(|l| now < *l) else { return };
+        for i in 0..2 {
+            let w = self.lanes()[i];
+            if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
+                // Every failed try is told, the first one too.
+                if let Err(e) = self.start_lane(i, lease, now) {
+                    let wait = self.retry_at[i].map_or(0, |t| t.saturating_duration_since(now).as_secs());
+                    self.event(
+                        "workload.mining.restart",
+                        format!("{} didn't start ({e}); next try in {wait} s", Self::lane_name(i)),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Follow the game watcher: a game that starts stops both lanes.
+    fn pause_for_games(&mut self, now: Instant) {
         let gaming = self.gaming();
         // Look at running programs only while Mining is on.
         self.games.want(if self.on { Some(&gaming) } else { None });
@@ -189,49 +218,27 @@ impl MiningWorkload {
             }
             _ => {}
         }
-        // A corrected or another setup doesn't wait out the old one's retry.
-        for i in 0..2 {
-            if self.failed[i].as_ref().is_some_and(|failed| !failed.starts_like(self.lanes()[i].chosen())) {
-                self.forget_tries(i);
+    }
+
+    /// A miner that quit by itself is a failed try; one that has run long
+    /// enough is fine again.
+    fn note_quit(&mut self, i: usize, now: Instant) {
+        let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
+        if self.was_started[i] && !started {
+            self.was_started[i] = false;
+            // Only a miner that ended by itself is a failed try. One stopped
+            // here for another profile is started again by `supervise`, at once.
+            let ended = self.lane_mut(i).take_exit();
+            if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
+                let wait = self.failed_try(i, why, now);
+                self.event(
+                    "workload.mining.restart",
+                    format!("{} stopped by itself; starting it again in {} s", Self::lane_name(i), wait.as_secs()),
+                );
             }
         }
-        // A miner that quit by itself.
-        for i in 0..2 {
-            let (started, running) = (self.lanes()[i].started(), self.lanes()[i].running());
-            if self.was_started[i] && !started {
-                self.was_started[i] = false;
-                // Only a miner that ended by itself is a failed try. One
-                // stopped here for another profile is started again below,
-                // at once.
-                let ended = self.lane_mut(i).take_exit();
-                if let Some(why) = ended.filter(|_| self.on && !self.gate.paused()) {
-                    let wait = self.failed_try(i, why, now);
-                    self.event(
-                        "workload.mining.restart",
-                        format!("{} stopped by itself; starting it again in {} s", Self::lane_name(i), wait.as_secs()),
-                    );
-                }
-            }
-            if self.started_at[i].is_some_and(|t| now.saturating_duration_since(t) >= RAN_FINE) && running {
-                self.forget_tries(i);
-            }
-        }
-        if !may_start || !self.on || self.gate.paused() {
-            return;
-        }
-        let Some(lease) = self.lease.filter(|l| now < *l) else { return };
-        for i in 0..2 {
-            let w = self.lanes()[i];
-            if !w.started() && Self::ready(w) && self.retry_at[i].is_none_or(|t| now >= t) {
-                // Every failed try is told, the first one too.
-                if let Err(e) = self.start_lane(i, lease, now) {
-                    let wait = self.retry_at[i].map_or(0, |t| t.saturating_duration_since(now).as_secs());
-                    self.event(
-                        "workload.mining.restart",
-                        format!("{} didn't start ({e}); next try in {wait} s", Self::lane_name(i)),
-                    );
-                }
-            }
+        if self.started_at[i].is_some_and(|t| now.saturating_duration_since(t) >= RAN_FINE) && running {
+            self.forget_tries(i);
         }
     }
 }
