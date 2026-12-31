@@ -1,8 +1,7 @@
 //! TLS to the Hue bridge, pinned to the certificate seen at pairing.
 //!
-//! The TLS handshake path was never run against a real bridge or in tests.
-//! The tests below cover only the two decisions on bytes: whether the end
-//! certificate matches the pin, and what Remember mode records.
+//! Never run against a real bridge; the tests below shake hands with a TLS
+//! server of their own.
 //!
 //! The bridge's certificate chains to a private root and names no IP, so the
 //! usual checks can't pass. [`PinVerifier`] does exactly two things instead:
@@ -81,8 +80,8 @@ fn is_pin_mismatch(e: &rustls::Error) -> bool {
     matches!(e, rustls::Error::InvalidCertificate(CertificateError::Other(o)) if o.0.is::<BridgeChanged>())
 }
 
-/// An agent that speaks HTTPS only with the bridge `mode` allows (plain
-/// http passes through untouched).
+/// An agent that speaks HTTPS only, with the bridge `mode` allows only, and
+/// follows no redirect.
 pub fn agent(mode: TlsMode) -> Result<ureq::Agent, rustls::Error> {
     let provider = Arc::new(ring());
     let verifier = PinVerifier { mode, algs: provider.signature_verification_algorithms };
@@ -92,7 +91,9 @@ pub fn agent(mode: TlsMode) -> Result<ureq::Agent, rustls::Error> {
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
     let connector = ().chain(TcpConnector::default()).chain(PinnedTls { config: Arc::new(config) });
-    Ok(ureq::Agent::with_parts(ureq::config::Config::default(), connector, DefaultResolver::default()))
+    // A redirect would take the key along, to any address and unencrypted.
+    let config = ureq::config::Config::builder().https_only(true).max_redirects(0).build();
+    Ok(ureq::Agent::with_parts(config, connector, DefaultResolver::default()))
 }
 
 /// rustls's ring provider. Deprecated only for lacking post-quantum key
@@ -286,5 +287,129 @@ mod tests {
     fn an_agent_can_be_built_in_both_modes() {
         assert!(agent(TlsMode::Pin([0; 32])).is_ok());
         assert!(agent(TlsMode::Remember(Arc::default())).is_ok());
+    }
+}
+
+/// The agent against a TLS server in the same process. The two certificates
+/// and keys were made for this test and are used nowhere else.
+#[cfg(test)]
+mod real_handshake {
+    use super::*;
+    use std::net::TcpListener;
+    static A: (&[u8], &[u8]) = (include_bytes!("testdata/a.crt.der"), include_bytes!("testdata/a.key.der"));
+    static B: (&[u8], &[u8]) = (include_bytes!("testdata/b.crt.der"), include_bytes!("testdata/b.key.der"));
+
+    /// Answers each connection with the next reply; returns what it was sent.
+    fn bridge(
+        cert: &'static [u8],
+        key: &'static [u8],
+        versions: &'static [&'static rustls::SupportedProtocolVersion],
+        replies: Vec<String>,
+    ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.to_vec()).into();
+            let provider = Arc::new(ring());
+            let signer = provider.key_provider.load_private_key(key).unwrap();
+            let certified =
+                Arc::new(rustls::sign::CertifiedKey::new(vec![CertificateDer::from(cert.to_vec())], signer));
+            let cfg = rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+            let cfg = Arc::new(cfg);
+            let mut seen = vec![];
+            for r in replies {
+                let (sock, _) = l.accept().unwrap();
+                sock.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+                let mut s = StreamOwned::new(rustls::ServerConnection::new(cfg.clone()).unwrap(), sock);
+                let mut buf = [0; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = s.write_all(r.as_bytes());
+                s.conn.send_close_notify();
+                let _ = s.flush();
+            }
+            seen
+        });
+        (port, t)
+    }
+    fn ok(body: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+    }
+
+    #[test]
+    fn remember_then_pin_over_both_versions() {
+        for v in [&[&rustls::version::TLS12][..], &[&rustls::version::TLS13][..]] {
+            let big = "x".repeat(300_000);
+            let (port, t) = bridge(A.0, A.1, Box::leak(v.to_vec().into_boxed_slice()), vec![ok("hi"), ok(&big)]);
+            let slot = Arc::new(Mutex::new(None));
+            let url = format!("https://127.0.0.1:{port}/x");
+            let mut r = agent(TlsMode::Remember(slot.clone())).unwrap().get(&url).call().unwrap();
+            assert_eq!(r.body_mut().read_to_string().unwrap(), "hi");
+            let pin = slot.lock().unwrap().unwrap();
+            let mut r = agent(TlsMode::Pin(pin)).unwrap().get(&url).header("hue-application-key", "k").call().unwrap();
+            assert_eq!(r.body_mut().read_to_string().unwrap().len(), big.len());
+            assert!(t.join().unwrap()[1].contains("hue-application-key"));
+        }
+    }
+    #[test]
+    fn another_certificate_gets_nothing() {
+        let (port, t) = bridge(B.0, B.1, ALL_VERSIONS, vec![ok("hi")]);
+        let e = agent(TlsMode::Pin(cert_sha256(A.0)))
+            .unwrap()
+            .get(format!("https://127.0.0.1:{port}/x"))
+            .header("hue-application-key", "k")
+            .call()
+            .unwrap_err();
+        assert!(is_bridge_changed(&e), "{e:?}");
+        assert_eq!(t.join().unwrap(), [""]);
+    }
+    #[test]
+    fn a_copied_certificate_without_its_key_is_refused() {
+        for v in [&[&rustls::version::TLS12][..], &[&rustls::version::TLS13][..]] {
+            let (port, t) = bridge(A.0, B.1, Box::leak(v.to_vec().into_boxed_slice()), vec![ok("hi")]);
+            let e = agent(TlsMode::Pin(cert_sha256(A.0)))
+                .unwrap()
+                .get(format!("https://127.0.0.1:{port}/x"))
+                .call()
+                .unwrap_err();
+            let refused = ureq::Error::Rustls(rustls::Error::InvalidCertificate(CertificateError::BadSignature));
+            assert_eq!(e.to_string(), refused.to_string());
+            assert_eq!(t.join().unwrap(), [""]);
+        }
+    }
+    #[test]
+    fn a_redirect_to_plain_http_does_not_carry_the_key() {
+        let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+        plain.set_nonblocking(true).unwrap();
+        let to = format!(
+            "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{}/y\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            plain.local_addr().unwrap().port()
+        );
+        let (port, t) = bridge(A.0, A.1, ALL_VERSIONS, vec![to]);
+        let a = agent(TlsMode::Pin(cert_sha256(A.0))).unwrap();
+        let c = std::thread::spawn(move || {
+            let _ = a
+                .get(format!("https://127.0.0.1:{port}/x"))
+                .header("hue-application-key", "SECRET")
+                .config()
+                .timeout_global(Some(std::time::Duration::from_secs(2)))
+                .build()
+                .call();
+        });
+        t.join().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let got = plain.accept().ok().map(|(mut s, _)| {
+            s.set_nonblocking(false).unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+            let mut b = [0; 2048];
+            let n = s.read(&mut b).unwrap_or(0);
+            String::from_utf8_lossy(&b[..n]).into_owned()
+        });
+        c.join().unwrap();
+        assert_eq!(got, None, "it asked the other address");
     }
 }
