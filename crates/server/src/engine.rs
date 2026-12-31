@@ -430,6 +430,9 @@ impl Engine {
                         activity = applied;
                     }
                 }
+                if step.new_room {
+                    sync.bring_history(self.room_history());
+                }
                 if step.applied || step.room_entries || self.sync_learning_pending {
                     // How much the next correction may teach, from the room's
                     // shared history (corrections typed on any machine).
@@ -700,6 +703,23 @@ impl Engine {
         self.learn_weight = Some(l.weight);
     }
 
+    /// Corrections, airing and the heater from before this machine had a
+    /// fleet, oldest first.
+    fn room_history(&self) -> Vec<(i64, String, serde_json::Value)> {
+        use hashheater_core::room::learning::{CORRECTED, HISTORY};
+        let Some(store) = &self.store else { return Vec::new() };
+        let from = unix_now() as i64 - hashheater_sync::LOG_KEEP_MS / 1000;
+        let mut v: Vec<_> = HISTORY
+            .iter()
+            .flat_map(|kind| store.events_of(kind, from).unwrap_or_default())
+            // The switches' data holds people and the cat: that stays here.
+            .map(|e| (e.ts, e.data.filter(|_| e.kind == CORRECTED).unwrap_or_default(), e.kind))
+            .map(|(ts, data, kind)| (ts, kind, data))
+            .collect();
+        v.sort_by_key(|e| e.0);
+        v
+    }
+
     /// Continue from the last stored room estimate instead of starting over.
     /// While the app was closed the PC was (as far as we know) not heating,
     /// so the room cooled towards its base temperature in the meantime.
@@ -964,5 +984,20 @@ mod tests {
         let mut e = engine(Some(store));
         e.resume_learning(now);
         assert!(e.learn_weight.unwrap() > 0.99);
+    }
+
+    #[test]
+    fn the_history_for_the_fleet_has_no_people_or_cat() {
+        let cfg = std::sync::Arc::new(std::sync::RwLock::new(hashheater_core::config::Config::default()));
+        let store = Store::open_in_memory().unwrap();
+        let mut e = Engine::new(hashheater_core::sensors::SensorHub::simulated(), true, cfg, Some(store)).0;
+        let now = unix_now() as i64;
+        let on = RoomActivity { airing: true, people: 2, cat: true, ..Default::default() };
+        e.log_activity(now - 60, RoomActivity::default(), on, 20.0);
+        e.log_observation(now - 30, 20.0, 21.0, None);
+        let h = e.room_history();
+        assert_eq!(h.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["room.airing.start", "room.observed"]);
+        assert!(h[0].2.is_null());
+        assert_eq!(h[1].2["observed_c"], 21.0);
     }
 }
