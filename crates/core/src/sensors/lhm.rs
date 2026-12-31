@@ -181,9 +181,7 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
                 if f.kind == "Power" && label.contains("package") {
                     out[i].power_w = Some(Reading::measured(f.value));
                 }
-                if f.kind == "Temperature"
-                    && (label.contains("tctl") || label.contains("package") || label == "core (tctl/tdie)")
-                {
+                if f.kind == "Temperature" && (label.contains("tctl") || label.contains("package")) {
                     out[i].temp_c = Some(Reading::measured(f.value));
                 }
                 extras.push((i, extra));
