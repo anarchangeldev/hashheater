@@ -55,9 +55,13 @@
       starting = false
     }
   }
+  function onLive(now: boolean) {
+    live = now
+    if (live) startError = ''
+  }
   /** A page left open in a browser is still the old version's. */
   const reload = () => !isDesktop() && location.reload()
-  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l), onUpdated: reload })
+  const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive, onUpdated: reload })
   onDestroy(stop)
   const demo = $derived(!live && snap !== null)
   $effect(() => form.follow(live, demo))
