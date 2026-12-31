@@ -585,11 +585,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whatever_changes_something_needs_the_token() {
+    async fn whatever_changes_something_or_tells_a_secret_needs_the_token() {
         let app = router(state_with_snapshot(), UiSource::None);
-        let changing = routes().into_iter().filter(|(method, _)| *method != "GET").collect::<Vec<_>>();
-        assert!(changing.len() > 20, "the routes were found: {}", changing.len());
-        for (method, path) in changing {
+        let secret = ["/api/fleet/password"];
+        let guarded = |(method, path): &(&str, String)| *method != "GET" || secret.contains(&path.as_str());
+        let guarded: Vec<_> = routes().into_iter().filter(guarded).collect();
+        assert!(guarded.len() > 20, "the routes were found: {}", guarded.len());
+        assert_eq!(guarded.iter().filter(|(method, _)| *method == "GET").count(), secret.len());
+        for (method, path) in guarded {
             let request = HttpRequest::builder().method(method).uri(&path).header("host", "localhost");
             let request = from("127.0.0.1", request.body(Body::empty()).unwrap());
             assert_eq!(call(app.clone(), request).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
