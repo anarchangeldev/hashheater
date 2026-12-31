@@ -21,9 +21,9 @@ pub const HISTORY: [&str; 6] = [CORRECTED, DESCRIBED, AIRING_ON, AIRING_OFF, HEA
 pub struct Learning {
     /// See [`LearnedOffset`]: 0 right after a correction, towards 1 later.
     pub weight: f64,
-    /// Airing or the space heater since the last correction.
+    /// Airing or the space heater since the last correction or new description.
     pub disturbed: bool,
-    /// Unix seconds.
+    /// Unix seconds; `None` too when the room was described anew since.
     pub last_correction: Option<f64>,
 }
 
@@ -40,15 +40,17 @@ impl Learning {
         // A machine whose clock was ahead may have dated events in the future.
         let mut v: Vec<_> = events.into_iter().map(|(ts, kind)| (ts.min(now), kind)).collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let last = v.iter().rposition(|e| e.1 == CORRECTED);
-        let since = &v[last.map_or(0, |i| i + 1)..];
+        // Both start learning over: after a new description the estimate first
+        // has to go where that one says.
+        let start = v.iter().rposition(|e| [CORRECTED, DESCRIBED].contains(&e.1));
+        let since = &v[start.map_or(0, |i| i + 1)..];
         // An "off" without an "on" means it was on over the correction.
         let disturbed = since.iter().any(|e| [AIRING_ON, AIRING_OFF, HEATER_ON, HEATER_OFF].contains(&e.1));
         let mut l = LearnedOffset::default();
-        if let Some(from) = last.map(|i| v[i].0).or(running_since) {
+        if let Some(from) = start.map(|i| v[i].0).or(running_since) {
             l.advance(now - from, model);
         }
-        Self { weight: l.weight, disturbed, last_correction: last.map(|i| v[i].0) }
+        Self { weight: l.weight, disturbed, last_correction: start.filter(|&i| v[i].1 == CORRECTED).map(|i| v[i].0) }
     }
 }
 
@@ -78,6 +80,16 @@ mod tests {
         assert_eq!(of(&[], None).weight, 0.0);
         assert_eq!(of(&[], Some(NOW)).weight, 0.0);
         assert!(of(&[], Some(NOW - 3.0 * DAY)).weight > 0.99);
+    }
+
+    #[test]
+    fn a_new_description_starts_over() {
+        let events = [(NOW - 9.0 * DAY, CORRECTED), (NOW - 2.0 * DAY, AIRING_ON), (NOW - 60.0, DESCRIBED)];
+
+        let l = of(&events, Some(0.0));
+
+        assert!(l.weight < 0.01, "today's description had no say yet: {}", l.weight);
+        assert_eq!((l.disturbed, l.last_correction), (false, None));
     }
 
     #[test]

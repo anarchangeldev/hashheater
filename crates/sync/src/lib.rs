@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Room temperatures that are taken from another machine.
+const TEMPS_C: std::ops::RangeInclusive<f64> = -30.0..=60.0;
+
 /// No message for this long: the machine is gone.
 pub const SILENT_MS: i64 = 20_000;
 /// Heat of a machine that went silent still counts for this long.
@@ -555,7 +558,7 @@ impl Replica {
             Msg::Groups { groups } => self.take_groups(from, groups, now),
             Msg::Log { batch } => self.take_batch(from, batch),
             Msg::Beat(b) => {
-                let ok = (0.0..=20_000.0).contains(&b.heat_w) && (-30.0..=60.0).contains(&b.temp_c);
+                let ok = (0.0..=20_000.0).contains(&b.heat_w) && TEMPS_C.contains(&b.temp_c);
                 if ok && (b.correction == Stamp::default() || b.correction.valid()) {
                     self.peers.entry(from.into()).or_default().beat = Some((b, now.mono_ms));
                 }
@@ -689,7 +692,8 @@ impl Replica {
         self.drop_old(now);
         let beat = Beat {
             heat_w,
-            temp_c: adopt_c.unwrap_or(temp_c),
+            // The others drop a beat out of range, and this machine's heat with it.
+            temp_c: adopt_c.unwrap_or(temp_c).clamp(*TEMPS_C.start(), *TEMPS_C.end()),
             correction: self.s.room.correction.clone(),
             settled: self.settled,
         };
@@ -713,6 +717,19 @@ mod tests {
     use std::collections::VecDeque;
 
     const T0: i64 = 1_800_000_000_000;
+
+    #[test]
+    fn a_very_hot_estimate_still_brings_its_heat() {
+        let now = Now { mono_ms: T0, utc_ms: T0 };
+        let mut hot = Replica::new("hot", "log", Saved::default(), now);
+        hot.set_me("Hot", Some("r"), false, now);
+        hot.connected("other");
+
+        let sent = hot.tick(62.9, 750.0, now).out;
+
+        let beat = sent.iter().find_map(|(_, m)| if let Msg::Beat(b) = m { Some(b) } else { None }).unwrap();
+        assert_eq!((beat.temp_c, beat.heat_w), (60.0, 750.0), "the others drop a beat out of range whole");
+    }
 
     /// Small deterministic generator, so a failing seed can be replayed.
     struct Rng(u64);

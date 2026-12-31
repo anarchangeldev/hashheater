@@ -212,13 +212,14 @@ impl Store {
         Ok(self.conn.query_row("SELECT MIN(ts) FROM metrics WHERE series = ?1", params![series], |r| r.get(0))?)
     }
 
-    /// The most recent point of a series, at any resolution.
-    pub fn latest(&self, series: &str) -> anyhow::Result<Option<Point>> {
+    /// The most recent point of a series up to `until`, at any resolution. A
+    /// clock that was ahead once leaves points in the future behind.
+    pub fn latest(&self, series: &str, until: i64) -> anyhow::Result<Option<Point>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT ts, value FROM metrics WHERE series = ?1 ORDER BY ts DESC LIMIT 1",
-                params![series],
+                "SELECT ts, value FROM metrics WHERE series = ?1 AND ts <= ?2 ORDER BY ts DESC LIMIT 1",
+                params![series, until],
                 |r| Ok(Point { ts: r.get(0)?, value: r.get(1)? }),
             )
             .optional()?)
@@ -380,10 +381,11 @@ mod tests {
     #[test]
     fn latest_point() {
         let mut s = Store::open_in_memory().unwrap();
-        assert!(s.latest("room_c").unwrap().is_none());
+        assert!(s.latest("room_c", 100).unwrap().is_none());
         s.record(10, &[("room_c", 20.5)]).unwrap();
         s.record(20, &[("room_c", 21.0)]).unwrap();
-        assert_eq!(s.latest("room_c").unwrap(), Some(Point { ts: 20, value: 21.0 }));
+        assert_eq!(s.latest("room_c", 100).unwrap(), Some(Point { ts: 20, value: 21.0 }));
+        assert_eq!(s.latest("room_c", 19).unwrap().map(|p| p.ts), Some(10));
     }
 
     #[test]
