@@ -48,7 +48,7 @@
   }
 </script>
 
-<SettingsForm {live} cards={CARDS} edits={EDITS}>
+<SettingsForm cards={CARDS} edits={EDITS}>
   <section class="card" id="set-room">
     <h3>🏠 Room</h3>
     <div class="row">

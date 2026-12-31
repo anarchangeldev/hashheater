@@ -96,7 +96,7 @@
   }
 </script>
 
-<SettingsForm {live} {cards} edits={EDITS}>
+<SettingsForm {cards} edits={EDITS}>
   <section class="card" id="set-power">
     <h3>⚡ Electricity</h3>
     <div class="row">

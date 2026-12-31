@@ -1,8 +1,9 @@
-// The one place that saves what the Room and Settings pages edit. Both show
-// the same `settings`; only what was changed here is sent to the core.
+// The one place that reads and saves the core's config. The Room and Settings
+// pages edit the same `settings`; only what was changed here is sent.
 
-import { ApiError, fromCore, getConfig, getToken, patchConfig, toCore, type CoreConfig } from './api'
+import { ApiError, fromCore, getConfig, getToken, patchConfig, toCore, why, type CoreConfig } from './api'
 import { edits, rebase, refill, same } from './merge'
+import { poll } from './poll'
 import { DEFAULTS, saveSettings, settings, type Settings } from './settings.svelte'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'local' | 'needs-token' | 'error'
@@ -14,7 +15,9 @@ class Form {
   core = $state<CoreConfig | null>(null)
   state = $state<SaveState>('idle')
   error = $state('')
-  /** Whether a core answers; the page sets it. */
+  /** Why the config can't be read; empty once it was. */
+  loadError = $state('')
+  /** Whether a core answers; see `follow`. */
   live = false
 
   /** The settings the page started from; only what differs from them is saved. */
@@ -22,6 +25,7 @@ class Form {
   #lastEdit = 0
   /** Counts saves, so that a config read before one can't undo it. */
   #saves = 0
+  #stop: (() => void) | undefined
   #pushes = Promise.resolve()
   #timer: ReturnType<typeof setTimeout> | undefined
   #flash: ReturnType<typeof setTimeout> | undefined
@@ -40,22 +44,28 @@ class Form {
     saveSettings()
   }
 
+  /** A core answers now, or doesn't: read its settings, and pick up changes made elsewhere (another window, the TUI, the API). */
+  follow(live: boolean) {
+    this.live = live
+    this.#stop?.()
+    this.#stop = live ? poll(this.#refresh, 5000) : undefined
+  }
+
   /** Read the core's settings. What was edited and not saved yet stays. */
   async load() {
     const saves = this.#saves
     try {
       const fresh = await getConfig()
       if (saves === this.#saves && !same(fresh, this.core)) this.#adopt(fresh, this.#loaded)
-    } catch {
-      // offline for a moment: keep what's shown
+      this.loadError = ''
+    } catch (e) {
+      this.loadError = why(e)
     }
   }
 
-  /** Pick up changes made elsewhere (another window, the TUI, the API), unless someone is editing here right now. */
-  refresh = () => {
-    if (!this.live || !this.core || document.hidden || Date.now() - this.#lastEdit < 15000) return
-    const el = document.activeElement
-    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return
+  /** Not while someone is editing here, once there is something to edit. */
+  #refresh = () => {
+    if (this.core && (Date.now() - this.#lastEdit < 15000 || document.activeElement?.matches('input, select, textarea'))) return
     this.load()
   }
 
@@ -78,8 +88,13 @@ class Form {
 
   async #push() {
     clearTimeout(this.#flash)
-    if (!this.live || !this.core || !this.#loaded) {
+    if (!this.live) {
       this.state = 'local'
+      return
+    }
+    if (!this.core || !this.#loaded) {
+      this.state = 'error'
+      this.error = "HashHeater's settings couldn't be read yet"
       return
     }
     if (!getToken()) {

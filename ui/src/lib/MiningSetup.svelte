@@ -6,6 +6,7 @@
     getToken,
     MINING_HIDDEN,
     patchMining,
+    why,
     type MinerKind,
     type MinerProfile,
     type MiningConfig,
@@ -13,6 +14,7 @@
     type Revenue,
   } from './api'
   import { edits } from './merge'
+  import { poll } from './poll'
   import { withOptionsOf, wholeSetup } from './mining-form'
   import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
@@ -57,14 +59,16 @@
     loaded = structuredClone(c)
   }
 
+  let loadError = $state('')
   async function load() {
     try {
       const c = await getMining()
       c.gaming ??= { enabled: true, detect_libraries: true, programs: [], ignore: [], resume_after_s: 60 }
       c.prices.account_stats ??= false
       adopt(c)
-    } catch {
-      cfg = null
+      loadError = ''
+    } catch (e) {
+      loadError = why(e)
     }
   }
   async function refresh() {
@@ -76,11 +80,11 @@
   }
   $effect(() => {
     if (!live) return
-    // Once: a reconnect must not replace what is being edited.
-    if (!cfg) load()
-    refresh()
-    const t = setInterval(refresh, 5000)
-    return () => clearInterval(t)
+    return poll(() => {
+      // Until it came: later it must not replace what is being edited.
+      if (!cfg) load()
+      refresh()
+    }, 5000)
   })
 
   function newId() {
@@ -206,7 +210,9 @@
   const nameOf = (id: string | null) => rows.find((p) => p.id === id)?.name ?? id ?? '—'
 </script>
 
-{#if live && cfg}
+{#if live && !cfg && loadError}
+  <section class="card"><p class="warn" role="alert">The mining setup couldn't be read: {loadError}. Trying again…</p></section>
+{:else if live && cfg}
   <section class="card mining">
     <h3>Mining</h3>
 

@@ -7,8 +7,7 @@
   import { same } from './merge'
   import TwiceButton from './TwiceButton.svelte'
 
-  let { live, cards, edits, children }: {
-    live: boolean
+  let { cards, edits, children }: {
     /** The cards to jump to; each has the element id `set-<id>`. */
     cards: { id: string; label: string }[]
     /** What "Reset to defaults" on this page puts back. */
@@ -25,18 +24,10 @@
     if (id) setTimeout(() => jump(id), 50)
   }
 
-  $effect(() => {
-    form.live = live
-    if (live) form.load()
-  })
-  onMount(() => {
-    jumpToHash()
-    const every = setInterval(form.refresh, 10000)
-    return () => clearInterval(every)
-  })
+  onMount(jumpToHash)
 </script>
 
-<svelte:window onfocus={form.refresh} onhashchange={jumpToHash} />
+<svelte:window onhashchange={jumpToHash} />
 
 <div class="settings-form" onchange={form.changed}>
   <nav class="jump" aria-label="Sections of this page">

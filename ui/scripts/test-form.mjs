@@ -1,5 +1,6 @@
 // Tests for src/lib/form.svelte.ts, against a made-up core.
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
 import { load, test } from './testing.mjs'
 
 const stored = new Map([['hashheater.token', 'made-up']])
@@ -9,6 +10,7 @@ globalThis.localStorage = {
   removeItem: (k) => stored.delete(k),
 }
 globalThis.window ??= {}
+globalThis.document = { hidden: false, activeElement: null, addEventListener() {}, removeEventListener() {} }
 
 const { form } = await load('/src/lib/form.svelte.ts')
 const { settings } = await load('/src/lib/settings.svelte.ts')
@@ -20,10 +22,12 @@ const merged = (a, b) => (isObject(a) && isObject(b) ? Object.fromEntries([...ne
 let core
 let sent = []
 let refuse = null
+let broken = false
 /** Runs after the core has made its answer, before the page gets it. */
 let meanwhile = async () => {}
 globalThis.fetch = async (url, { method = 'GET', body } = {}) => {
   assert.ok(String(url).endsWith('/api/config'), String(url))
+  if (broken) return new Response('the disk is full', { status: 500 })
   if (method === 'PATCH') {
     const refused = typeof refuse === 'function' ? refuse(JSON.parse(body)) : refuse
     if (refused) {
@@ -49,8 +53,30 @@ core = {
   room_sensor: { sensor_id: null },
   weather: { enabled: false, label: '', latitude: 0, longitude: 0 },
 }
-form.live = true
-await form.load()
+
+await test('a first read that fails is told and tried again', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const answered = () => new Promise((done) => setImmediate(done))
+  try {
+    broken = true
+    form.follow(true)
+    await answered()
+    assert.equal(form.core, null)
+    assert.equal(form.loadError, 'the disk is full')
+    await form.push()
+    assert.equal(form.state, 'error', 'a core runs, so this is not "saved in this browser"')
+
+    broken = false
+    mock.timers.tick(5000)
+    await answered()
+    assert.equal(form.core?.room.name, 'Office')
+    assert.equal(form.loadError, '')
+    form.follow(false)
+  } finally {
+    mock.timers.reset()
+  }
+  form.live = true
+})
 
 await test('the page shows what the core holds', () => {
   assert.equal(settings.room_name, 'Office')

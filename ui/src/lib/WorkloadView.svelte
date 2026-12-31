@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { ApiError, getConfig, getToken, setWorkload, startProvider, patchConfig, type CoreConfig } from './api'
+  import { ApiError, getToken, setWorkload, startProvider } from './api'
+  import { form } from './form.svelte'
   import { settings } from './settings.svelte'
   import { fmtWorkStat } from './fun'
   import { limitEdits, type TypedLimits } from './guard'
@@ -141,31 +142,19 @@
   )
 
   // ---- guard limits editor ----
-  let core = $state<CoreConfig | null>(null)
   // From the core; the browser's copy only until it answers (and in the demo).
-  const electricity = $derived(core?.electricity ?? settings)
+  const electricity = $derived(form.core?.electricity ?? settings)
   /** What the core has; only what is typed over it is kept here. */
-  const limits = $derived(core?.workload?.guard)
+  const limits = $derived(form.core?.workload?.guard)
   let typedLimits = $state<TypedLimits>({})
   let saved = $state('')
-  async function loadLimits() {
-    try {
-      core = await getConfig()
-    } catch {
-      core = null
-    }
-  }
-  $effect(() => {
-    if (live && !core) loadLimits()
-  })
   /** The menu shows what is saved, also when saving failed. */
   async function setOnStart(menu: HTMLSelectElement) {
-    if (!core?.workload) return
     message = ''
     try {
-      core = await patchConfig({ workload: { on_start: menu.value } })
+      await form.patch({ workload: { on_start: menu.value } })
     } catch (e) {
-      menu.value = core.workload?.on_start ?? 'off'
+      menu.value = form.core?.workload?.on_start ?? 'off'
       message = e instanceof ApiError ? e.message : String(e)
     }
   }
@@ -177,7 +166,7 @@
     try {
       const sent = { ...typedLimits }
       const guard = limitEdits(limits, sent)
-      if (guard) core = await patchConfig({ workload: { guard } })
+      if (guard) await form.patch({ workload: { guard } })
       // What was typed meanwhile stays.
       for (const { key } of LIMIT_FIELDS) if (typedLimits[key] === sent[key]) delete typedLimits[key]
       saved = 'Saved.'
@@ -287,10 +276,10 @@
         {#if w.threads}Uses {w.threads} CPU threads at the lowest priority.{/if}
       </p>
       {/if}
-      {#if core?.workload}
+      {#if form.core?.workload}
         <label class="onstart">
           <span>When HashHeater starts</span>
-          <select value={core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget)}>
+          <select value={form.core.workload.on_start ?? 'off'} onchange={(e) => setOnStart(e.currentTarget)}>
             <option value="off">heating stays off</option>
             <option value="resume">resume the last mode</option>
           </select>

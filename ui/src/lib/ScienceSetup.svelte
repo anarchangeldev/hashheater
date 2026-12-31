@@ -2,17 +2,15 @@
   import WorkHistory from './WorkHistory.svelte'
   import {
     ApiError,
-    getConfig,
     getScienceStatus,
     getToken,
-    patchConfig,
     startProvider,
-    type CoreConfig,
     type FoldingDetails,
     type FoldDevices,
     type FoldingSettings,
     type FoldingUnit,
   } from './api'
+  import { form } from './form.svelte'
   import type { Snapshot } from './types'
   import { fmtWorkStat } from './fun'
 
@@ -96,48 +94,43 @@
   }
 
   // ---- identity ----
-  let core = $state<CoreConfig | null>(null)
-  let form = $state<FoldingSettings>({ user: '', team: null, passkey: '', set_on_client: false })
+  const folding = $derived(form.core?.workload?.folding)
+  let who = $state<FoldingSettings>({ user: '', team: null, passkey: '', set_on_client: false })
   let message = $state('')
   let saved = $state('')
   let busy = $state(false)
 
-  async function load() {
-    try {
-      core = await getConfig()
-      if (core.workload?.folding) form = { ...core.workload.folding }
-    } catch {
-      core = null
-    }
-  }
+  // Once: what is being edited must not be replaced.
+  let filled = $state(false)
   $effect(() => {
-    if (live && shown && !core) load()
+    if (filled || !folding) return
+    filled = true
+    who = { ...folding }
   })
 
   // What the client itself has; fills an empty form once.
   const client = $derived(info?.client ?? null)
   let prefilled = false
   $effect(() => {
-    if (prefilled || !core || !client) return
+    if (prefilled || !filled || !client) return
     prefilled = true
-    const empty = !form.user && !form.passkey && form.team == null
+    const empty = !who.user && !who.passkey && who.team == null
     if (!empty) return
-    if (client.user && client.user !== 'Anonymous') form.user = client.user
-    if (client.team && client.team !== HASHHEATER_TEAM) form.team = client.team
+    if (client.user && client.user !== 'Anonymous') who.user = client.user
+    if (client.team && client.team !== HASHHEATER_TEAM) who.team = client.team
   })
 
   // ---- what folds ----
-  const devices = $derived<FoldDevices>(core?.workload?.folding?.devices ?? 'client')
+  const devices = $derived<FoldDevices>(folding?.devices ?? 'client')
   const hasGpu = $derived(fd?.gpus.some((g) => g.supported) ?? false)
   let devMsg = $state('')
   /** The menu shows what is saved, also when saving failed. */
   async function setDevices(menu: HTMLSelectElement) {
-    if (!core?.workload) return
     const d = menu.value as FoldDevices
     devMsg = ''
     try {
       if (!getToken()) throw new Error('Add the API token in Settings first.')
-      core = await patchConfig({ workload: { folding: { devices: d } } })
+      await form.patch({ workload: { folding: { devices: d } } })
       devMsg = d === 'client' ? 'Saved.' : 'Saved — the client follows within a few seconds while Science is on.'
     } catch (e) {
       menu.value = devices
@@ -146,14 +139,13 @@
   }
 
   async function save() {
-    if (!core?.workload) return
     message = ''
     saved = ''
     if (!getToken()) {
       message = 'Add the API token in Settings first.'
       return
     }
-    const team = form.team == null || String(form.team) === '' ? null : Number(form.team)
+    const team = who.team == null || String(who.team) === '' ? null : Number(who.team)
     if (team != null && !(Number.isInteger(team) && team >= 0)) {
       message = 'The team is a whole number (empty for HashHeater, 0 for none).'
       return
@@ -161,9 +153,9 @@
     busy = true
     try {
       // Who folds; what folds has its own switch above.
-      const { devices: _, ...who } = form
-      core = await patchConfig({ workload: { folding: { ...who, user: form.user.trim(), passkey: form.passkey.trim(), team } } })
-      if (core.workload?.folding) form = { ...core.workload.folding }
+      const { devices: _, ...identity } = who
+      await form.patch({ workload: { folding: { ...identity, user: who.user.trim(), passkey: who.passkey.trim(), team } } })
+      if (folding) who = { ...folding }
       saved = 'Saved.'
     } catch (e) {
       message = e instanceof ApiError ? e.message : String(e)
@@ -255,7 +247,7 @@
           <li><span>Version</span><b>{fd.version || '—'}</b></li>
           <li>
             <span>Fold on</span>
-            <select value={devices} disabled={!core} onchange={(e) => setDevices(e.currentTarget)}>
+            <select value={devices} disabled={!folding} onchange={(e) => setDevices(e.currentTarget)}>
               <option value="client">as set in the Folding@home web control</option>
               <option value="auto">everything this machine has{hasGpu ? ' (CPU + GPU)' : ' (CPU)'}</option>
               {#if hasGpu}<option value="gpu">graphics card only</option>{/if}
@@ -289,31 +281,31 @@
         <details bind:open={teamOpen}>
           <summary>Change</summary>
           <div class="fields">
-            <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={form.user} /></label>
+            <label><span>User name</span><input type="text" maxlength="100" placeholder="Anonymous" bind:value={who.user} /></label>
             <div class="team">
               <span>Team</span>
               {#if editTeam}
-                <input type="number" min="0" step="1" placeholder="{HASHHEATER_TEAM} (HashHeater)" bind:value={form.team} />
+                <input type="number" min="0" step="1" placeholder="{HASHHEATER_TEAM} (HashHeater)" bind:value={who.team} />
                 <span class="muted small">Empty = HashHeater, 0 = no team.</span>
               {:else}
                 <span>
-                  {#if form.team == null || form.team === HASHHEATER_TEAM}🔥 HashHeater{:else if form.team === 0}no team{:else}team {form.team}{/if}
+                  {#if who.team == null || who.team === HASHHEATER_TEAM}🔥 HashHeater{:else if who.team === 0}no team{:else}team {who.team}{/if}
                   · <button class="linkish" onclick={() => (editTeam = true)}>change</button>
                 </span>
               {/if}
             </div>
             <label>
               <span>Passkey</span>
-              <input type="password" autocomplete="off" maxlength="32" placeholder="32 characters, optional" bind:value={form.passkey} />
+              <input type="password" autocomplete="off" maxlength="32" placeholder="32 characters, optional" bind:value={who.passkey} />
             </label>
-            <label class="check"><input type="checkbox" bind:checked={form.set_on_client} /><span>Set these in the Folding@home client</span></label>
+            <label class="check"><input type="checkbox" bind:checked={who.set_on_client} /><span>Set these in the Folding@home client</span></label>
           </div>
           <p class="muted small">
             The first time you turn Science on, a client in no team joins the HashHeater team; one already in a team keeps it (set
             team 0 here to stay in none). With “Set these in the Folding@home client” ticked, HashHeater writes user, team and passkey into the client.
             None of this is shown to other machines. An empty user name or passkey leaves the client's own alone.
           </p>
-          <button class="ghost" disabled={busy || !core} onclick={save}>Save</button> <span class="ok small">{saved}</span>
+          <button class="ghost" disabled={busy || !folding} onclick={save}>Save</button> <span class="ok small">{saved}</span>
           {#if message}<p class="warn">{message}</p>{/if}
         </details>
       </section>

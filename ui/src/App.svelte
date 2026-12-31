@@ -11,6 +11,7 @@
   import { why } from './lib/api'
   import { isDesktop, startCore } from './lib/desktop'
   import { connect } from './lib/connection'
+  import { form } from './lib/form.svelte'
   import { settings } from './lib/settings.svelte'
   import type { Snapshot } from './lib/types'
 
@@ -58,6 +59,7 @@
   const reload = () => !isDesktop() && location.reload()
   const stop = connect({ demo: !isDesktop(), getSettings: () => settings, onSnapshot: (s) => (snap = s), onLive: (l) => (live = l), onUpdated: reload })
   onDestroy(stop)
+  $effect(() => form.follow(live))
 </script>
 
 <svelte:window onhashchange={onHash} />
@@ -82,6 +84,7 @@
 
   <UpdateBanner />
   <StartWithComputer ask />
+  {#if live && !form.core && form.loadError}<p class="error" role="alert">HashHeater's settings couldn't be read: {form.loadError}. Trying again…</p>{/if}
 
   {#if !snap && (tab === 'heater' || tab === 'devices')}
     <p class="waiting">Waiting for HashHeater… The numbers appear by themselves once it answers.</p>
