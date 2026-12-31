@@ -1134,6 +1134,21 @@ mod tests {
     }
 
     #[test]
+    fn another_currency_starts_another_session() {
+        use hashheater_core::workload::{RunState, WorkloadStatus};
+        let store = Store::open_in_memory().unwrap();
+        let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
+        let mining = WorkloadStatus { mode: Mode::Mining, state: RunState::Running, ..Default::default() };
+        for (ts, currency) in [(1000, "CZK"), (1001, "CZK"), (1002, "EUR"), (1003, "EUR")] {
+            e.mining.lock().unwrap().currency = currency.into();
+            e.track_session(&mining, 1.0, ts, Instant::now());
+        }
+        let sessions = e.store.as_ref().unwrap().sessions(10).unwrap();
+        let currencies: Vec<_> = sessions.iter().map(|s| (s.start, s.currency.as_deref())).collect();
+        assert_eq!(currencies, [(1002, Some("EUR")), (1000, Some("CZK"))]);
+    }
+
+    #[test]
     fn learning_survives_a_restart() {
         use hashheater_core::storage::{Level, Store};
         let cfg = Settings::default();

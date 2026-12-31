@@ -1,0 +1,25 @@
+// Tests for src/lib/history.ts: what past work adds up to.
+import assert from 'node:assert/strict'
+import { load, test } from './testing.mjs'
+
+const { perDay, totals } = await load('/src/lib/history.ts')
+const at = (day, hour) => new Date(2026, 2, day, hour).getTime() / 1000
+const session = (start, last, more = {}) => ({ id: start, mode: 'mining', label: 'x', start, last, seconds: last - start, energy_kwh: 0, revenue: null, cost: null, btc: null, currency: 'CZK', ...more })
+
+await test('a miner that runs for days counts on each of them', () => {
+  const days = perDay([session(at(10, 18), at(12, 6), { revenue: 36 })])
+  assert.deepEqual(days.map((d) => [new Date(d.day * 1000).getDate(), d.seconds / 3600, d.revenue]), [[12, 6, 6], [11, 24, 24], [10, 6, 6]])
+})
+
+await test('a day has all of its sessions, also one just started', () => {
+  const [day, ...others] = perDay([session(at(10, 20), at(10, 20)), session(at(10, 8), at(10, 9))])
+  assert.equal(others.length, 0)
+  assert.deepEqual([day.sessions, day.seconds], [2, 3600])
+  assert.equal(perDay([session(at(10, 22), at(11, 0))]).length, 1, 'ended at midnight')
+})
+
+await test('crowns and euros are not added together', () => {
+  const all = [session(at(11, 8), at(11, 9), { revenue: 2, currency: 'EUR' }), session(at(10, 8), at(10, 9), { revenue: 50 })]
+  assert.deepEqual([totals(all).revenue, totals(all).seconds], [2, 7200])
+  assert.deepEqual(perDay(all).map((d) => d.revenue), [2, 0])
+})

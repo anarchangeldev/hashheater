@@ -2,6 +2,7 @@
 //! it used and earned.
 
 use super::*;
+use hashheater_core::storage::WorkSession;
 
 /// A stopped session that starts again within this long (an update, a
 /// guard pause) continues instead of starting a new one.
@@ -33,8 +34,10 @@ impl Engine {
         };
         let label = label.or_else(|| w.workload.clone()).unwrap_or_else(|| w.mode.label().to_string());
         let mode = w.mode.label();
+        // The same work, paid in the same money.
+        let same = |s: &WorkSession| s.mode == mode && s.label == label && s.currency == currency;
         // Finish the session when work stops or changes.
-        if self.session.as_ref().is_some_and(|s| !running || s.mode != mode || s.label != label) {
+        if self.session.as_ref().is_some_and(|s| !running || !same(s)) {
             self.save_session(now);
             self.session = None;
         }
@@ -47,8 +50,8 @@ impl Engine {
                 .as_ref()
                 .and_then(|st| st.sessions(1).ok())
                 .and_then(|mut v| v.pop())
-                .filter(|s| s.mode == mode && s.label == label && s.last >= ts - SESSION_RESUME_S);
-            self.session = Some(resumed.unwrap_or_else(|| hashheater_core::storage::WorkSession {
+                .filter(|s| same(s) && s.last >= ts - SESSION_RESUME_S);
+            self.session = Some(resumed.unwrap_or_else(|| WorkSession {
                 id: None,
                 mode: mode.to_string(),
                 label: label.clone(),
@@ -59,7 +62,7 @@ impl Engine {
                 revenue: None,
                 cost: None,
                 btc: None,
-                currency: None,
+                currency: currency.clone(),
             }));
         }
         let Some(s) = self.session.as_mut() else { return };
@@ -79,9 +82,6 @@ impl Engine {
             add(&mut s.revenue, e.revenue_day);
             add(&mut s.cost, e.power_cost_day);
             add(&mut s.btc, e.revenue_btc_day);
-            if s.currency.is_none() {
-                s.currency = currency;
-            }
         }
         if self.session_saved.is_none_or(|t| now - t >= SESSION_SAVE_EVERY) || s.id.is_none() {
             self.save_session(now);
