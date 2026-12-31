@@ -338,4 +338,54 @@ mod tests {
             .await
         );
     }
+
+    /// One machine on its own, with a fleet password.
+    fn alone() -> (Arc<RoomSync>, Arc<Hub>, PathBuf) {
+        let (h, dir) = hub("a", &Password::generate());
+        (RoomSync::new(h.clone(), dir.clone(), "a", "A".into()), h, dir)
+    }
+
+    #[test]
+    #[ignore = "fails: an edit made here counts as applied, so the engine never logs it"]
+    fn an_edit_made_here_is_not_reported_as_taken_in() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        act.airing = true;
+        room.target_c = 21.0;
+        assert!(!s.step(&mut room, &mut act, 20.0, 0.0, false).applied);
+    }
+
+    #[test]
+    #[ignore = "fails: this machine and the fleet disagree after a restart"]
+    fn after_a_restart_the_room_is_what_the_fleet_has() {
+        let (s, h, dir) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        act.airing = true;
+        room.target_c = 21.0;
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        // Restarted before the config was saved; airing isn't saved at all.
+        let s = RoomSync::new(h, dir, "a", "A".into());
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!((room.target_c, act.airing), (21.0, true), "the others still see these");
+    }
+
+    #[test]
+    #[ignore = "fails: says no when nobody is linked right now"]
+    fn moving_rooms_works_while_the_others_are_off() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        {
+            let mut i = s.inner.lock().unwrap();
+            let now = RoomSync::now(&mut i);
+            for (g, v) in groups::of(&RoomConfig { name: "Other".into(), ..Default::default() }, act) {
+                i.r.set(&room_key("other", g), v, now);
+            }
+        }
+        assert!(s.join_room("other"));
+        assert_eq!(s.my_room().as_deref(), Some("other"));
+    }
 }
