@@ -584,8 +584,12 @@ impl PriceFeed {
         };
         if spawn {
             let (state, alive, fetch) = (Arc::clone(&self.state), Arc::clone(&self.alive), Arc::clone(&self.fetch));
-            let _ =
+            let started =
                 std::thread::Builder::new().name("mining-prices".into()).spawn(move || feed_loop(state, alive, fetch));
+            // Not started: not running, so the next call tries again.
+            if started.is_err() {
+                self.state.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+            }
         }
     }
 
@@ -812,7 +816,7 @@ impl ScriptFeed {
             a.running = true;
             let store = Arc::clone(&self.answers);
             let (command, args) = (command.to_path_buf(), args.to_vec());
-            let _ = std::thread::Builder::new().name("earnings-script".into()).spawn(move || {
+            let started = std::thread::Builder::new().name("earnings-script".into()).spawn(move || {
                 let r = run_script(&command, &args, &input);
                 let mut answers = store.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((_, a)) = answers.iter_mut().find(|(k, _)| *k == key) {
@@ -824,6 +828,8 @@ impl ScriptFeed {
                     }
                 }
             });
+            // Not started: not running, so the next call tries again.
+            a.running = started.is_ok();
         }
         // A script that keeps failing must not leave an old figure in
         // charge of switching forever: three missed refreshes and it's gone.

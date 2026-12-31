@@ -175,7 +175,11 @@ impl GameWatch {
         };
         if spawn {
             let (state, alive) = (Arc::clone(&self.state), Arc::clone(&self.alive));
-            let _ = std::thread::Builder::new().name("game-watch".into()).spawn(move || watch_loop(state, alive));
+            let started = std::thread::Builder::new().name("game-watch".into()).spawn(move || watch_loop(state, alive));
+            // Not started: not running, so the next call tries again.
+            if started.is_err() {
+                self.state.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+            }
         }
     }
 
