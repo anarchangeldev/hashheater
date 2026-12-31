@@ -1262,6 +1262,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_bridge_id_that_makes_no_sense_does_not_undo_a_pairing() {
+        use hashheater_core::smart::hue::Key;
+        let mut state = state_with_snapshot();
+        state.hue = crate::hue::tests::stand_in_link(&Default::default(), |_| {
+            let key = Key::new("made-up-application-key-0004");
+            Ok(crate::hue::Paired { key, pin: [9; 32], bridge_id: "not an id, with spaces".into() })
+        });
+        let app = router(state.clone(), UiSource::None);
+
+        let request = with_token("POST", "/api/hue/pair", json!({ "address": "192.168.50.22" }));
+        let (status, body) = call(app, from("127.0.0.1", request)).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hue = state.settings.read(|c| c.smart.hue.clone());
+        assert_eq!((hue.paired(), hue.bridge_id.as_str()), (true, ""), "kept, without the id");
+    }
+
+    #[tokio::test]
     async fn the_hue_room_and_the_switch_change_through_its_route() {
         let state = state_with_snapshot();
         state.settings.set(paired_hue).unwrap();

@@ -21,6 +21,12 @@
 //!   `hue_tls.rs`); a different certificate is [`ReadError::BridgeChanged`].
 //! - The application key is a secret: it is never logged and shows as
 //!   `<redacted>` in `Debug`.
+//!
+//! Resting on guesses, until tried on real hardware:
+//! - a temperature report's `changed` time: up to two hours old counts
+//!   (see [`STALE_AFTER_S`]);
+//! - anything the bridge lists as a light counts as a lamp, so a smart plug
+//!   that is on hints that somebody is in, too.
 
 use serde_json::Value;
 use std::fmt;
@@ -33,7 +39,8 @@ pub const MIN_V2_SWVERSION: u64 = 1_948_086_000;
 const ROUND_BRIDGE_MODEL: &str = "BSB001";
 /// Ids of the devices a Hue thermometer shows as start with this.
 pub const DEVICE_PREFIX: &str = "hue:";
-/// The heat source lamps were counted as; nothing adds it any more.
+/// What lamps were once counted as. Only caller.rs still names it, until
+/// the Mac's 1c3bc38 is merged; then it goes.
 pub const LIGHTS: &str = "lights";
 
 /// A device id that is a Hue thermometer.
@@ -41,8 +48,11 @@ pub fn is_hue_device(id: &str) -> bool {
     id.starts_with(DEVICE_PREFIX)
 }
 
-/// A temperature report older than this is not used.
-pub const STALE_AFTER_S: i64 = 30 * 60;
+/// A temperature report older than this is not used. A guess: the API
+/// calls the time `changed`, which may mean "the value last changed", so a
+/// room that holds its temperature reports nothing new for a long time.
+/// Two hours keeps its thermometer; nobody could confirm what it means.
+pub const STALE_AFTER_S: i64 = 2 * 3600;
 /// The bridge allows 19 characters for the device part of `devicetype`.
 const DEVICE_NAME_MAX: usize = 19;
 /// Biggest answer read from the bridge.
@@ -405,10 +415,9 @@ pub struct Seen {
     pub rooms: Vec<(String, String)>,
     /// How many lamps are on in the chosen room.
     pub lit: usize,
-    /// The freshest usable temperature in the chosen room.
-    pub temperature_c: Option<f64>,
-    /// The id of the sensor that temperature is from.
-    pub sensor_id: Option<String>,
+    /// Every usable thermometer in the chosen room: (its sensor's id, °C),
+    /// in the order of their ids.
+    pub temperatures: Vec<(String, f64)>,
 }
 
 impl Seen {
@@ -419,14 +428,14 @@ impl Seen {
         };
         let here = |owner: &String| room.devices.contains(owner);
         let lit = now.lights.iter().filter(|l| l.on && here(&l.owner)).count();
-        let freshest = now
+        let mut temperatures: Vec<_> = now
             .sensors
             .iter()
             .filter(|s| here(&s.owner))
-            .filter_map(|s| Some((s.changed_unix, s.usable(now_unix)?, &s.id)))
-            .max_by_key(|(changed, _, _)| *changed);
-        let (temperature_c, sensor_id) = freshest.map(|(_, c, id)| (Some(c), Some(id.clone()))).unwrap_or_default();
-        Seen { rooms, lit, temperature_c, sensor_id }
+            .filter_map(|s| Some((s.id.clone(), s.usable(now_unix)?)))
+            .collect();
+        temperatures.sort_by(|a, b| a.0.cmp(&b.0));
+        Seen { rooms, lit, temperatures }
     }
 
     /// [`Seen::new`] straight from the four v2 answers.
@@ -730,25 +739,49 @@ mod tests {
             temp("dev-t", true, true, "2026-01-15T11:50:00Z", 5.0),
             temp("dev-s", true, true, "2026-01-15T11:55:00.250Z", 21.5),
         ]);
-        let s = seen(&lights(), &t);
-        assert_eq!((s.temperature_c, s.sensor_id.as_deref()), (Some(21.5), Some("t-dev-s")));
+        assert_eq!(seen(&lights(), &t).temperatures, [("t-dev-s".into(), 21.5)]);
+    }
+
+    #[test]
+    fn every_thermometer_in_the_room_is_its_own_whichever_reported_last() {
+        let a = temp("dev-s", true, true, "2026-01-15T11:55:00Z", 21.5);
+        let b = temp("dev-2", true, true, "2026-01-15T11:58:00Z", 20.0);
+        let both = [("t-dev-2".to_string(), 20.0), ("t-dev-s".to_string(), 21.5)];
+
+        assert_eq!(seen(&lights(), &temps(vec![a.clone(), b.clone()])).temperatures, both);
+        assert_eq!(seen(&lights(), &temps(vec![b, a])).temperatures, both, "the same ids, in the same order");
+    }
+
+    #[test]
+    fn a_room_that_holds_its_temperature_keeps_its_thermometer_for_two_hours() {
+        // A guess: `changed` may mean "the value last changed", so a steady
+        // room reports nothing new for a long time.
+        let t = temps(vec![temp("dev-s", true, true, "2026-01-15T10:30:00Z", 21.5)]);
+        assert_eq!(seen(&lights(), &t).temperatures, [("t-dev-s".into(), 21.5)]);
+    }
+
+    #[test]
+    fn the_pinned_hash_never_shows_in_debug() {
+        let shown = format!("{:?}", TlsMode::Pin([0xab; 32]));
+        assert!(!shown.contains("171") && !shown.to_lowercase().contains("ab, "), "{shown}");
+        assert!(shown.contains("Pin"), "{shown}");
     }
 
     #[test]
     fn a_stale_temperature_is_no_temperature() {
-        let t = temps(vec![temp("dev-s", true, true, "2026-01-15T11:29:00Z", 21.5)]);
-        assert_eq!(seen(&lights(), &t).temperature_c, None);
+        let t = temps(vec![temp("dev-s", true, true, "2026-01-15T09:59:00Z", 21.5)]);
+        assert_eq!(seen(&lights(), &t).temperatures, []);
         // The same instant written with an offset is just as stale.
-        let t = temps(vec![temp("dev-s", true, true, "2026-01-15T12:29:00+01:00", 21.5)]);
-        assert_eq!(seen(&lights(), &t).temperature_c, None);
+        let t = temps(vec![temp("dev-s", true, true, "2026-01-15T10:59:00+01:00", 21.5)]);
+        assert_eq!(seen(&lights(), &t).temperatures, []);
     }
 
     #[test]
     fn a_disabled_or_invalid_temperature_is_no_temperature() {
         let t = temps(vec![temp("dev-s", false, true, "2026-01-15T11:59:00Z", 21.5)]);
-        assert_eq!(seen(&lights(), &t).temperature_c, None);
+        assert_eq!(seen(&lights(), &t).temperatures, []);
         let t = temps(vec![temp("dev-s", true, false, "2026-01-15T11:59:00Z", 21.5)]);
-        assert_eq!(seen(&lights(), &t).temperature_c, None);
+        assert_eq!(seen(&lights(), &t).temperatures, []);
     }
 
     #[test]
@@ -757,7 +790,7 @@ mod tests {
             {"id": "t1", "owner": {"rid": "dev-s", "rtype": "device"}, "enabled": true,
              "temperature": {"temperature": 19.25, "temperature_valid": true}}
         ]});
-        assert_eq!(seen(&lights(), &t).temperature_c, Some(19.25));
+        assert_eq!(seen(&lights(), &t).temperatures, [("t1".into(), 19.25)]);
     }
 
     #[test]
@@ -765,7 +798,7 @@ mod tests {
         let t = temps(vec![temp("dev-s", true, true, "2026-01-15T11:59:00Z", 21.5)]);
         let s = Seen::from_json(&rooms(), &devices(), &lights(), &t, "room-gone", NOW);
         assert_eq!(s.lit, 0);
-        assert_eq!(s.temperature_c, None);
+        assert_eq!(s.temperatures, []);
         assert_eq!(s.rooms.len(), 2);
     }
 
@@ -801,7 +834,7 @@ mod tests {
         let now = hue.read_now().unwrap();
         let seen = Seen::new(&map, &now, "room-a", NOW);
         assert_eq!(seen.lit, 1);
-        assert_eq!(seen.temperature_c, Some(21.5));
+        assert_eq!(seen.temperatures, [("t-dev-s".into(), 21.5)]);
         let got = s.got.lock().unwrap();
         assert_eq!(got.len(), 4);
         assert!(got.iter().all(|r| r.to_ascii_lowercase().contains("hue-application-key: made-up-key-123")));

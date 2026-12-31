@@ -2,7 +2,6 @@
 //! machine's alone, and the token on every request: even reading says
 //! which lamps are lit.
 
-use crate::hue::unix_now;
 use crate::*;
 use hashheater_core::smart::hue::PairError;
 use std::net::{IpAddr, Ipv4Addr};
@@ -11,12 +10,13 @@ use std::net::{IpAddr, Ipv4Addr};
 fn status(st: &AppState) -> serde_json::Value {
     let cfg = st.settings.read(|c| c.smart.hue.clone());
     let polled = st.hue.polled();
-    let now = unix_now();
+    let now = std::time::Instant::now();
     let seen = polled.seen.as_ref().filter(|_| polled.fresh(now).is_some()).map(|(seen, at)| {
         serde_json::json!({
             "lit": seen.lit,
-            "temperature_c": seen.temperature_c,
-            "age_s": (now - at).max(0.0),
+            "temperature_c": seen.temperatures.first().map(|(_, c)| c),
+            "temperatures": seen.temperatures,
+            "age_s": now.saturating_duration_since(*at).as_secs_f64(),
         })
     });
     let rooms: Vec<_> = polled.rooms.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
@@ -95,6 +95,11 @@ pub(crate) async fn hue_pair(
         hue.bridge_id = paired.bridge_id;
         hue.key = Some(paired.key.expose().to_string());
         hue.set_pin(paired.pin);
+        // An id the bridge says that the config can't keep must not undo a
+        // pairing the bridge already accepted.
+        if hue.validate().is_err() {
+            hue.bridge_id.clear();
+        }
 
         Ok(())
     });

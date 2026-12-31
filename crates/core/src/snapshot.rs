@@ -288,7 +288,7 @@ mod tests {
         let cfg = Config::default();
         let act = RoomActivity { space_heater: true, ..Default::default() };
         let plain = Snapshot::build(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0);
-        let hints = Hints { somebody: true, ..Default::default() };
+        let hints = Hints { somebody: true };
 
         let hinted = Snapshot::build_here(0.0, false, vec![], vec![], &cfg, 20.0, act, &[], 0.0, hints);
 
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn a_lamp_hints_one_person_and_no_more() {
         use crate::config::{Hints, RoomActivity};
-        let hint = Hints { somebody: true, ..Default::default() };
+        let hint = Hints { somebody: true };
 
         assert_eq!(hint.activity(RoomActivity::default()).people, 1);
         assert_eq!(hint.activity(RoomActivity { people: 3, ..Default::default() }).people, 3);

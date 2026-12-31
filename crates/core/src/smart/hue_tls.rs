@@ -43,13 +43,23 @@ use ureq::unversioned::transport::{
 use super::hue::{cert_sha256, pin_matches};
 
 /// How the bridge's certificate is judged. There are exactly these two.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum TlsMode {
     /// Accept only the certificate with this SHA-256 (recorded at pairing).
     Pin([u8; 32]),
     /// Pairing: accept any end certificate and record its SHA-256 here, for
     /// the caller to store with the key. Signatures are still checked.
     Remember(Arc<Mutex<Option<[u8; 32]>>>),
+}
+
+impl std::fmt::Debug for TlsMode {
+    /// The pinned hash shows as `<redacted>`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TlsMode::Pin(_) => f.write_str("Pin(<redacted>)"),
+            TlsMode::Remember(_) => f.write_str("Remember(..)"),
+        }
+    }
 }
 
 /// The end certificate isn't the pinned one: the bridge changed (or
