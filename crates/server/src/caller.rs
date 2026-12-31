@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use hashheater_core::config::{Config, RoomActivity};
-use hashheater_core::smart::hue::{self, is_hue_device};
+use hashheater_core::smart::hue::is_hue_device;
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::storage::Event;
 use hashheater_core::workload::miner::{MiningConfig, MiningState};
@@ -55,11 +55,9 @@ pub(crate) trait Shown: Sized {
 
 impl Shown for Snapshot {
     /// Without who is in the room, what the room learned, and anything of a
-    /// Philips Hue bridge: its thermometer, the lamps lit (their heat is
-    /// folded out like people's) and whether there is one at all.
+    /// Philips Hue bridge: its thermometer, and whether there is one at all.
     fn for_others(mut self) -> Self {
         self.devices.retain(|d| !is_hue_device(&d.id));
-        self.room.heat_sources.retain(|h| h.source != hue::LIGHTS);
         if self.room.sensor_estimate.as_ref().is_some_and(|e| is_hue_device(&e.sensor_id)) {
             self.room.sensor_estimate = None;
         }

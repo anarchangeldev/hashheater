@@ -693,13 +693,11 @@ mod tests {
         assert!(work.status().stopped.unwrap().reason.contains("someone"), "the marker is in the status");
         state.workload = work.shared();
         let activity = hashheater_core::config::RoomActivity { people: 3, cat: true, ..Default::default() };
-        // The Hue thermometer chosen for the room, and a lamp lit in it.
+        // The Hue thermometer chosen for the room.
         let mut devices = devices;
         devices.push(hue_thermometer("hue:sensor-marker", 19.8765));
         let config = state.settings.get();
-        let mut snap = Snapshot::build(0.0, true, devices, hub.statuses(), &config, 20.0, activity, &[], 0.0);
-        snap.room.heat_sources.push(hashheater_core::config::HeatSource { source: "lights", watts: 7.4321 });
-        snap.room.other_heat_w += 7.4321;
+        let snap = Snapshot::build(0.0, true, devices, hub.statuses(), &config, 20.0, activity, &[], 0.0);
         assert_eq!(snap.room.activity.people, 3, "the marker is in the snapshot");
         assert!(snap.room.sensor_estimate.is_some(), "the Hue temperature is in the snapshot");
         let (tx, rx) = tokio::sync::watch::channel(Some(Arc::new(snap)));
@@ -733,13 +731,11 @@ mod tests {
                 "12.3456",
                 "65.4321",
                 "someone",
-                // Philips Hue: the bridge, its thermometer, a lit lamp.
+                // Philips Hue: the bridge, its thermometer.
                 "hue:",
                 "Hue sensor",
                 "sensor-marker",
                 "19.8765",
-                "\"lights\"",
-                "7.4321",
                 "192.168.77.77",
                 "001788fffe0b1d9e",
                 "hue-key-marker",
