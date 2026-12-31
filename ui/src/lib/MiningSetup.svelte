@@ -407,7 +407,7 @@
           <label class="row"><input type="checkbox" bind:checked={cfg.prices.account_stats} disabled={!cfg.prices.enabled} /> Also show my Kryptex account: workers and unpaid balance</label>
           <p class="muted small">This sends your Kryptex account id (krx…, which the pool knows anyway) to pool.kryptex.com. Other devices never see the figures.</p>
           <div class="form small-form">
-            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} onchange={() => { if (cfg) cfg.prices.refresh_min = Math.min(1440, Math.max(2, Number(cfg.prices.refresh_min) || 10)) }} /> <span class="muted">min</span></label>
+            <label><span>Fetch every</span><input type="number" min="2" max="1440" bind:value={cfg.prices.refresh_min} /> <span class="muted">min</span></label>
           </div>
         </fieldset>
         <fieldset>
