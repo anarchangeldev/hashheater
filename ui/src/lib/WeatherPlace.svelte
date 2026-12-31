@@ -57,7 +57,7 @@
   </div>
   {#if places.length}
     <ul>
-      {#each places as p (`${p.latitude},${p.longitude}`)}
+      {#each places as p}
         <li><button class="linkish" onclick={() => pickPlace(p)}>{p.name}{p.admin1 ? `, ${p.admin1}` : ''}{p.country ? `, ${p.country}` : ''}</button></li>
       {/each}
     </ul>

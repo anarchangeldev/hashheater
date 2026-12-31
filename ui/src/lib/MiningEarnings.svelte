@@ -149,7 +149,7 @@
 
     {#if account?.workers.length}
       <ul class="workers">
-        {#each account.workers as wk (wk.worker)}
+        {#each account.workers as wk}
           <li>
             <span class={['dot', { on: wk.online }]}></span>
             <b>{wk.worker}</b>
