@@ -38,6 +38,7 @@ pub mod fleet_link;
 pub mod join;
 pub mod lan;
 pub mod link;
+pub mod room_sync;
 pub mod security;
 
 /// Where the dashboard files come from.

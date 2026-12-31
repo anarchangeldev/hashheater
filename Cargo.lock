@@ -2106,6 +2106,7 @@ dependencies = [
  "futures-util",
  "gethostname",
  "hashheater-core",
+ "hashheater-sync",
  "http-body-util",
  "if-addrs",
  "mdns-sd",

@@ -13,6 +13,7 @@ embed-ui = ["dep:rust-embed"]
 
 [dependencies]
 hashheater-core = { path = "../core" }
+hashheater-sync = { path = "../sync" }
 rust-embed = { version = "8", features = ["mime-guess"], optional = true }
 gethostname = "1"
 if-addrs = "0.13"

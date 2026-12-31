@@ -92,6 +92,14 @@ pub fn build(opts: Options) -> anyhow::Result<Built> {
         hub
     });
     let science = engine.science();
+    // The shared room rides on the fleet links.
+    let engine = match (&link, hashheater_core::config::data_dir()) {
+        (Some(hub), Some(dir)) => {
+            let sync = crate::room_sync::RoomSync::new(hub.clone(), dir, fleet.service_id(), crate::fleet::host_name());
+            engine.with_sync(sync)
+        }
+        _ => engine,
+    };
     engine.spawn();
 
     let state = AppState {

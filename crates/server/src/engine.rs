@@ -94,6 +94,12 @@ pub struct Engine {
     session_saved: Option<Instant>,
     /// Outdoor temperature from the weather, when turned on.
     weather: hashheater_core::weather::WeatherHandle,
+    /// The shared room, when this machine is in a fleet with a password.
+    sync: Option<std::sync::Arc<crate::room_sync::RoomSync>>,
+    /// The fleet's heat in this room and when the last beat was, from the sync.
+    sync_others_w: f64,
+    sync_beat: Option<Instant>,
+    last_heat_w: f64,
     /// How much the base temperature could explain the next correction's
     /// error (see `LearnedOffset`); kept here, saved with each correction.
     learn_weight: Option<f64>,
@@ -117,6 +123,18 @@ pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
 /// The most heat one other machine may claim, W (its figure comes over the
 /// network, so it is capped).
 const MAX_PEER_HEAT_W: f64 = 5000.0;
+
+/// The shared-history kinds for switches flipped here.
+fn activity_kinds(before: RoomActivity, now: RoomActivity) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if before.airing != now.airing {
+        v.push(if now.airing { "room.airing.start" } else { "room.airing.stop" });
+    }
+    if before.space_heater != now.space_heater {
+        v.push(if now.space_heater { "room.heater.on" } else { "room.heater.off" });
+    }
+    v
+}
 
 /// Room names match ignoring case (any language) and surrounding spaces.
 pub fn same_room_name(a: &str, b: &str) -> bool {
@@ -272,12 +290,22 @@ impl Engine {
                 uncertain_after_h: None,
                 last_correction_ts: None,
                 weather,
+                sync: None,
+                sync_others_w: 0.0,
+                sync_beat: None,
+                last_heat_w: 0.0,
             },
             rx,
         )
     }
 
     /// Where to save learned values (room sensor calibration).
+    /// Share the room with the fleet through the encrypted links.
+    pub fn with_sync(mut self, sync: std::sync::Arc<crate::room_sync::RoomSync>) -> Self {
+        self.sync = Some(sync);
+        self
+    }
+
     /// Where to read the fleet's members, so machines in the same room count
     /// each other's heat.
     pub fn with_members(mut self, members: MembersFn) -> Self {
@@ -369,13 +397,51 @@ impl Engine {
             }
 
             // No room thermometer yet: advance the model's own estimate.
-            let activity = self.activity.get();
+            let mut activity = self.activity.get();
+            // The shared room: send edits made here, take in the others'.
+            let sync = self.sync.clone().filter(|s| s.active());
+            let mut adopt_c = None;
+            if let Some(sync) = &sync {
+                let beat = self.sync_beat.is_none_or(|t| now - t >= Duration::from_secs(2));
+                let (mut room, mut act) = (config.room.clone(), activity);
+                let step = sync.step(&mut room, &mut act, room_c.unwrap_or(config.room.base_c), self.last_heat_w, beat);
+                if step.applied {
+                    if step.learned_changed {
+                        // Learned from a correction typed elsewhere: start over here too.
+                        self.learn_weight = Some(0.0);
+                        self.disturbed = false;
+                    }
+                    if let Ok(mut c) = self.config.write() {
+                        c.room = room.clone();
+                        if let Some(p) = &self.config_path {
+                            if let Err(e) = c.save(p) {
+                                tracing::warn!("saving the shared room failed: {e}");
+                            }
+                        }
+                    }
+                    self.activity.update(|a| *a = act);
+                    // Switches flipped elsewhere are logged there, not here.
+                    last_activity = act;
+                    config.room = room;
+                    activity = act;
+                }
+                if let Some(t) = step.tick {
+                    self.sync_beat = Some(now);
+                    self.sync_others_w = t.others_w;
+                    adopt_c = t.adopt_c;
+                }
+            }
             let mut thermal = config.room.thermal(activity);
             let members = self.members.as_ref().map(|f| f()).unwrap_or_default();
-            let peers = room_peers(&members, &config.room, self.demo);
-            thermal.add("fleet", peers.iter().map(|p| p.heat_w).sum());
+            let peers = if sync.is_some() { Vec::new() } else { room_peers(&members, &config.room, self.demo) };
+            if sync.is_some() {
+                thermal.add("fleet", self.sync_others_w);
+            } else {
+                thermal.add("fleet", peers.iter().map(|p| p.heat_w).sum());
+            }
             let pc_heat = hashheater_core::heat::summarize(&devices, &config.heat).heat_w;
             let heat_w = pc_heat.value + thermal.extra_heat_w;
+            self.last_heat_w = pc_heat.value;
             let base = thermal.base_c;
             let mut current = room_c.unwrap_or(base);
             let ts = unix_now();
@@ -397,7 +463,7 @@ impl Engine {
             if activity.airing || activity.space_heater {
                 self.disturbed = true;
             }
-            let remote = if self.last_remote.is_some_and(|t| now - t < REMOTE_CORRECTION_EVERY) {
+            let remote = if sync.is_some() || self.last_remote.is_some_and(|t| now - t < REMOTE_CORRECTION_EVERY) {
                 None
             } else {
                 remote_correction(&members, &config.room, self.demo, now, started, self.correction.as_ref())
@@ -407,6 +473,9 @@ impl Engine {
                     // Keep the error: calibration will learn from these later.
                     self.log_observation(ts as i64, current, observed, None);
                     self.learn_from_correction(learned, observed - current);
+                    if let Some(sync) = &sync {
+                        sync.corrected(current, observed);
+                    }
                     self.calibrate_room_sensor(&devices, observed);
                     self.correction =
                         Some(Correction { id: new_correction_id(), origin: None, temp_c: observed, at: now });
@@ -423,13 +492,26 @@ impl Engine {
                         self.correction = Some(c);
                         observed
                     }
-                    None => thermal.model.temperature_after(current, base, heat_w, dt),
+                    None => match adopt_c {
+                        // Another machine of this room leads: follow its
+                        // temperature (nothing to learn from it here).
+                        Some(c) if c.is_finite() => {
+                            self.uncertain_after_h = None;
+                            c
+                        }
+                        _ => thermal.model.temperature_after(current, base, heat_w, dt),
+                    },
                 },
             };
             room_c = Some(next);
 
             if activity != last_activity {
                 self.log_activity(ts as i64, last_activity, activity, next);
+                if let Some(sync) = &sync {
+                    for kind in activity_kinds(last_activity, activity) {
+                        sync.log(kind);
+                    }
+                }
                 last_activity = activity;
             }
             let workload = match self.workload.lock() {

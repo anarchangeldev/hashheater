@@ -1,0 +1,341 @@
+//! The shared room, through the fleet's encrypted links: what ties the sync
+//! core (`hashheater_sync::Replica`) to the links and to this machine's room.
+//!
+//! The engine calls [`RoomSync::step`] every tick with this machine's room
+//! and switches. Edits made here go out as the groups they changed; groups
+//! from other machines come in through `room::groups::apply`. Every ~2 s
+//! the replica says whose temperature counts and how much heat the others
+//! add. Only while this machine has a fleet password.
+
+use crate::fleet_link::Hub;
+use hashheater_core::config::{RoomActivity, RoomConfig};
+use hashheater_core::room::groups;
+use hashheater_sync::{room_key, Msg, Now, Out, Replica, Saved, Tick};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// What one engine tick got from the fleet.
+#[derive(Debug, Default)]
+pub struct Step {
+    /// Groups from other machines changed the room or the switches.
+    pub applied: bool,
+    /// The learned offset came in from another machine (reset the weight).
+    pub learned_changed: bool,
+    pub tick: Option<Tick>,
+}
+
+struct Inner {
+    r: Replica,
+    last_mono: i64,
+    /// The room and switches as last published or applied.
+    synced: Option<(RoomConfig, RoomActivity)>,
+    /// Groups to take in on the next step besides the changes (after moving rooms).
+    pending: std::collections::BTreeSet<String>,
+}
+
+pub struct RoomSync {
+    inner: Mutex<Inner>,
+    hub: Arc<Hub>,
+    path: PathBuf,
+    name: String,
+}
+
+fn utc_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+impl RoomSync {
+    /// Load the replica from `dir` (`fleet-sync.json`, plus a random log id
+    /// per database). A file from a newer version is kept aside, not lost.
+    pub fn new(hub: Arc<Hub>, dir: PathBuf, me: &str, name: String) -> Arc<Self> {
+        let path = dir.join("fleet-sync.json");
+        let log_path = dir.join("fleet-sync-log-id");
+        let log_id = std::fs::read_to_string(&log_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.len() == 16)
+            .unwrap_or_else(|| {
+                let id = format!("{:016x}", rand::random::<u64>());
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(&log_path, &id);
+                id
+            });
+        let saved = match std::fs::read_to_string(&path) {
+            Ok(text) => Saved::parse(&text).unwrap_or_else(|e| {
+                tracing::warn!("fleet sync file not read ({e}); kept as fleet-sync.unread.json");
+                let _ = std::fs::rename(&path, dir.join("fleet-sync.unread.json"));
+                Saved::default()
+            }),
+            Err(_) => Saved::default(),
+        };
+        let now = utc_ms();
+        let r = Replica::new(me, &log_id, saved, Now { mono_ms: now, utc_ms: now });
+        let this = Arc::new(Self {
+            inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending: Default::default() }),
+            hub: hub.clone(),
+            path,
+            name,
+        });
+        let t = this.clone();
+        hub.set_on_message(Arc::new(move |from, bytes| t.receive(from, bytes)));
+        let t = this.clone();
+        hub.set_on_link(Arc::new(move |id, up| t.link(id, up)));
+        this
+    }
+
+    /// The fleet sync runs while this machine has a fleet password.
+    pub fn active(&self) -> bool {
+        self.hub.has_password()
+    }
+
+    fn now(i: &mut Inner) -> Now {
+        let utc = utc_ms();
+        // Must never go back; jumping forward over sleep is what it should do.
+        i.last_mono = i.last_mono.max(utc);
+        Now { mono_ms: i.last_mono, utc_ms: utc }
+    }
+
+    fn send(&self, out: Out) {
+        for (peer, msg) in out {
+            if let Ok(b) = serde_json::to_vec(&msg) {
+                self.hub.send(&peer, b);
+            }
+        }
+    }
+
+    fn save(&self, i: &Inner) {
+        let Ok(text) = serde_json::to_string(i.r.saved()) else { return };
+        let tmp = self.path.with_extension("tmp");
+        if std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.path)).is_err() {
+            tracing::warn!("saving the fleet sync failed");
+        }
+    }
+
+    fn receive(&self, from: &str, bytes: &[u8]) {
+        let Some(msg) = std::str::from_utf8(bytes).ok().and_then(Msg::parse) else { return };
+        let out = match self.inner.lock() {
+            Ok(mut i) => {
+                let now = Self::now(&mut i);
+                i.r.receive(from, msg, now)
+            }
+            Err(_) => return,
+        };
+        self.send(out);
+    }
+
+    fn link(&self, id: &str, up: bool) {
+        let out = match self.inner.lock() {
+            Ok(mut i) => {
+                i.r.disconnected(id);
+                if up {
+                    i.r.connected(id)
+                } else {
+                    Vec::new()
+                }
+            }
+            Err(_) => return,
+        };
+        self.send(out);
+    }
+
+    /// The room this machine is in, once it has one in the fleet.
+    pub fn my_room(&self) -> Option<String> {
+        let i = self.inner.lock().ok()?;
+        i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room)
+    }
+
+    /// One engine tick: publish what changed here, take in what came from
+    /// the others, and every ~2 s (`beat`) say whose temperature counts.
+    pub fn step(&self, room: &mut RoomConfig, act: &mut RoomActivity, temp_c: f64, heat_w: f64, beat: bool) -> Step {
+        let mut step = Step::default();
+        let Ok(mut i) = self.inner.lock() else { return step };
+        let now = Self::now(&mut i);
+        let me = self.hub.id().to_string();
+        let mut out = Vec::new();
+        // This machine in the fleet: a room of its own the first time.
+        let mine = i.r.machines().into_iter().find(|(id, _)| *id == me).map(|(_, m)| m);
+        let room_id = match mine.as_ref().and_then(|m| m.room.clone()) {
+            Some(id) => {
+                let m = mine.as_ref();
+                if m.is_some_and(|m| m.name != self.name || m.away != room.away) {
+                    out.extend(i.r.set_me(&self.name, Some(&id), room.away, now));
+                }
+                id
+            }
+            None => {
+                let id = format!("{:016x}", rand::random::<u64>());
+                out.extend(i.r.set_me(&self.name, Some(&id), room.away, now));
+                for (g, v) in groups::of(room, *act) {
+                    out.extend(i.r.set(&room_key(&id, g), v, now));
+                }
+                i.synced = Some((room.clone(), *act));
+                id
+            }
+        };
+        // Edits made here since the last step: only the groups they touched.
+        if let Some((r0, a0)) = i.synced.take() {
+            for (g, v) in groups::changed((&r0, a0), (room, *act)) {
+                out.extend(i.r.set(&room_key(&room_id, g), v, now));
+            }
+        }
+        // What the others changed (and a whole room after moving into it).
+        let changes = i.r.take_changes();
+        let prefix = format!("room/{room_id}/");
+        let mut keys = std::mem::take(&mut i.pending);
+        keys.extend(changes.groups.iter().cloned());
+        for key in &keys {
+            let Some(g) = key.strip_prefix(&prefix) else { continue };
+            let Some(v) = i.r.get(key).cloned() else { continue };
+            let before = room.learned;
+            match groups::apply(g, &v, room, act) {
+                Ok(true) => {
+                    step.applied = true;
+                    step.learned_changed |= room.learned != before;
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!("fleet: room group {g} not taken: {e}"),
+            }
+        }
+        i.synced = Some((room.clone(), *act));
+        if beat {
+            let t = i.r.tick(temp_c, heat_w, now);
+            out.extend(t.out.clone());
+            step.tick = Some(t);
+        }
+        if changes.save || i.r.take_changes().save {
+            self.save(&i);
+        }
+        drop(i);
+        self.send(out);
+        step
+    }
+
+    /// All rooms of the fleet: (id, name).
+    pub fn rooms(&self) -> Vec<(String, String)> {
+        self.inner.lock().map(|i| i.r.rooms()).unwrap_or_default()
+    }
+
+    /// "Same room?": move this machine into `into`; its own description
+    /// stays restorable there. The next step takes in that room.
+    pub fn join_room(&self, into: &str) -> bool {
+        let Ok(mut i) = self.inner.lock() else { return false };
+        let now = Self::now(&mut i);
+        let me = self.hub.id().to_string();
+        let Some(from) = i.r.machines().into_iter().find(|(id, _)| *id == me).and_then(|(_, m)| m.room) else {
+            return false;
+        };
+        let out = i.r.merge_room(&from, into, now);
+        // Take the new room's groups in whole on the next step.
+        let prefix = format!("room/{into}/");
+        let keys: Vec<String> = i.r.saved().groups.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+        i.pending.extend(keys);
+        self.save(&i);
+        drop(i);
+        let moved = !out.is_empty();
+        self.send(out);
+        moved
+    }
+
+    /// A 📍 correction was typed here (the own model was set to it).
+    pub fn corrected(&self, estimated_c: f64, observed_c: f64) {
+        let Ok(mut i) = self.inner.lock() else { return };
+        let now = Self::now(&mut i);
+        i.r.corrected(now);
+        let room = i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room);
+        let data = serde_json::json!({ "estimated_c": estimated_c, "observed_c": observed_c, "from": null });
+        let out = i.r.log("room.observed", room.as_deref(), data, now);
+        self.save(&i);
+        drop(i);
+        self.send(out);
+    }
+
+    /// Something happened in the room here (airing, the heater…), for the
+    /// shared history.
+    pub fn log(&self, kind: &str) {
+        let Ok(mut i) = self.inner.lock() else { return };
+        let now = Self::now(&mut i);
+        let room = i.r.machines().into_iter().find(|(id, _)| id == self.hub.id()).and_then(|(_, m)| m.room);
+        let out = i.r.log(kind, room.as_deref(), serde_json::Value::Null, now);
+        drop(i);
+        self.send(out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::Password;
+    use std::time::Duration;
+
+    fn hub(id: &str, p: &Password) -> (Arc<Hub>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("hh-room-sync-{id}-{}", rand::random::<u32>()));
+        let h = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
+        h.use_password(p).unwrap();
+        (h, dir)
+    }
+
+    async fn serve(hub: Arc<Hub>) -> String {
+        use axum::extract::{State, WebSocketUpgrade};
+        let app = axum::Router::new()
+            .route(
+                "/api/fleet/link",
+                axum::routing::get(|State(h): State<Arc<Hub>>, up: WebSocketUpgrade| async move {
+                    up.on_upgrade(move |s| crate::fleet_link::accept(h, s))
+                }),
+            )
+            .with_state(hub);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        addr
+    }
+
+    async fn until(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn two_machines_share_one_room() {
+        let p = Password::generate();
+        let ((ha, da), (hb, db)) = (hub("a", &p), hub("b", &p));
+        let (sa, sb) = (RoomSync::new(ha.clone(), da, "a", "A".into()), RoomSync::new(hb.clone(), db, "b", "B".into()));
+        let addr = serve(hb.clone()).await;
+        tokio::spawn(crate::fleet_link::dial(ha.clone(), addr));
+        assert!(until(|| ha.is_linked("b") && hb.is_linked("a")).await);
+        let (mut ra, mut aa) = (RoomConfig { name: "Pokoj".into(), ..Default::default() }, RoomActivity::default());
+        let (mut rb, mut ab) = (RoomConfig { name: "Mac room".into(), ..Default::default() }, RoomActivity::default());
+        sa.step(&mut ra, &mut aa, 20.0, 100.0, true);
+        sb.step(&mut rb, &mut ab, 20.0, 10.0, true);
+        // B sees A's room and moves into it: it takes A's description.
+        assert!(until(|| sb.rooms().len() == 2).await, "{:?}", sb.rooms());
+        let pokoj = sb.rooms().into_iter().find(|(_, n)| n == "Pokoj").unwrap().0;
+        assert!(sb.join_room(&pokoj));
+        sb.step(&mut rb, &mut ab, 20.0, 10.0, true);
+        assert_eq!(rb.name, "Pokoj");
+        // A changes the target and opens the window: B follows.
+        ra.target_c = 22.5;
+        aa.airing = true;
+        sa.step(&mut ra, &mut aa, 20.0, 100.0, true);
+        assert!(
+            until(|| {
+                sb.step(&mut rb, &mut ab, 20.0, 10.0, false);
+                rb.target_c == 22.5 && ab.airing
+            })
+            .await
+        );
+        // And B's heat counts on A.
+        assert!(
+            until(|| {
+                sb.step(&mut rb, &mut ab, 20.0, 10.0, true);
+                sa.step(&mut ra, &mut aa, 20.0, 100.0, true).tick.is_some_and(|t| t.others_w == 10.0)
+            })
+            .await
+        );
+    }
+}
