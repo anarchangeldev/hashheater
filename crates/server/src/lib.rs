@@ -950,7 +950,8 @@ mod tests {
             .set(|c| (c.fleet.enabled, c.workload.intensity_pct, c.room.name) = (true, 40.0, "Office".into()))
             .unwrap();
         let app = router(state.clone(), UiSource::None);
-        let patch = |body: serde_json::Value| call(app.clone(), with_token("PATCH", "/api/config", body));
+        let patch =
+            |body: serde_json::Value| call(app.clone(), from("127.0.0.1", with_token("PATCH", "/api/config", body)));
 
         let change = serde_json::json!({
             "room": { "target_c": 21.5, "geometry": { "width_m": 4.0 } },
@@ -1112,6 +1113,61 @@ mod tests {
         let (status, _) =
             call(app, from("192.168.1.30", with_token("PATCH", "/api/config", json!({ "smart": theirs })))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "said out loud to another machine");
+    }
+
+    #[tokio::test]
+    async fn no_answer_holds_the_hue_key_or_the_certificate() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let app = router(state, UiSource::None);
+        let page = json!({ "room": { "target_c": 21.5 } });
+        let without_token = axum::http::Request::get("/api/config")
+            .header("host", "localhost")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        for request in [
+            without_token,
+            with_token("GET", "/api/config", json!({})),
+            with_token("PATCH", "/api/config", page.clone()),
+            with_token("PUT", "/api/config", page),
+            with_token("GET", "/api/hue", json!({})),
+        ] {
+            let what = format!("{} {}", request.method(), request.uri());
+            let (status, body) = call(app.clone(), from("127.0.0.1", request)).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            for secret in ["made-up-application-key-0001", "07070707", "cert_sha256"] {
+                assert!(!body.contains(secret), "{what} shows {secret}: {body}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_room_sensor_is_chosen_only_on_its_own_machine() {
+        // Answered alike whatever is chosen: else it told that a Hue bridge is paired.
+        for chosen in [None, Some("hue:sensor-made-up"), Some("lpc/0/temperature/1")] {
+            let state = state_with_snapshot();
+            state.settings.set(|c| c.room_sensor.sensor_id = chosen.map(Into::into)).unwrap();
+            let app = router(state.clone(), UiSource::None);
+            let theirs = json!({ "room_sensor": { "sensor_id": "lpc/0/temperature/2" } });
+
+            let (put, _) =
+                call(app.clone(), from("192.168.1.30", with_token("PUT", "/api/config", theirs.clone()))).await;
+            let (patch, _) = call(app, from("192.168.1.30", with_token("PATCH", "/api/config", theirs))).await;
+
+            assert_eq!((put, patch), (StatusCode::OK, StatusCode::FORBIDDEN), "{chosen:?}");
+            assert_eq!(state.settings.read(|c| c.room_sensor.sensor_id.clone()).as_deref(), chosen);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_history_of_a_hue_thermometer_is_this_machines_alone() {
+        let app = router(state_with_snapshot(), UiSource::None);
+        let ask =
+            |who| call(app.clone(), from(who, with_token("GET", "/api/history?series=hue:sensor-made-up", json!({}))));
+
+        assert_eq!(ask("192.168.1.30").await.0, StatusCode::FORBIDDEN);
+        assert_ne!(ask("127.0.0.1").await.0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

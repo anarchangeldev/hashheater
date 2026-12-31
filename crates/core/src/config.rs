@@ -426,7 +426,7 @@ pub struct SmartConfig {
 pub struct HueConfig {
     /// Poll the bridge (once it is paired).
     pub enabled: bool,
-    /// The bridge's private IPv4 address.
+    /// The bridge's private IPv4 address (never one outside the home network).
     pub address: Option<String>,
     /// The id the bridge gave itself, e.g. `001788fffe123456`.
     pub bridge_id: String,
@@ -476,8 +476,8 @@ impl HueConfig {
     pub fn validate(&self) -> Result<(), String> {
         check_ranges(&[("lamp power", self.lamp_w, 0.0, Self::MAX_LAMP_W)])?;
         let plain = |s: &str, max: usize| s.len() <= max && s.chars().all(|c| c.is_ascii_graphic());
-        if !self.address.as_deref().is_none_or(|a| a.parse::<std::net::Ipv4Addr>().is_ok()) {
-            return Err("the Hue bridge address must be an IPv4 address".into());
+        if !self.address.as_deref().is_none_or(|a| a.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_private())) {
+            return Err("the Hue bridge address must be a private IPv4 address".into());
         }
         if !plain(&self.bridge_id, 32) || !self.room_id.as_deref().is_none_or(|r| plain(r, 64)) {
             return Err("the Hue bridge or room id makes no sense".into());
@@ -922,6 +922,7 @@ mod tests {
             HueConfig { lamp_w: -1.0, ..paired_hue() },
             HueConfig { cert_sha256: Some("not hex".into()), ..paired_hue() },
             HueConfig { address: Some("bridge.example".into()), ..paired_hue() },
+            HueConfig { address: Some("8.8.8.8".into()), ..paired_hue() },
         ] {
             let mut c = Config { smart: SmartConfig { hue: broken.clone() }, ..Default::default() };
             c.room.name = "Office".into();
