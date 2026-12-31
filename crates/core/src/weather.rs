@@ -20,6 +20,8 @@ pub struct WeatherConfig {
 pub const ROUND_DEG: f64 = 0.1;
 /// A reading older than this is not used; the configured value is.
 pub const MAX_AGE_S: f64 = 48.0 * 3600.0;
+/// Wait after a failed try. The service is free for everybody: no hammering.
+const RETRY_S: f64 = 300.0;
 
 impl WeatherConfig {
     pub fn validate(&self) -> Result<(), String> {
@@ -128,15 +130,53 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 pub struct WeatherState {
     #[serde(skip)]
     pub hourly: Hourly,
-    /// The place the data is for (to notice a changed place).
+    /// The place last asked for (to notice a changed place), and when, in
+    /// unix seconds.
     #[serde(skip)]
-    pub for_url: String,
+    asked_url: String,
+    #[serde(skip)]
+    asked_at: f64,
     /// Unix seconds of the last good fetch.
     pub fetched_at: Option<f64>,
     pub error: Option<String>,
 }
 
 impl WeatherState {
+    /// Whether to ask now: at once for another place, after a failure every
+    /// [`RETRY_S`], else once in each hour that starts `offset` seconds late.
+    fn due(&self, url: &str, now: f64, offset: f64) -> bool {
+        let hour = |t: f64| ((t - offset) / 3600.0).floor();
+        if self.asked_url != url {
+            return true;
+        }
+        if self.error.is_some() {
+            // A clock set back must not stop the tries.
+            return !(0.0..RETRY_S).contains(&(now - self.asked_at));
+        }
+
+        hour(now) != hour(self.asked_at)
+    }
+
+    /// Take in the answer for `url`, asked at `now`.
+    fn answered(&mut self, url: String, now: f64, answer: Result<Hourly, String>) {
+        let moved = self.asked_url != url;
+        (self.asked_url, self.asked_at) = (url, now);
+        match answer {
+            Ok(hourly) => {
+                self.hourly = hourly;
+                self.fetched_at = Some(now);
+                self.error = None;
+            }
+            Err(e) => {
+                // The last forecast still helps, but not another place's.
+                if moved {
+                    self.hourly = Hourly::default();
+                }
+                self.error = Some(e);
+            }
+        }
+    }
+
     /// The outdoor temperature now: interpolated, or the newest hour if the
     /// data ends earlier but not more than [`MAX_AGE_S`] ago.
     pub fn outdoor_c(&self, now: f64) -> Option<f64> {
@@ -156,37 +196,11 @@ pub fn spawn_fetcher(config: impl Fn() -> WeatherConfig + Send + 'static, state:
         let offset = rand_minute() * 60.0;
         loop {
             let cfg = config();
-            let now = unix_now();
-            if cfg.enabled {
-                let url = cfg.url();
-                let (due, changed) = match state.lock() {
-                    Ok(s) => {
-                        let changed = s.for_url != url;
-                        let hour_now = ((now - offset) / 3600.0).floor();
-                        let hour_then = s.fetched_at.map(|t| ((t - offset) / 3600.0).floor());
-                        let failed_recently = s.error.is_some() && s.fetched_at.is_none_or(|t| now - t > 600.0);
-                        (changed || hour_then != Some(hour_now) || failed_recently, changed)
-                    }
-                    Err(_) => (false, false),
-                };
-                if due {
-                    let result = crate::workload::profit::https_get_json(&url).and_then(|v| parse(&v));
-                    if let Ok(mut s) = state.lock() {
-                        match result {
-                            Ok(h) => {
-                                s.hourly = h;
-                                s.for_url = url;
-                                s.fetched_at = Some(unix_now());
-                                s.error = None;
-                            }
-                            Err(e) => {
-                                if changed {
-                                    s.hourly = Hourly::default();
-                                }
-                                s.error = Some(e);
-                            }
-                        }
-                    }
+            let (url, now) = (cfg.url(), unix_now());
+            if cfg.enabled && state.lock().is_ok_and(|s| s.due(&url, now, offset)) {
+                let answer = crate::workload::profit::https_get_json(&url).and_then(|v| parse(&v));
+                if let Ok(mut s) = state.lock() {
+                    s.answered(url, now, answer);
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(60));
@@ -231,6 +245,33 @@ mod tests {
         assert_eq!(h.at(t0 as f64 + 7200.0), None, "past the data");
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 3, 1), 11017);
+    }
+
+    #[test]
+    fn asks_hourly_and_after_a_failure_every_five_minutes() {
+        let day = Hourly { points: vec![(0, 5.0), (90_000, 5.0)] };
+        let mut s = WeatherState::default();
+        // Two hours offline, looked at every minute.
+        let mut tries = 0;
+        for minute in 0..120 {
+            let now = f64::from(minute) * 60.0;
+            if s.due("a", now, 0.0) {
+                tries += 1;
+                s.answered("a".into(), now, Err("offline".into()));
+            }
+        }
+        assert_eq!(tries, 24);
+        assert!(!s.due("a", 7_141.0, 0.0) && s.due("a", 60.0, 0.0), "a clock set back doesn't stop it");
+
+        s.answered("a".into(), 7_300.0, Ok(day));
+        assert!(!s.due("a", 10_799.0, 0.0) && s.due("a", 10_800.0, 0.0), "then once an hour");
+        s.answered("a".into(), 10_800.0, Err("offline".into()));
+        assert_eq!((s.outdoor_c(10_900.0), s.fetched_at), (Some(5.0), Some(7_300.0)), "the last forecast still helps");
+
+        assert!(s.due("b", 10_801.0, 0.0), "another place at once");
+        s.answered("b".into(), 10_801.0, Err("offline".into()));
+        assert_eq!(s.outdoor_c(10_900.0), None, "but not with the old place's weather");
+        assert!(!s.due("b", 10_861.0, 0.0));
     }
 
     #[test]
