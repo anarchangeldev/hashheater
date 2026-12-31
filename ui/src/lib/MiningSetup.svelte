@@ -476,7 +476,7 @@
   @media (max-width: 560px) { .form:not(.small-form) label:not(.row) { grid-template-columns: minmax(0, 1fr); gap: 3px; } }
   textarea { width: 100%; font-family: var(--mono, monospace); font-size: 0.85rem; background: var(--panel-2); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .small-form label { grid-template-columns: minmax(0, 1fr) 80px auto; }
-  .small-form input { min-width: 0; width: 100%; box-sizing: border-box; }
+  .small-form input:not([type='checkbox']) { min-width: 0; width: 100%; box-sizing: border-box; }
   .small-form label.row { display: flex; }
   .tall-label { display: grid; gap: 4px; font-size: 0.9rem; }
   .tall-label > span { color: var(--muted); }
