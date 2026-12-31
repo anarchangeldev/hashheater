@@ -1,5 +1,9 @@
 # What other machines see
 
+This is about machines on the network that are **not** in your fleet. Machines
+with the fleet password share more, over an encrypted link: see
+[fleet-protocol.md](fleet-protocol.md).
+
 HashHeater serves its API on the LAN when the fleet is on. One rule decides
 what peers that are not this machine may see:
 
@@ -12,6 +16,12 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
 - mining wallets and pool passwords
 - miner and earnings-script paths and arguments (arguments can carry
   secrets, paths show the OS user name)
+- the fleet password, who is linked and who is asking to join
+- the place set for the weather
+- the names of games that pause mining, and the pool balance
+- what 📍 corrections taught the model: it also carries the heat of people
+  nobody entered. The base temperature is shown without it, and its history
+  (`room/base_c`) isn't served
 - who is in the room: the number of people and the cat, their heat
   sources, their share of `other_heat_w`, the `room.people` / `room.cat.*`
   events and the `people` / `cat` fields in other events
@@ -23,8 +33,9 @@ the other machines counted in the room (name and heat), and the last 📍
 room temperature correction (temperature, age, which machine). Machines
 with the same room name take over each other's heat and corrections; a
 machine on the LAN could claim the room name, so heat it reports is capped
-and corrections are range-checked and rate-limited (pairing will tighten
-this).
+and corrections are range-checked and rate-limited. With a fleet password
+this name matching is off: heat and corrections then come only from machines
+that have the password.
 
 The forecast other machines and /metrics get is computed without people
 and the cat, so their heat can't be worked out from it. The room
@@ -32,11 +43,11 @@ temperature itself (and its history) still rises a little faster with
 people in the room; that is the temperature, not presence, and stays
 visible.
 
-Other machines can never change mining, presence or Folding@home settings.
+Other machines can never change mining or Folding@home settings. Who is in the
+room can be set from a machine with the fleet password, not from others.
 
-Open: room geometry. Shared named rooms need machines to exchange it;
-whether that should be limited to paired machines is to be decided with
-pairing.
+Room geometry is visible for now; whether it should be for fleet members only
+is still open.
 
 A new route that returns any hidden value must redact it for non-local
 peers. The test `lan_peers_see_nothing_private_anywhere` in
