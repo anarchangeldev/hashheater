@@ -3,6 +3,7 @@
   import { comparisons, fmtDuration, fmtWorkStat } from './fun'
   import type { ProviderStatus, Reading, Snapshot } from './types'
 
+  import { Note } from './note.svelte'
   import { ApiError, getToken, observeRoom, setActivity, startProvider } from './api'
 
   let { snap, baseC, live }: { snap: Snapshot | null; baseC: number; live: boolean } = $props()
@@ -26,16 +27,16 @@
   // Clicking an unavailable sensor source offers to start or install it.
   let provOpen = $state<string | null>(null)
   let provBusy = $state(false)
-  let provMsg = $state<{ ok: boolean; text: string } | null>(null)
+  const provNote = new Note()
   async function startProv(id: string) {
     provBusy = true
-    provMsg = null
+    provNote.clear()
     try {
       if (!getToken()) throw new ApiError(401, 'open HashHeater on this machine to start it')
       await startProvider(id)
-      provMsg = { ok: true, text: 'Started — its sensors show up within about 30 seconds.' }
+      provNote.done('Started — its sensors show up within about 30 seconds.')
     } catch (e) {
-      provMsg = { ok: false, text: e instanceof ApiError ? e.message : String(e) }
+      provNote.failed(e)
     } finally {
       provBusy = false
     }
@@ -54,11 +55,11 @@
   // "It's actually X °C in here" — a one-off correction, not a setting.
   let correcting = $state(false)
   let observed = $state<number | null>(null)
-  let correctMsg = $state('')
+  const roomNote = new Note()
 
   function startCorrect() {
     observed = snap ? Math.round(snap.room.current_c * 10) / 10 : 21
-    correctMsg = ''
+    roomNote.clear()
     correcting = true
   }
 
@@ -70,15 +71,15 @@
   const watts = (src: string) => snap?.room.heat_sources?.find((h) => h.source === src)?.watts ?? 0
   async function changeActivity(change: Parameters<typeof setActivity>[0]) {
     if (!snap?.room.activity || !getToken()) {
-      correctMsg = 'Add the API token in Settings first.'
+      roomNote.failed('Add the API token in Settings first.')
       return
     }
     activityBusy = true
-    correctMsg = ''
+    roomNote.clear()
     try {
       await setActivity(change)
     } catch (e) {
-      correctMsg = `Failed: ${e}`
+      roomNote.failed(e)
     } finally {
       activityBusy = false
     }
@@ -87,16 +88,15 @@
   async function sendCorrect() {
     if (observed == null || !Number.isFinite(observed)) return
     if (!getToken()) {
-      correctMsg = 'Add the API token in Settings first.'
+      roomNote.failed('Add the API token in Settings first.')
       return
     }
     try {
       await observeRoom(observed)
       correcting = false
-      correctMsg = `Thanks — set to ${observed.toFixed(1)} °C. The model learns from one typed a few hours after the last, or after a change to the room or its weather.`
-      setTimeout(() => (correctMsg = ''), 4000)
+      roomNote.done(`Thanks — set to ${observed.toFixed(1)} °C. The model learns from one typed a few hours after the last, or after a change to the room or its weather.`, 4000)
     } catch (e) {
-      correctMsg = e instanceof ApiError && e.status === 401 ? 'Wrong API token — check Settings.' : `Failed: ${e}`
+      roomNote.failed(e)
     }
   }
 
@@ -184,7 +184,7 @@
           {:else}
             <button class="link" onclick={startCorrect} title="Tell HashHeater the real room temperature right now">📍 Correct</button>
           {/if}
-          {#if correctMsg}<div class="small note">{correctMsg}</div>{/if}
+          {#if roomNote.said}<div class={['small', 'note', { bad: !roomNote.said.ok }]} role="status">{roomNote.said.text}</div>{/if}
           {#if snap.room.uncertain_after_h != null}
             <div class="small note">≈ A guess: HashHeater was off or asleep for {Math.round(snap.room.uncertain_after_h)} h. A 📍 Correct sets it right and teaches the model.</div>
           {:else if snap.room.ask_correction}
@@ -279,7 +279,7 @@
         {:else}
           <a class="primary" href={openProv.action.url} target="_blank" rel="noopener noreferrer">{openProv.action.label} ↗</a>
         {/if}
-        {#if provMsg}<p class={provMsg.ok ? 'good small' : 'bad small'}>{provMsg.text}</p>{/if}
+        {#if provNote.said}<p class={provNote.said.ok ? 'good small' : 'bad small'}>{provNote.said.text}</p>{/if}
       </div>
     {/if}
   {/if}
@@ -352,7 +352,7 @@
   .prov-panel .primary { display: inline-block; font: inherit; font-weight: 600; text-decoration: none; background: linear-gradient(180deg, var(--ember-2), var(--ember)); border: none; color: #1a0e08; border-radius: 999px; padding: 6px 16px; cursor: pointer; }
   .prov-panel .primary:disabled { opacity: 0.6; cursor: default; }
   .good { color: var(--ok); }
-  .bad { color: var(--warn, #ffcc4d); }
+  .bad, .note.bad { color: var(--warn, #ffcc4d); }
   .prov-panel p { margin: 0 0 10px; }
   .prov-panel .small { margin: 10px 0 0; }
   .prov { font-size: 0.8rem; color: var(--ok); background: var(--panel); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; cursor: help; }
