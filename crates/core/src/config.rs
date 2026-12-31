@@ -64,6 +64,13 @@ impl LearnedOffset {
     const SOFT: f64 = 0.15;
     const STEP_MAX_C: f64 = 6.0;
 
+    pub fn validate(&self) -> Result<(), String> {
+        check_ranges(&[
+            ("the learned offset", self.offset_c, -Self::MAX_C, Self::MAX_C),
+            ("the learned offset's weight", self.weight, 0.0, 1.0),
+        ])
+    }
+
     /// Time passes: the base temperature gets its say again.
     pub fn advance(&mut self, dt_s: f64, model: &RoomModel) {
         if model.heat_capacity_j_per_k > 0.0 && dt_s > 0.0 {
@@ -263,7 +270,7 @@ impl RoomConfig {
             if !(b.u_value.is_finite() && (0.0..=10.0).contains(&b.u_value)) {
                 return Err(format!("{}: U-value must be between 0 and 10 W/(m²·K)", b.name));
             }
-            if b.name.len() > 60 {
+            if b.name.chars().count() > 60 {
                 return Err("boundary names can be at most 60 characters".into());
             }
             if let Some(t) = b.behind_c {
@@ -416,7 +423,7 @@ fn check_ranges(values: &[(&str, f64, f64, f64)]) -> Result<(), String> {
 /// to its default. Checking and repairing both go through this list.
 type Part = (&'static str, fn(&Config) -> Result<(), String>, fn(&mut Config));
 
-const PARTS: [Part; 8] = [
+const PARTS: [Part; 9] = [
     ("guard limits", |c| c.workload.guard.validate(), |c| c.workload.guard = Default::default()),
     ("Folding@home", |c| c.workload.folding.validate(), |c| c.workload.folding = Default::default()),
     ("mining", |c| c.workload.mining.validate(), |c| c.workload.mining = Default::default()),
@@ -430,6 +437,7 @@ const PARTS: [Part; 8] = [
         },
     ),
     ("weather", |c| c.weather.validate(), |c| c.weather = Default::default()),
+    ("what the room learned", |c| c.room.learned.validate(), |c| c.room.learned = Default::default()),
     ("room", |c| c.room.validate(), |c| c.room = Default::default()),
     ("this PC", Config::validate_heat, |c| c.heat = Default::default()),
     ("electricity", Config::validate_electricity, |c| c.electricity = Default::default()),
@@ -779,6 +787,30 @@ mod tests {
         r.calibrate(25.0, 21.5); // offset 3.5 → moves 30 % towards it
         assert!((r.offset_c - 4.2).abs() < 1e-9);
         assert_eq!(r.calibrations, 3);
+    }
+
+    #[test]
+    fn a_nonsense_learned_offset_costs_only_what_was_learned() {
+        let mut c = Config::default();
+        c.room.name = "Office".into();
+        c.room.learned = LearnedOffset { offset_c: 1e9, weight: 0.5, corrections: 3 };
+        assert!(c.validate().unwrap_err().contains("learned offset"));
+
+        c.room.learned = LearnedOffset { offset_c: 1.0, weight: f64::MAX, corrections: 3 };
+        assert!(c.validate().unwrap_err().contains("weight"));
+
+        c.repair();
+        assert_eq!((c.room.name.as_str(), c.room.learned), ("Office", LearnedOffset::default()));
+    }
+
+    #[test]
+    fn a_name_is_measured_in_letters_not_bytes() {
+        let mut c = Config::default();
+        c.room.boundaries = vec![Boundary { name: "ž".repeat(60), ..Default::default() }];
+        assert_eq!(c.room.validate(), Ok(()));
+
+        c.room.boundaries[0].name.push('ž');
+        assert!(c.room.validate().is_err());
     }
 
     #[test]

@@ -236,7 +236,7 @@ impl MinerProfile {
         {
             return Err("profile id must be 1–40 letters, digits, - or _".into());
         }
-        if self.name.len() > 80 {
+        if self.name.chars().count() > 80 {
             return Err("profile name can be at most 80 characters".into());
         }
         for (name, v, max) in [("hashrate", self.hashrate_hs, 1e21), ("power", self.power_w, 5000.0)] {

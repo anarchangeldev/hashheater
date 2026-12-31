@@ -133,9 +133,7 @@ pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut R
     if a.people > MAX_PEOPLE {
         return Err(format!("at most {MAX_PEOPLE} people"));
     }
-    if !(-LearnedOffset::MAX_C..=LearnedOffset::MAX_C).contains(&r.learned.offset_c) {
-        return Err("learned offset out of range".into());
-    }
+    r.learned.validate()?;
     r.presence = Presence { people: a.people, cat: a.cat };
     (*room, *activity) = (r, a);
     Ok(true)
