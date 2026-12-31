@@ -177,7 +177,7 @@ impl RoomSync {
             }
         }));
         let me = Arc::downgrade(&this);
-        hub.set_on_link(Arc::new(move |id, _up| {
+        hub.set_on_link(Arc::new(move |id| {
             if let Some(me) = me.upgrade() {
                 me.link(id);
             }
@@ -246,9 +246,8 @@ impl RoomSync {
         self.send(out);
     }
 
-    /// A link to `id` came up or went down. The two can arrive out of
-    /// order when a new link replaces an old one, so what counts is whether
-    /// there is a link now.
+    /// A link to `id` came up, went or was replaced. Told of two of these, it
+    /// can be in the wrong order, so what counts is whether there is a link now.
     fn link(&self, id: &str) {
         let out = match self.inner.lock() {
             Ok(mut i) => {
@@ -788,7 +787,7 @@ pub(crate) mod tests {
         assert!(until(|| sb.rooms().len() == 2).await);
 
         // The old link's "down" arrives after the new link's "up".
-        ha.link_event("b", false);
+        ha.link_event("b");
         ra.name = "Study".into();
         sa.step(&mut ra, &mut aa, 20.0, 100.0, true);
 

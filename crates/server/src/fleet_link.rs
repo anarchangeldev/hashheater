@@ -68,9 +68,8 @@ struct Live {
 
 /// What a received message is handed to (the fleet sync).
 pub type OnMessage = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
-/// Told when a link to a machine comes up (true) or goes (false). A
-/// replaced link reports down, then up.
-pub type OnLink = Arc<dyn Fn(&str, bool) + Send + Sync>;
+/// Told when a link to a machine came up, went or was replaced.
+pub type OnLink = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct Hub {
     me: Hello,
@@ -191,7 +190,7 @@ impl Hub {
         let gone: Vec<String> = links.drain().map(|(id, _)| id).collect(); // ends their tasks
         drop(links);
         for id in gone {
-            self.link_event(&id, false);
+            self.link_event(&id);
         }
     }
 
@@ -212,10 +211,10 @@ impl Hub {
         }
     }
 
-    pub(crate) fn link_event(&self, id: &str, up: bool) {
+    pub(crate) fn link_event(&self, id: &str) {
         let f = self.on_link.read().ok().and_then(|f| f.clone());
         if let Some(f) = f {
-            f(id, up);
+            f(id);
         }
     }
 
@@ -242,7 +241,7 @@ impl Hub {
             tracing::warn!("fleet link to {}: too much waiting to go out, closing it", x.info.name);
             l.remove(id); // dropping the sender ends its task
             drop(l);
-            self.link_event(id, false);
+            self.link_event(id);
             return false;
         }
         x.pending.fetch_add(msg.len(), Ordering::SeqCst);
@@ -289,13 +288,9 @@ impl Hub {
             } else {
                 tracing::info!("fleet link to {} is up", h.name);
             }
-            let replaced =
-                l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });
+            l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });
             drop(l);
-            if replaced.is_some() {
-                self.link_event(&h.id, false);
-            }
-            self.link_event(&h.id, true);
+            self.link_event(&h.id);
             return Some((serial, rx, pending));
         }
         None
@@ -307,7 +302,7 @@ impl Hub {
             _ => false,
         };
         if removed {
-            self.link_event(id, false);
+            self.link_event(id);
         }
     }
 
@@ -658,6 +653,26 @@ mod tests {
         tokio::time::sleep(STEP_TIMEOUT + Duration::from_millis(500)).await;
         assert!(b.is_linked("a"), "the real link survived");
         assert_eq!(b.links().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_link_is_told_once() {
+        let p = Password::generate();
+        let (a, b) = (temp_hub("a", &p), temp_hub("b", &p));
+        let told = Arc::new(Mutex::new(0));
+        let t = told.clone();
+        b.set_on_link(Arc::new(move |_| *t.lock().unwrap() += 1));
+        let addr = serve(b.clone()).await;
+        tokio::spawn(dial(a.clone(), addr.clone()));
+        assert!(until(|| b.is_linked("a")).await);
+        assert_eq!(*told.lock().unwrap(), 1);
+        let first = b.links()[0].since;
+
+        tokio::spawn(dial(a.clone(), addr));
+        assert!(until(|| b.links().first().is_some_and(|l| l.since > first)).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(*told.lock().unwrap(), 2, "each time is a whole greeting");
     }
 
     #[tokio::test]
