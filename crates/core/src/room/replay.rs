@@ -2,7 +2,7 @@
 //! what a machine stored and for the made-up rooms of `tests/room_sim.rs`,
 //! so a change of the model is judged by both.
 
-use super::learning::{AIRING_OFF, AIRING_ON, CORRECTED, HEATER_OFF, HEATER_ON};
+use super::learning::{Learning, AIRING_OFF, AIRING_ON, CORRECTED, HEATER_OFF, HEATER_ON};
 use crate::config::{LearnedOffset, RoomActivity, RoomConfig};
 use crate::storage::{Event, Store};
 
@@ -35,7 +35,8 @@ pub struct Shown {
 pub fn replay(room: &RoomConfig, start_c: f64, past: &[Moment], learning: bool) -> Vec<Shown> {
     let mut room = room.clone();
     let mut room_c = start_c;
-    let (mut airing, mut disturbed) = (false, false);
+    let mut airing = false;
+    let mut state = Learning { weight: room.learned.weight, ..Default::default() };
     let thermal = |room: &RoomConfig, airing| room.thermal(RoomActivity { airing, ..Default::default() });
     let mut now = thermal(&room, airing);
     past.iter()
@@ -45,16 +46,15 @@ pub fn replay(room: &RoomConfig, start_c: f64, past: &[Moment], learning: bool) 
                 (room.surroundings.outdoor_c, airing) = (outdoor_c, m.airing);
                 now = thermal(&room, airing);
             }
-            room_c = now.model.temperature_after(room_c, now.base_c, m.heat_w, m.seconds);
-            room.learned.advance(m.seconds, &now.model);
-            disturbed |= m.airing || m.space_heater;
-            let shown = Shown { room_c, learned: room.learned };
+            room_c = now.after(room_c, m.heat_w, m.seconds);
+            let activity = RoomActivity { airing, space_heater: m.space_heater, ..Default::default() };
+            state.passed(m.seconds, &now.model, activity);
+            let shown = Shown { room_c, learned: state.with(room.learned) };
             if let Some(typed_c) = m.typed_c {
                 if learning {
-                    room.learned.learn(typed_c - room_c, disturbed);
+                    room.learned = state.corrected(room.learned, typed_c - room_c);
                     now = thermal(&room, airing);
                 }
-                disturbed = false;
                 room_c = typed_c;
             }
 

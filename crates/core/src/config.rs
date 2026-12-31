@@ -244,6 +244,11 @@ pub struct Thermal {
 }
 
 impl Thermal {
+    /// The room `seconds` later, with `heat_w` on top of the other sources.
+    pub fn after(&self, room_c: f64, heat_w: f64, seconds: f64) -> f64 {
+        self.model.temperature_after(room_c, self.base_c, heat_w + self.extra_heat_w, seconds)
+    }
+
     /// Count one more heat source (e.g. other machines in the room).
     pub fn add(&mut self, source: &'static str, watts: f64) {
         if watts > 0.0 && watts.is_finite() {
