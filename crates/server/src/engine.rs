@@ -350,7 +350,7 @@ impl Engine {
 
     /// Where the loop starts from: the stored room estimate and learning.
     fn begin(&mut self, now: Instant, ts: f64) -> Carried {
-        let room_c = self.resume_room_estimate();
+        let room_c = self.resume_room_estimate(ts);
         self.resume_learning(ts);
         // First CPU reading needs a baseline.
         self.hub.poll();
@@ -576,9 +576,6 @@ impl Engine {
         if slept <= 30.0 {
             return room_c;
         }
-        if slept > 6.0 * 3600.0 {
-            self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + slept / 3600.0);
-        }
         // The last correction got older too, also for the machines that ask.
         self.correction = self.correction.take().and_then(|c| {
             let at = c.at.checked_sub(Duration::from_secs_f64(slept))?;
@@ -586,7 +583,17 @@ impl Engine {
             Some(Correction { at, ..c })
         });
 
-        thermal.after(room_c, 0.0, slept)
+        self.without_us(room_c, thermal, slept)
+    }
+
+    /// Hours pass with this machine off or asleep: it didn't heat, but who
+    /// was in the room did. After many the result is a guess.
+    fn without_us(&mut self, room_c: f64, thermal: &Thermal, seconds: f64) -> f64 {
+        if seconds > 6.0 * 3600.0 {
+            self.uncertain_after_h = Some(self.uncertain_after_h.unwrap_or(0.0) + seconds / 3600.0);
+        }
+
+        thermal.after(room_c, 0.0, seconds)
     }
 
     /// A correction given on another machine in this room, read from its
@@ -756,26 +763,18 @@ impl Engine {
     }
 
     /// Continue from the last stored room estimate instead of starting over.
-    /// While the app was closed the PC was (as far as we know) not heating,
-    /// so the room cooled towards its base temperature in the meantime.
-    fn resume_room_estimate(&mut self) -> Option<f64> {
+    fn resume_room_estimate(&mut self, now: f64) -> Option<f64> {
         let store = self.store.as_ref()?;
-        let now = unix_now();
         let last = store.latest("room_c", now as i64).ok()??;
         let gap = (now - last.ts as f64).max(0.0);
-        if gap > 6.0 * 3600.0 {
-            self.uncertain_after_h = Some(gap / 3600.0);
-        }
-        if gap > 7.0 * 86_400.0 {
-            return None; // too old to mean anything
-        }
-        let (mut th, weather_on) = self.settings.read(|c| (c.room.thermal(RoomActivity::default()), c.weather.enabled));
+        let activity = self.activity.get();
+        let (mut th, weather_on) = self.settings.read(|c| (c.room.thermal(activity), c.weather.enabled));
         // The weather isn't there yet right after a start: what the room was
         // cooling to when last seen is nearer than the outdoor setting.
         let seen = store.latest("room/base_c", now as i64).ok().flatten().filter(|_| weather_on);
         th.base_c = seen.map_or(th.base_c, |p| p.value);
 
-        Some(th.after(last.value, 0.0, gap))
+        Some(self.without_us(last.value, &th, gap))
     }
 
     /// A correction teaches the room how far off its description is.
@@ -1147,7 +1146,7 @@ mod tests {
         store.record(unix_now() as i64 + 86_400, &[("room_c", 35.0)]).unwrap();
         let mut e = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
 
-        let room_c = e.resume_room_estimate().unwrap();
+        let room_c = e.resume_room_estimate(unix_now()).unwrap();
 
         assert!((room_c - 12.0).abs() < 0.5, "the weather's base, not the setting's: {room_c}");
     }
@@ -1416,6 +1415,25 @@ mod tests {
         let mut e = engine(Some(store));
         e.resume_learning(now);
         assert!(e.learning.weight > 0.99);
+    }
+
+    #[test]
+    fn a_night_off_and_a_night_asleep_are_the_same_night() {
+        let settings = Settings::default();
+        settings.set(|c| c.room.presence.people = 2).unwrap();
+        let mut asleep = Stepped::new(settings.clone(), |e| e);
+        asleep.step();
+        let evening = asleep.ts;
+        let mut store = Store::open_in_memory().unwrap();
+        store.record(evening as i64, &[("room_c", asleep.step().room.current_c)]).unwrap();
+        let mut off = Engine::new(SensorHub::simulated(), true, settings, Some(store)).0;
+
+        asleep.ts += 8.0 * 3600.0;
+        let asleep_c = asleep.step().room.current_c;
+        let off_c = off.begin(Instant::now(), evening + 8.0 * 3600.0).room_c.unwrap();
+
+        assert!((asleep_c - off_c).abs() < 0.1, "asleep {asleep_c}, off {off_c}");
+        assert!((off.uncertain_after_h.unwrap() - asleep.engine.uncertain_after_h.unwrap()).abs() < 0.01);
     }
 
     #[test]
