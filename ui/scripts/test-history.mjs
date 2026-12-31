@@ -23,3 +23,15 @@ await test('crowns and euros are not added together', () => {
   assert.deepEqual([totals(all).revenue, totals(all).seconds], [2, 7200])
   assert.deepEqual(perDay(all).map((d) => d.revenue), [2, 0])
 })
+
+await test('electricity of folding and heating is added up in one currency too', () => {
+  for (const mode of ['science', 'heat']) {
+    const all = [
+      session(at(12, 8), at(12, 9), { mode, cost: 2 }),
+      session(at(11, 8), at(11, 9), { mode, cost: 1, currency: 'EUR' }),
+      session(at(10, 8), at(10, 9), { mode, currency: null }),
+    ]
+    assert.equal(totals(all).cost, 2)
+    assert.deepEqual(perDay(all).map((d) => d.cost), [2, null, null], 'not known, or in other money, is not free')
+  }
+})

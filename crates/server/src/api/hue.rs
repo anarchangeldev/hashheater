@@ -36,20 +36,12 @@ fn status(st: &AppState) -> serde_json::Value {
     })
 }
 
-pub(crate) async fn hue_status(State(st): State<AppState>, _: OnlyHere, headers: HeaderMap) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
+pub(crate) async fn hue_status(State(st): State<AppState>, _: OnlyHere, _: Token) -> Response {
     Json(status(&st)).into_response()
 }
 
 /// Bridges on the home network, found over mDNS (never Philips' cloud).
-pub(crate) async fn hue_discover(State(st): State<AppState>, _: OnlyHere, headers: HeaderMap) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
+pub(crate) async fn hue_discover(_: OnlyHere, _: Token) -> Response {
     let found = tokio::task::spawn_blocking(|| crate::hue::discover(std::time::Duration::from_secs(4))).await;
     match found {
         Ok(Ok(bridges)) => Json(bridges).into_response(),
@@ -79,12 +71,9 @@ pub(crate) struct PairRequest {
 pub(crate) async fn hue_pair(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(r): Json<PairRequest>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
     let Some(address) = bridge_address(&r.address) else {
         let why = "the bridge's address on the home network, like 192.168.1.20 (a private IPv4 address)";
         return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
@@ -130,13 +119,9 @@ pub(crate) struct HueChange {
 pub(crate) async fn hue_change(
     State(st): State<AppState>,
     _: OnlyHere,
-    headers: HeaderMap,
+    _: Token,
     Json(change): Json<HueChange>,
 ) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
     let saved = st.settings.change(|c| {
         let hue = &mut c.smart.hue;
         if let Some(room) = &change.room_id {
@@ -169,11 +154,7 @@ pub(crate) async fn hue_change(
 }
 
 /// Forget the bridge: its key, certificate and room. Polling stops.
-pub(crate) async fn hue_forget(State(st): State<AppState>, _: OnlyHere, headers: HeaderMap) -> Response {
-    if let Err(e) = st.guard.check_token(&headers) {
-        return e.into_response();
-    }
-
+pub(crate) async fn hue_forget(State(st): State<AppState>, _: OnlyHere, _: Token) -> Response {
     if let Err(e) = st.settings.change(|c| {
         c.smart.hue.forget();
         Ok(())

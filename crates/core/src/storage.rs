@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS work_sessions (
     seconds    REAL    NOT NULL,   -- time it really ran
     energy_kwh REAL    NOT NULL,   -- extra energy the workload drew
     revenue    REAL,               -- estimated earnings in `currency` (mining)
-    cost       REAL,               -- electricity in `currency`
+    cost       REAL,               -- electricity of the added heat in `currency`; NULL: not known
     btc        REAL,               -- estimated earnings in BTC (mining)
     currency   TEXT
 );
@@ -79,7 +79,8 @@ pub struct WorkTotals {
     pub seconds: f64,
     pub energy_kwh: f64,
     pub revenue: f64,
-    pub cost: f64,
+    /// `None` when no session has one: not known is not free.
+    pub cost: Option<f64>,
     pub btc: f64,
 }
 
@@ -295,7 +296,7 @@ impl Store {
     /// Everything ever done in a mode, the currency used last first.
     pub fn work_totals(&self, mode: &str) -> anyhow::Result<Vec<WorkTotals>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT currency, COUNT(*), TOTAL(seconds), TOTAL(energy_kwh), TOTAL(revenue), TOTAL(cost), TOTAL(btc)
+            "SELECT currency, COUNT(*), TOTAL(seconds), TOTAL(energy_kwh), TOTAL(revenue), SUM(cost), TOTAL(btc)
              FROM work_sessions WHERE mode = ?1 GROUP BY currency ORDER BY MAX(start) DESC",
         )?;
         let rows = st.query_map(params![mode], |r| {
@@ -461,7 +462,7 @@ mod tests {
                 seconds: 60.0,
                 energy_kwh: 0.5,
                 revenue: currency.map(|_| 2.0),
-                cost: None,
+                cost: (start == 2).then_some(5.0),
                 btc: None,
                 currency: currency.map(Into::into),
             };
@@ -473,7 +474,7 @@ mod tests {
 
         let mining = st.work_totals("mining").unwrap();
         let of: Vec<_> = mining.iter().map(|t| (t.currency.as_deref(), t.sessions, t.revenue, t.cost)).collect();
-        assert_eq!(of, [(Some("CZK"), 10, 20.0, 0.0), (Some("EUR"), 1, 2.0, 0.0)]);
+        assert_eq!(of, [(Some("CZK"), 10, 20.0, Some(5.0)), (Some("EUR"), 1, 2.0, None)]);
         assert_eq!(st.work_totals("heat").unwrap()[0].seconds, 60.0);
         assert!(st.work_totals("science").unwrap().is_empty());
         assert_eq!(st.sessions(Some("heat"), 5).unwrap().len(), 1, "not crowded out by newer mining");

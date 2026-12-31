@@ -24,7 +24,8 @@ export interface CurrencyTotals {
   seconds: number
   energy_kwh: number
   revenue: number
-  cost: number
+  /** null: of none of them known. */
+  cost: number | null
   btc: number
 }
 
@@ -32,7 +33,8 @@ export interface Totals {
   seconds: number
   kwh: number
   revenue: number
-  cost: number
+  /** Electricity; null: not known, which is not free. */
+  cost: number | null
   sat: number
 }
 
@@ -57,7 +59,7 @@ function add(parts: { s: Part; share: number }[], currency: string): Totals {
     seconds: sum((s) => s.seconds),
     kwh: sum((s) => s.energy_kwh),
     revenue: sum((s) => (money(s) ? s.revenue : 0)),
-    cost: sum((s) => (money(s) ? s.cost : 0)),
+    cost: parts.some(({ s }) => money(s) && s.cost != null) ? sum((s) => (money(s) ? s.cost : 0)) : null,
     sat: sum((s) => s.btc) * 1e8,
   }
 }

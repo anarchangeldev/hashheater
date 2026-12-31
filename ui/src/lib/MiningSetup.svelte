@@ -30,8 +30,7 @@
   const API_LIKE = MINERS.filter((m) => m.kind !== 'custom')
 
   /** hashrate.no's figure in CZK (2026-12-29, 22.98 CZK/USD); other currencies start at 0. */
-  const czk = (v: number) => ((cfgCurrency() ?? 'CZK') === 'CZK' ? v : 0)
-  const cfgCurrency = () => ms?.currency
+  const czk = (v: number) => (cur === 'CZK' ? v : 0)
 
   let lastHint = $state('')
 

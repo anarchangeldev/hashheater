@@ -4,19 +4,20 @@
 //! Runs on its own OS thread — sensor libraries are blocking.
 
 use crate::room_sync::RoomSync;
-use hashheater_core::config::{Config, Described, LearnedOffset, RoomActivity, RoomConfig, Thermal};
+use hashheater_core::config::{Config, Described, ElectricityConfig, LearnedOffset, RoomActivity, RoomConfig, Thermal};
 use hashheater_core::room::learning::{Learning, DESCRIBED, HISTORY};
 use hashheater_core::room::report::check_typed;
 use hashheater_core::sensors::SensorHub;
 use hashheater_core::settings::Settings;
 use hashheater_core::snapshot::{RoomPeer, Snapshot};
 use hashheater_core::storage::{Level, Store};
+use hashheater_core::unix_now;
 use hashheater_core::workload::claim::Claim;
 use hashheater_core::workload::folding::{FoldingAtHome, FoldingHandle};
 use hashheater_core::workload::miner::{MiningContext, MiningHandle, MiningWorkload};
 use hashheater_core::workload::{Mode, SharedWorkload, WorkloadManager};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 mod records;
@@ -24,7 +25,6 @@ mod room_peers;
 mod sessions;
 
 use room_peers::*;
-pub use room_peers::{room_peers, same_room_name};
 
 pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
 
@@ -131,10 +131,6 @@ pub(crate) fn remember(settings: &Settings, what: &str, edit: impl FnOnce(&mut C
     if let Err(e) = settings.set(edit) {
         tracing::warn!("{what} not remembered: {e}");
     }
-}
-
-fn unix_now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 pub struct Engine {
@@ -700,7 +696,7 @@ impl Engine {
         });
         self.log_workload_events();
         if let Some(w) = &status {
-            self.track_session(w, dt, ts as i64, now);
+            self.track_session(w, &config.electricity, dt, ts as i64, now);
         }
 
         status
@@ -1584,19 +1580,80 @@ mod tests {
         assert_eq!((stored("room/base_c"), stored("room/learned_c")), (then.base_c, 1.5));
     }
 
+    /// An engine that keeps its sessions in memory.
+    fn session_engine() -> Engine {
+        Engine::new(SensorHub::simulated(), true, Settings::default(), Some(Store::open_in_memory().unwrap())).0
+    }
+
+    /// `mode` at work, adding `added_w` of heat.
+    fn at_work(mode: Mode, added_w: Option<f64>) -> hashheater_core::workload::WorkloadStatus {
+        hashheater_core::workload::WorkloadStatus {
+            mode,
+            state: hashheater_core::workload::RunState::Running,
+            added_w: added_w.map(hashheater_core::sensors::Reading::measured),
+            ..Default::default()
+        }
+    }
+
+    fn price(price_per_kwh: f64, currency: &str) -> ElectricityConfig {
+        ElectricityConfig { price_per_kwh, currency: currency.into() }
+    }
+
+    fn saved_sessions(e: &mut Engine) -> Vec<hashheater_core::storage::WorkSession> {
+        e.save_session(Instant::now());
+        e.store.as_ref().unwrap().sessions(None, 10).unwrap()
+    }
+
     #[test]
     fn another_currency_starts_another_session() {
-        use hashheater_core::workload::{RunState, WorkloadStatus};
-        let store = Store::open_in_memory().unwrap();
-        let mut e = Engine::new(SensorHub::simulated(), true, Settings::default(), Some(store)).0;
-        let mining = WorkloadStatus { mode: Mode::Mining, state: RunState::Running, ..Default::default() };
-        for (ts, currency) in [(1000, "CZK"), (1001, "CZK"), (1002, "EUR"), (1003, "EUR")] {
-            e.mining.lock().unwrap().currency = currency.into();
-            e.track_session(&mining, 1.0, ts, Instant::now());
+        for mode in [Mode::Mining, Mode::Science, Mode::Heat] {
+            let mut e = session_engine();
+            for (ts, currency) in [(1000, "CZK"), (1001, "CZK"), (1002, "EUR"), (1003, "EUR")] {
+                e.track_session(&at_work(mode, None), &price(5.0, currency), 1.0, ts, Instant::now());
+            }
+            let sessions = saved_sessions(&mut e);
+            let currencies: Vec<_> = sessions.iter().map(|s| (s.start, s.currency.as_deref())).collect();
+            assert_eq!(currencies, [(1002, Some("EUR")), (1000, Some("CZK"))], "{mode:?}");
         }
-        let sessions = e.store.as_ref().unwrap().sessions(None, 10).unwrap();
-        let currencies: Vec<_> = sessions.iter().map(|s| (s.start, s.currency.as_deref())).collect();
-        assert_eq!(currencies, [(1002, Some("EUR")), (1000, Some("CZK"))]);
+    }
+
+    #[test]
+    fn each_part_of_a_session_costs_what_electricity_cost_then() {
+        for mode in [Mode::Mining, Mode::Science, Mode::Heat] {
+            let mut e = session_engine();
+            // 3.6 MJ is 1 kWh: 360 kW for ten seconds.
+            for (ts, per_kwh) in [(1000, 5.0), (1010, 5.0), (1020, 8.0)] {
+                e.track_session(&at_work(mode, Some(360_000.0)), &price(per_kwh, "CZK"), 10.0, ts, Instant::now());
+            }
+            e.track_session(&at_work(mode, Some(0.0)), &price(8.0, "CZK"), 10.0, 1030, Instant::now());
+            e.track_session(&at_work(mode, None), &price(8.0, "CZK"), 10.0, 1040, Instant::now());
+
+            let sessions = saved_sessions(&mut e);
+            assert_eq!(sessions.len(), 1, "{mode:?}: another price is no other session");
+            assert!((sessions[0].cost.unwrap() - 18.0).abs() < 1e-9, "{mode:?}: {:?}", sessions[0].cost);
+        }
+    }
+
+    #[test]
+    fn a_stopped_session_costs_nothing() {
+        let mut e = session_engine();
+        let work = at_work(Mode::Heat, Some(360_000.0));
+        let paused = hashheater_core::workload::WorkloadStatus {
+            state: hashheater_core::workload::RunState::Paused,
+            ..work.clone()
+        };
+        for (ts, w) in [(1000, &work), (1010, &paused), (1020, &paused), (1030, &work)] {
+            e.track_session(w, &price(5.0, "CZK"), 10.0, ts, Instant::now());
+        }
+        let sessions = saved_sessions(&mut e);
+        assert_eq!((sessions.len(), sessions[0].cost), (1, Some(10.0)));
+    }
+
+    #[test]
+    fn a_session_with_no_known_power_has_no_cost() {
+        let mut e = session_engine();
+        e.track_session(&at_work(Mode::Science, None), &price(5.0, "CZK"), 10.0, 1000, Instant::now());
+        assert_eq!(saved_sessions(&mut e)[0].cost, None, "not known is not free");
     }
 
     #[test]

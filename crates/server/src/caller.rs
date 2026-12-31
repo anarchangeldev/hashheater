@@ -4,6 +4,7 @@
 //! answers through it, so what other machines may see is decided in one
 //! place per kind of answer (see docs/privacy.md for the rule).
 
+use crate::AppState;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
@@ -207,5 +208,18 @@ impl<S: Sync> FromRequestParts<S> for OnlyHere {
             Ok(Caller::Here) => Ok(OnlyHere),
             _ => Err((StatusCode::FORBIDDEN, "this can only be done on that machine itself").into_response()),
         }
+    }
+}
+
+/// Taken by a route that changes something or tells a secret: a request
+/// without this machine's API token is refused before the handler runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Token;
+
+impl FromRequestParts<AppState> for Token {
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        state.guard.check_token(&parts.headers).map(|()| Token)
     }
 }

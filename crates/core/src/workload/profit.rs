@@ -5,7 +5,7 @@
 //! thread with long intervals and a cache, never on the engine tick, and
 //! sends nothing about this machine: plain GETs of public price lists.
 
-use super::miner::{AutoSwitch, MiningConfig};
+use super::miner::{num, AutoSwitch, MiningConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -240,10 +240,6 @@ fn fill<T>(now: &mut Vec<T>, last: Vec<T>, known: &BTreeMap<String, Instant>, so
         let s = source(l);
         known.contains_key(&s) && !has.contains(&s)
     }));
-}
-
-fn num(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|x| x.is_finite())
 }
 
 /// NiceHash `public/simplemultialgo/info`: per algorithm `paying`, where
@@ -635,12 +631,9 @@ impl PriceFeed {
 
     /// Say which prices the profiles need (never blocks). An empty config
     /// stops fetching.
-    pub fn want(&self, cfg: &MiningConfig, currency: &str, refresh_min: f64) {
-        let mut w = Wanted {
-            currency: currency.to_string(),
-            refresh: Duration::from_secs_f64(refresh_min.clamp(2.0, 1440.0) * 60.0),
-            ..Default::default()
-        };
+    /// `refresh` comes from [`super::miner::PriceFeedConfig::refresh`].
+    pub fn want(&self, cfg: &MiningConfig, currency: &str, refresh: Duration) {
+        let mut w = Wanted { currency: currency.to_string(), refresh, ..Default::default() };
         for p in &cfg.profiles {
             match p.revenue.pool() {
                 Some((Pool::NiceHash, _)) => w.nicehash = true,
@@ -1194,7 +1187,7 @@ mod tests {
     /// Ask the feed again with a slightly changed refresh and wait for its answer.
     fn fetched_again(feed: &PriceFeed, cfg: &MiningConfig, currency: &str, refresh_min: f64) -> Quotes {
         let before = feed.quotes().error;
-        feed.want(cfg, currency, refresh_min);
+        feed.want(cfg, currency, Duration::from_secs_f64(refresh_min * 60.0));
         let t = Instant::now();
         while feed.quotes().error == before {
             assert!(t.elapsed() < Duration::from_secs(5), "no new answer");
@@ -1222,7 +1215,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        feed.want(&cfg, "CZK", 10.0);
+        feed.want(&cfg, "CZK", Duration::from_secs(600));
         let t = Instant::now();
         while feed.quotes().fetched.is_none() {
             assert!(t.elapsed() < Duration::from_secs(5), "no prices");
@@ -1290,7 +1283,7 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let feed = PriceFeed::with_fetcher(fake_fetch(calls.clone()));
         let r = Revenue::Kryptex { coin: "prl".into(), price_id: "pearl-2".into(), miner_fee_pct: 2.0 };
-        feed.want(&cfg_with(r), "CZK", 10.0);
+        feed.want(&cfg_with(r), "CZK", Duration::from_secs(600));
         let t = Instant::now();
         while feed.quotes().coin_prices.is_empty() {
             assert!(t.elapsed() < Duration::from_secs(5), "{:?}", feed.quotes().error);
@@ -1301,7 +1294,7 @@ mod tests {
         assert!(q.btc_price.is_some() && q.error.is_none(), "{:?}", q.error);
         let c = calls.lock().unwrap().clone();
         assert_eq!(c.len(), 2, "{c:?}");
-        feed.want(&MiningConfig::default(), "CZK", 10.0);
+        feed.want(&MiningConfig::default(), "CZK", Duration::from_secs(600));
     }
 
     #[test]
@@ -1309,10 +1302,10 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let feed = PriceFeed::with_fetcher(fake_fetch(calls.clone()));
         // Nothing needs prices: no thread, no request.
-        feed.want(&cfg_with(Revenue::Fixed { per_day: 1.0 }), "CZK", 10.0);
+        feed.want(&cfg_with(Revenue::Fixed { per_day: 1.0 }), "CZK", Duration::from_secs(600));
         std::thread::sleep(Duration::from_millis(300));
         assert!(calls.lock().unwrap().is_empty());
-        feed.want(&cfg_with(Revenue::Zpool { algorithm: "kawpow".into() }), "CZK", 10.0);
+        feed.want(&cfg_with(Revenue::Zpool { algorithm: "kawpow".into() }), "CZK", Duration::from_secs(600));
         let t = Instant::now();
         while feed.quotes().fetched.is_none() {
             assert!(t.elapsed() < Duration::from_secs(5));
@@ -1324,7 +1317,7 @@ mod tests {
         assert!(c.iter().any(|u| u == ZPOOL_URL) && c.iter().all(|u| !u.contains("nicehash")));
         assert!(feed.quotes().btc_price.is_some());
         // Turned off: the thread ends.
-        feed.want(&MiningConfig::default(), "CZK", 10.0);
+        feed.want(&MiningConfig::default(), "CZK", Duration::from_secs(600));
         std::thread::sleep(Duration::from_millis(800));
         assert!(!feed.state.lock().unwrap().running);
     }

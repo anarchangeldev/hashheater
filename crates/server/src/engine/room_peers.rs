@@ -8,7 +8,7 @@ use super::*;
 pub(super) const MAX_PEER_HEAT_W: f64 = 5000.0;
 
 /// Room names match ignoring case (any language) and surrounding spaces.
-pub fn same_room_name(a: &str, b: &str) -> bool {
+fn same_room_name(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
     !a.is_empty() && a.to_lowercase() == b.to_lowercase()
 }
@@ -30,22 +30,16 @@ pub(super) fn same_room<'a>(
         .filter_map(|m| {
             let s = m.snapshot.as_ref()?;
             let r = s.get("room")?;
-            if r.get("away").and_then(|v| v.as_bool()) == Some(true) {
-                return None;
-            }
-            if !same_room_name(r.get("name")?.as_str()?, &room.name) {
-                return None;
-            }
-            if s.get("demo").and_then(|v| v.as_bool()).unwrap_or(false) != demo {
-                return None;
-            }
-            Some((m, s))
+            let is = |v: &serde_json::Value, key: &str| v.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+            let here = !is(r, "away") && same_room_name(r.get("name")?.as_str()?, &room.name);
+
+            (here && is(s, "demo") == demo).then_some((m, s))
         })
         .collect()
 }
 
 /// Heat of the other machines in the same room (see [`same_room`]).
-pub fn room_peers(
+pub(super) fn room_peers(
     members: &[crate::fleet::Member],
     room: &hashheater_core::config::RoomConfig,
     demo: bool,

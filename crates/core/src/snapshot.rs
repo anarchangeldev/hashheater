@@ -1,6 +1,6 @@
 //! The one message every UI renders. Mirrors `ui/src/lib/types.ts`.
 
-use crate::config::{Config, HeatSource, Hints, RoomActivity};
+use crate::config::{Config, HeatSource, Hints, RoomActivity, Thermal};
 use crate::heat::{self, HeatSummary, RoomForecast};
 use crate::sensors::{DeviceSample, ProviderStatus};
 use serde::Serialize;
@@ -183,8 +183,14 @@ impl Snapshot {
     ) -> Self {
         let heat = heat::summarize(&devices, &config.heat);
         let r = &config.room;
-        let mut th = r.thermal_here(activity, hints);
-        th.add("fleet", others_w);
+        let with_others = |mut th: Thermal| {
+            th.add("fleet", others_w);
+            th
+        };
+        let forecast = |th: &Thermal| {
+            heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c)
+        };
+        let th = with_others(r.thermal_here(activity, hints));
         let rs = &config.room_sensor;
         let sensor_estimate = rs.sensor_id.as_ref().and_then(|id| {
             find_temperature(&devices, id).map(|(label, sensor_c)| SensorEstimate {
@@ -195,19 +201,11 @@ impl Snapshot {
                 calibrations: rs.calibrations,
             })
         });
-        let forecast = heat::forecast(&th.model, room_c, th.base_c, heat.heat_w.value + th.extra_heat_w, r.target_c);
         // The same without people, the cat, the learned offset and what the
         // smart home hints, for other machines.
-        let public = {
-            let mut th = r.thermal_described(RoomActivity { people: 0, cat: false, ..activity });
-            th.add("fleet", others_w);
-            th
-        };
-        let private = activity.people > 0 || activity.cat || r.learned.offset_c != 0.0 || !hints.none();
-        let network_forecast = private.then(|| {
-            heat::forecast(&public.model, room_c, public.base_c, heat.heat_w.value + public.extra_heat_w, r.target_c)
-        });
-        let network_base_c = public.base_c;
+        let public = with_others(r.thermal_described(RoomActivity { people: 0, cat: false, ..activity }));
+        let differs = activity.people > 0 || activity.cat || r.learned.offset_c != 0.0 || !hints.none();
+        let (forecast, network_forecast) = (forecast(&th), differs.then(|| forecast(&public)));
         Self {
             ts,
             demo,
@@ -240,7 +238,7 @@ impl Snapshot {
             },
             forecast,
             network_forecast,
-            network_base_c,
+            network_base_c: public.base_c,
             workload: Default::default(),
         }
     }

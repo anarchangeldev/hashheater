@@ -31,7 +31,69 @@ pub(super) fn strip_ansi(s: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// Read what a miner prints into the tail, secrets masked, until it ends.
+/// Lines end at \n or \r (miners redraw progress lines with \r) and are
+/// kept up to [`LINE_MAX`] bytes, so a miner that never ends a line can't
+/// grow the buffer.
+pub(super) fn read_output(mut r: impl Read, shared: &Mutex<Shared>, secrets: &[String]) {
+    let longest_secret = secrets.iter().map(String::len).max().unwrap_or(0);
+    // A secret that starts within the kept part is masked whole before the cut.
+    let keep = LINE_MAX + longest_secret;
+    let mut line = Vec::with_capacity(256);
+    let mut dropped = false;
+    let mut chunk = [0u8; 8 << 10];
+    let push = |line: &mut Vec<u8>, dropped: &mut bool| {
+        let mut text = mask(&String::from_utf8_lossy(line), secrets);
+        line.clear();
+        // Bytes were dropped: the kept ones may end in part of a secret,
+        // which masking can't see. Its end goes, wherever it is now.
+        if std::mem::take(dropped) {
+            let kept = text.len().saturating_sub(longest_secret);
+            truncate_at(&mut text, kept);
+        }
+        truncate_at(&mut text, LINE_MAX);
+        if text.is_empty() {
+            return;
+        }
+        let mut s = lock(shared);
+        if s.tail.len() >= TAIL_LINES {
+            s.tail.pop_front();
+        }
+        s.tail.push_back(text);
+    };
+    loop {
+        let n = match r.read(&mut chunk) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for &b in &chunk[..n] {
+            if b == b'\n' || b == b'\r' {
+                push(&mut line, &mut dropped);
+            } else if line.len() < keep {
+                line.push(b);
+            } else {
+                dropped = true;
+            }
+        }
+    }
+    push(&mut line, &mut dropped);
+}
+
+/// Cut `text` to at most `max` bytes, on a character boundary.
+fn truncate_at(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut cut = max;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+}
+
 pub(super) const TAIL_LINES: usize = 40;
+/// The longest line kept of what a miner prints, bytes (its start is kept).
+pub(super) const LINE_MAX: usize = 4096;
 pub(super) const API_EVERY: Duration = Duration::from_secs(2);
 pub(super) const API_TIMEOUT: Duration = Duration::from_millis(800);
 /// Stats older than this are not shown.
@@ -66,12 +128,52 @@ pub(super) struct Measured {
 /// Miner output after start that still counts as warming up (hashrate ramps).
 pub(super) const WARMUP: Duration = Duration::from_secs(60);
 
+/// Why a profile can't start. One answer for both `start` and
+/// `availability`, so they can't disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum NotReady {
+    /// Something to fill in in Mining setup.
+    Setup(&'static str),
+    BinaryNotFound,
+    /// It was there this session: most likely quarantined by an antivirus.
+    BinaryGone,
+}
+
+impl NotReady {
+    fn reason(&self) -> &'static str {
+        match self {
+            NotReady::Setup(r) => r,
+            NotReady::BinaryNotFound => "miner binary not found",
+            NotReady::BinaryGone => BINARY_GONE,
+        }
+    }
+
+    fn hint(&self) -> &'static str {
+        match self {
+            NotReady::Setup(_) => "Finish it in Mining setup",
+            NotReady::BinaryNotFound => "Check the path in Mining setup (HashHeater never downloads miners)",
+            NotReady::BinaryGone => {
+                "Antivirus programs often quarantine miners (Windows Security → Protection history). \
+                 Restore it and exclude only the miner's folder, or download it again from the official page."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
 /// Mining mode: runs the profile chosen by hand or by profitability.
 pub struct MinerWorkload {
     source: MiningSource,
     pub(super) ctx: MiningContext,
     /// The profile to run (empty default when there is none).
     cfg: MinerProfile,
+    /// Why `cfg` can't start, as of the last poll.
+    cfg_not_ready: Option<NotReady>,
     /// The profile the running miner was started with.
     running_cfg: Option<MinerProfile>,
     started_at: Option<Instant>,
@@ -99,8 +201,14 @@ impl MinerWorkload {
 
     /// Why the miner ended by itself, told once. `None` when it runs, never
     /// ran, or was stopped from here.
+    /// What was kept of that miner (its profile, start, last numbers) goes too.
     pub(super) fn take_exit(&mut self) -> Option<String> {
-        lock(&self.shared).exited.take()
+        let why = lock(&self.shared).exited.take();
+        if why.is_some() {
+            // Ended means no child: stop() only clears what is left of it.
+            self.stop();
+        }
+        why
     }
 
     /// `source` gives the current settings (read on every poll, so changes
@@ -111,6 +219,7 @@ impl MinerWorkload {
             source,
             ctx,
             cfg: MinerProfile::default(),
+            cfg_not_ready: None,
             running_cfg: None,
             started_at: None,
             binary_ok: Vec::new(),
@@ -149,17 +258,17 @@ impl MinerWorkload {
     }
 
     /// Why a profile can't start, if it can't.
-    fn not_ready(&mut self, p: &MinerProfile, now: Instant) -> Option<String> {
+    fn not_ready(&mut self, p: &MinerProfile, now: Instant) -> Option<NotReady> {
         if let Some((reason, _)) = p.missing() {
-            return Some(reason.into());
+            return Some(NotReady::Setup(reason));
         }
         let bin = p.binary.clone().unwrap_or_default();
         if self.binary_ok(&bin, now) {
             None
         } else if self.seen.contains(&bin) {
-            Some(BINARY_GONE.into())
+            Some(NotReady::BinaryGone)
         } else {
-            Some("miner binary not found".into())
+            Some(NotReady::BinaryNotFound)
         }
     }
 
@@ -192,16 +301,40 @@ impl MinerWorkload {
     /// Pick the profile to run and publish the state for the UI.
     fn choose(&mut self, now: Instant, ts: f64) {
         let mining = self.ctx.mining.clone();
-        let quotes = if mining.prices.enabled {
-            self.feed.want(&mining, &self.ctx.currency, mining.prices.refresh_min);
+        let quotes = self.quotes(&mining);
+        let (states, not_ready) = self.profile_states(&mining, &quotes, now);
+        let previous = self.switcher.current().map(str::to_string);
+        let pick = self.pick(&mining, &states, now);
+        let active = pick.as_ref().map(|(id, _)| id.clone());
+        self.note_switch(previous, pick, &states, ts);
+        self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
+        self.cfg_not_ready = not_ready.into_iter().find(|(id, _)| active.as_ref() == Some(id)).and_then(|(_, r)| r);
+        self.publish(&mining, active, states, &quotes, now);
+    }
+
+    /// Ask for prices when allowed, and what is known of them.
+    fn quotes(&mut self, mining: &MiningConfig) -> Quotes {
+        if mining.prices.enabled {
+            self.feed.want(mining, &self.ctx.currency, mining.prices.refresh());
             self.feed.quotes()
         } else {
-            self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh_min);
+            self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh());
             Quotes::default()
-        };
+        }
+    }
+
+    /// How each profile does: ready or why not, and what it would earn.
+    fn profile_states(
+        &mut self,
+        mining: &MiningConfig,
+        quotes: &Quotes,
+        now: Instant,
+    ) -> (Vec<ProfileState>, Vec<(String, Option<NotReady>)>) {
         let mut states = Vec::new();
+        let mut not_ready = Vec::new();
         for p in &mining.profiles {
             let reason = self.not_ready(p, now);
+            not_ready.push((p.id.clone(), reason.clone()));
             let m = self.measured(p);
             let (revenue, script_error) = match &p.revenue {
                 Revenue::Script { command, args } => {
@@ -211,8 +344,7 @@ impl MinerWorkload {
                         currency: self.ctx.currency.clone(),
                         algorithm: p.algorithm_or_default().to_string(),
                     };
-                    let refresh = Duration::from_secs_f64(mining.prices.refresh_min.max(2.0) * 60.0);
-                    let (v, err) = self.scripts.get(command, args, input, refresh);
+                    let (v, err) = self.scripts.get(command, args, input, mining.prices.refresh());
                     (v.map(|per_day| Revenue::Fixed { per_day }).unwrap_or_else(|| p.revenue.clone()), err)
                 }
                 r => (r.clone(), None),
@@ -222,7 +354,7 @@ impl MinerWorkload {
                 m.hashrate_hs.or(p.hashrate_hs),
                 m.hashrate_hs.is_some(),
                 m.power_w.or(p.power_w),
-                &quotes,
+                quotes,
                 self.ctx.price_per_kwh,
             );
             if matches!(p.revenue, Revenue::Script { .. }) {
@@ -239,13 +371,17 @@ impl MinerWorkload {
                 id: p.id.clone(),
                 name: if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
                 ready: reason.is_none(),
-                reason,
+                reason: reason.map(|r| r.reason().to_string()),
                 estimate,
                 account,
             });
         }
-        let previous = self.switcher.current().map(str::to_string);
-        let pick = match mining.switching {
+        (states, not_ready)
+    }
+
+    /// The profile to run, and why: the one chosen by hand, or the best paid.
+    fn pick(&mut self, mining: &MiningConfig, states: &[ProfileState], now: Instant) -> Option<(String, String)> {
+        match mining.switching {
             Switching::Manual => {
                 let sel = mining.selected.as_deref();
                 let id = sel
@@ -265,8 +401,17 @@ impl MinerWorkload {
                     .collect();
                 self.switcher.decide(&scored, &mining.auto, now)
             }
-        };
-        let active = pick.as_ref().map(|(id, _)| id.clone());
+        }
+    }
+
+    /// Tell of a switch to another profile (the event and the last switch).
+    fn note_switch(
+        &mut self,
+        previous: Option<String>,
+        pick: Option<(String, String)>,
+        states: &[ProfileState],
+        ts: f64,
+    ) {
         if let Some((to, reason)) = &pick {
             if previous.as_deref() != Some(to.as_str()) {
                 let name = |id: &str| states.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone());
@@ -288,7 +433,17 @@ impl MinerWorkload {
                     Some(SwitchInfo { ts, from: previous.clone(), to: to.clone(), reason: reason.clone() });
             }
         }
-        self.cfg = active.as_deref().and_then(|id| mining.profile(id)).cloned().unwrap_or_default();
+    }
+
+    /// The state the UI reads.
+    fn publish(
+        &mut self,
+        mining: &MiningConfig,
+        active: Option<String>,
+        states: Vec<ProfileState>,
+        quotes: &Quotes,
+        now: Instant,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.switching = mining.switching;
         st.active = active;
@@ -360,30 +515,9 @@ impl MinerWorkload {
         for r in readers.into_iter().flatten() {
             let shared = Arc::clone(&self.shared);
             let secrets = secrets.clone();
-            let _ = std::thread::Builder::new().name("miner-output".into()).spawn(move || {
-                let mut r = std::io::BufReader::new(r);
-                let mut buf = Vec::new();
-                // Miners redraw lines with \r; split on both.
-                loop {
-                    buf.clear();
-                    match r.read_until(b'\n', &mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(_) => {}
-                    }
-                    let text = String::from_utf8_lossy(&buf);
-                    for part in text.split('\r') {
-                        let line = mask(part, &secrets);
-                        if line.is_empty() {
-                            continue;
-                        }
-                        let mut s = lock(&shared);
-                        if s.tail.len() >= TAIL_LINES {
-                            s.tail.pop_front();
-                        }
-                        s.tail.push_back(line);
-                    }
-                }
-            });
+            let _ = std::thread::Builder::new()
+                .name("miner-output".into())
+                .spawn(move || read_output(r, &shared, &secrets));
         }
     }
 
@@ -475,20 +609,9 @@ impl Workload for MinerWorkload {
                 Some("Finish a profile in Mining setup: miner path, pool and wallet"),
             );
         };
-        match &p.reason {
+        match &self.cfg_not_ready {
             None => Availability::Available,
-            Some(r) if r == BINARY_GONE => Availability::unavailable(
-                format!("{}: {r}", p.name),
-                Some(
-                    "Antivirus programs often quarantine miners (Windows Security → Protection history). \
-                     Restore it and exclude only the miner's folder, or download it again from the official page.",
-                ),
-            ),
-            Some(r) if r.contains("binary") => Availability::unavailable(
-                format!("{}: {r}", p.name),
-                Some("Check the path in Mining setup (HashHeater never downloads miners)"),
-            ),
-            Some(r) => Availability::unavailable(format!("{}: {r}", p.name), Some("Finish it in Mining setup")),
+            Some(r) => Availability::unavailable(format!("{}: {r}", p.name), Some(r.hint())),
         }
     }
 
@@ -497,15 +620,12 @@ impl Workload for MinerWorkload {
     }
 
     fn start(&mut self, _intensity: f64, lease: Instant) -> anyhow::Result<()> {
-        if let Some((reason, _)) = self.cfg.missing() {
-            anyhow::bail!("{reason}");
-        }
-        if self.cfg.miner == MinerKind::None {
-            anyhow::bail!("unknown miner");
-        }
         let binary = self.cfg.binary.clone().unwrap_or_default();
-        if !binary.is_file() {
-            anyhow::bail!("miner binary not found");
+        // Look at the binary afresh, not as it was at the last poll.
+        self.binary_ok.retain(|(p, _, _)| *p != binary);
+        let cfg = self.cfg.clone();
+        if let Some(r) = self.not_ready(&cfg, Instant::now()) {
+            anyhow::bail!("{r}");
         }
         let mut cmd = Command::new(&binary);
         cmd.args(self.cfg.args());

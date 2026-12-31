@@ -36,7 +36,8 @@ Hidden from other machines (shown as `(hidden)`, empty or zero):
   the forecast like people's), and the hint that somebody is home
 
 Visible: Folding@home user, team and work units (project, run/clone/gen),
-mining profiles, pools, workers and earnings, temperatures, power, heat,
+mining profiles, pools, workers and earnings, the price per kWh and what
+the electricity of each run cost, temperatures, power, heat,
 room geometry, settings, the room's name and whether a machine is away,
 the other machines counted in the room (name and heat), and the last 📍
 room temperature correction (temperature, age, which machine). Machines

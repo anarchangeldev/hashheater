@@ -117,8 +117,10 @@ The heat of a machine that went silent still counts for 60 s.
 - Versions up to 0.3.4 don't say which room a temperature is of. With one of
   them in the fleet, a room can still take over the temperature of the room
   another machine just left.
-- Two machines must not share one profile: a copied profile has to get a new
-  id, or the two keep replacing each other.
+- Two machines must not share one profile. They don't fight over its record:
+  the first one that sees the other's edit of it a second time lets it stand
+  and says so in its log. But only that one knows, and the two still take
+  turns on the links to other machines until one gets a new id.
 - The name of a machine that has been silent for 15 s can be taken over by
   another one in the list of machines. Links are not affected: they need the
   fleet password.
