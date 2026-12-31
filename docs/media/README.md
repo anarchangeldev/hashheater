@@ -5,7 +5,7 @@
 | `tui.gif` | TUI tour: fire, target, room correction, tabs, settings | `vhs docs/tapes/tui.tape` (needs `hashheater` on PATH) |
 | `dashboard.png` | Web dashboard, Heater tab | `hashheater --sim serve`, open http://localhost:7878, 1280×860 window, screenshot |
 | `fleet.png` | Fleet tab with two machines | two instances with `--lan` (one may be `--sim --port 7879`) |
-| `settings.png` | Web dashboard, Settings | same as dashboard |
+| `room.png` | Web dashboard, Room tab, a described made-up room | same as dashboard, scrolled to the box |
 | `app-macos.png` / `app-windows.png` | Desktop app window | screenshot of the app window |
 | `dashboard.gif` | Short loop of the live dashboard (flame + numbers ticking) | screen recording → GIF, ≤ 8 s, ≤ 4 MB |
 

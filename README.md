@@ -32,7 +32,7 @@ something useful — **crypto mining** or **science** (Folding@home).
 <table>
 <tr>
 <td width="50%"><img src="docs/media/app-macos.png" alt="Desktop app on macOS"><br><sub><b>Desktop app</b> — the same dashboard in a native window</sub></td>
-<td width="50%"><img src="docs/media/settings.png" alt="Dashboard settings: room, temperatures, electricity, this PC"><br><sub><b>Settings</b> — room, temperatures, electricity, PC assumptions</sub></td>
+<td width="50%"><img src="docs/media/room.png" alt="Room page: a box to pick a wall, the floor or the ceiling and say what is behind it"><br><sub><b>Room</b> — pick a wall and say what is behind it</sub></td>
 </tr>
 </table>
 
@@ -44,7 +44,7 @@ something useful — **crypto mining** or **science** (Folding@home).
 |---|---|---|
 | 🌡️ **Heater** | heat in watts, exhaust air temperature, fun comparisons | ✅ |
 | 🏠 **Room model** | max reachable temperature, time to target; walls, windows and what's behind them; airing, a space heater, people and the cat | ✅ |
-| 🧠 **Learns your room** | every "📍 it's X °C now" makes the next estimate better; outdoor temperature from Open-Meteo if you turn it on | ✅ |
+| 🧠 **Learns your room** | every "📍 it's X °C now" makes the next estimate better; the estimate says how far off it may be; outdoor temperature from Open-Meteo if you turn it on | ✅ |
 | 🔌 **Works with what you have** | NVIDIA, AMD, CPU power and load; missing sensors never break it; estimates are marked | ✅ |
 | 🖥️ **GUI, TUI, web** | desktop app (Win/macOS/Linux), terminal UI, local web dashboard | ✅ |
 | 🔥 **Heat load** | the CPU makes heat for its own sake, with a component guard; no GPU version yet | ✅ |
@@ -81,7 +81,9 @@ hashheater --sim ...  # any of the above on simulated hardware
 ```
 
 The desktop app runs the same engine and dashboard in a window. If
-`hashheater serve` is already running, the app connects to it instead.
+`hashheater serve` is already running, the app connects to it instead. Closing
+the window leaves it in the tray; it asks once whether to start with the
+computer (Settings → About changes that later).
 
 ## Fleet (several machines)
 

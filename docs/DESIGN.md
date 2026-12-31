@@ -84,7 +84,8 @@ t_target  = τ · ln((T_eq − T₀) / (T_eq − T_target))
 `C` and `UA` start from presets (insulation, construction) and are later
 **estimated online** (recursive least squares / Kalman filter) from logged
 power and room temperature, moving to a two-node model (air + walls) when
-there is enough data. The UI shows model confidence.
+there is enough data. The UI shows how far off the estimate may be ("± 0.5"),
+checked against made-up rooms in `crates/core/tests/room_sim.rs`.
 
 ## Thermostat
 
@@ -134,6 +135,7 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 ### Phase 3 — API, web, GUI
 - 🔴 Local API (HTTP + WebSocket), token auth, loopback by default
 - 🔴 Web dashboard = Tauri GUI (same frontend)
+- ✅ Starts with the computer, hidden in the tray, if the user says yes
 - 🟠 Tray icon (colour by heat output, right-click mode switch), desktop widget
 
 ### Phase 4 — Workloads & safety ← *in progress*
@@ -170,7 +172,7 @@ Priority: 🔴 must · 🟠 should · 🟢 nice · ⚪ someday
 ### Phase 6 — Room intelligence
 - ✅ The room model learns an offset from corrections; `hashheater
   model-report` says how far off the estimates were ·
-  🔴 learning more than the offset, confidence in UI
+  ✅ "±" next to the estimate · 🔴 learning more than the offset
 - 🟠 Two-node model (air + walls)
 - ✅ Separate boundaries instead of one base temperature: outdoors (outer
   walls + windows), unheated space (cellar/attic), heated neighbours — each
