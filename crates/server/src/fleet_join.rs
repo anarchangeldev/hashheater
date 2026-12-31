@@ -454,4 +454,54 @@ mod tests {
         assert!(until(|| desk.view().request.is_none()).await);
         assert!(desk.view().abandoned >= 1, "halfway attempts are counted");
     }
+
+    /// A member with one request open, its digits on both screens.
+    async fn comparing() -> (Arc<Desk>, Arc<JoinDesk>, Arc<Hub>, String) {
+        let (member, newbie) = (temp_hub("m", Some(&Password::generate())), temp_hub("n", None));
+        let (desk, jdesk) = (Arc::new(Desk::default()), Arc::new(JoinDesk::default()));
+        let addr = serve_member(member, desk.clone()).await;
+        tokio::spawn(ask(newbie.clone(), jdesk.clone(), "m".into(), addr.clone()));
+        assert!(until(|| desk.view().request.and_then(|r| r.digits).is_some()).await);
+        assert!(until(|| matches!(jdesk.state(), JoinState::Compare { .. })).await);
+        (desk, jdesk, newbie, addr)
+    }
+
+    #[tokio::test]
+    #[ignore = "fails: a refused attempt closes the open one"]
+    async fn a_refused_attempt_leaves_the_open_one_alone() {
+        let (desk, jdesk, newbie, addr) = comparing().await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/fleet/join")).await.unwrap();
+        let (_, commit) = Joiner::start();
+        let other = Ask { id: "other".into(), name: "other".into(), commit: hex(&commit) };
+        ws.put(serde_json::to_vec(&other).unwrap()).await.unwrap();
+        assert!(ws.get(Duration::from_secs(2)).await.is_err(), "refused");
+        assert!(desk.view().request.is_some(), "the first request disappeared");
+        assert!(jdesk.confirm(true) && desk.decide(Decision::Approve));
+        assert!(until(|| newbie.has_password()).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "fails: the member shows a request nobody waits for"]
+    async fn a_request_ends_when_the_joiner_says_no() {
+        let (desk, jdesk, ..) = comparing().await;
+        assert!(jdesk.confirm(false));
+        assert!(until(|| desk.view().request.is_none()).await, "still open, so trying again is refused");
+    }
+
+    #[tokio::test]
+    #[ignore = "fails: a second click breaks the attempt under way"]
+    async fn asking_twice_keeps_the_first_attempt() {
+        let (_desk, jdesk, newbie, addr) = comparing().await;
+        ask(newbie, jdesk.clone(), "m".into(), addr).await;
+        assert!(matches!(jdesk.state(), JoinState::Compare { .. }), "{:?}", jdesk.state());
+        assert!(jdesk.confirm(true));
+    }
+
+    #[test]
+    #[ignore = "fails: approved before there is anything to compare"]
+    fn nothing_to_approve_before_the_digits() {
+        let desk = Desk::default();
+        let _rx = desk.begin(&Ask { id: "x".into(), name: "x".into(), commit: String::new() }).unwrap();
+        assert!(!desk.decide(Decision::Approve));
+    }
 }
