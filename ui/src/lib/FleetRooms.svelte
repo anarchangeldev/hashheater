@@ -32,7 +32,8 @@
   }
   const mine = $derived(rooms.find((r) => r.mine))
   /** Another room with the same name: probably the same room, described twice. */
-  const twin = $derived(mine ? rooms.find((r) => !r.mine && r.name.trim().toLocaleLowerCase() === mine.name.trim().toLocaleLowerCase()) : undefined)
+  const called = (r: CatalogueRoom) => r.name.trim().toLocaleLowerCase()
+  const twin = $derived(mine && called(mine) ? rooms.find((r) => !r.mine && called(r) === called(mine)) : undefined)
 </script>
 
 {#if rooms.length}
@@ -80,7 +81,7 @@
   .machines { display: flex; gap: 12px; flex-wrap: wrap; }
   .m { display: inline-flex; gap: 6px; align-items: center; }
   .m.off { opacity: 0.55; }
-  .tag, .badge { font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
+  .tag, .badge { white-space: nowrap; font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ember); color: var(--ember); }
   .twin { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--ember); border-radius: 10px; }
   .small { font-size: 0.8rem; }
   .muted { color: var(--muted); }

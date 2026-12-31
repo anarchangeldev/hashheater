@@ -258,7 +258,7 @@
       <h3 class="room-head">
         {room.name === AWAY ? '🧳 Away — not heating a room' : `🏠 ${room.name || 'Rooms without a name'}`}
         <span class="muted small num">
-          {Math.round(room.heat_w)} W{#if room.temp_c != null} · {room.temp_c.toFixed(1)} °C{/if} · {room.members.length} machine{room.members.length === 1 ? '' : 's'}
+          {Math.round(room.heat_w)} W{room.temp_c != null ? ` · ${room.temp_c.toFixed(1)} °C` : ''} · {room.members.length} machine{room.members.length === 1 ? '' : 's'}
         </span>
       </h3>
     {/if}
@@ -337,7 +337,7 @@
   .member.offline { opacity: 0.6; }
   .head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
   .forget { margin-left: auto; padding: 2px 10px; font-size: 0.8rem; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
   .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
   .row { display: flex; gap: 22px; }
   .row div { display: flex; flex-direction: column; }

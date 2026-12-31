@@ -18,6 +18,7 @@
     type JoinState,
     type LinksView,
   } from './api'
+  import TwiceButton from './TwiceButton.svelte'
 
   let { members }: { members: { name: string; online: boolean; you: boolean }[] } = $props()
 
@@ -100,7 +101,7 @@
         {:else}
           <button class="ghost" onclick={() => act(async () => (shown = await showPassword()))}>Show the password</button>
         {/if}
-        <button class="ghost" disabled={busy} onclick={() => confirm('Leave the fleet? This machine stops sharing with the others; they keep what they have.') && act(async () => { await leaveFleet(); shown = null })}>Leave the fleet</button>
+        <TwiceButton label="Leave the fleet" sure="Stop sharing with the others? Click again" disabled={busy} onsure={() => act(async () => { await leaveFleet(); shown = null })} />
       </div>
       <p class="muted small">The easy way to add a machine: on it, ask this one to let it in, then approve here. The password is the fallback.</p>
     {:else}

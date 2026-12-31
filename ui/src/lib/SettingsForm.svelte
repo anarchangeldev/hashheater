@@ -5,6 +5,7 @@
   import { form } from './form.svelte'
   import { DEFAULTS, settings, type Settings } from './settings.svelte'
   import { same } from './merge'
+  import TwiceButton from './TwiceButton.svelte'
 
   let { live, cards, edits, children }: {
     live: boolean
@@ -16,16 +17,6 @@
   } = $props()
 
   const isDefault = $derived(edits.every((k) => same($state.snapshot(settings[k]), DEFAULTS[k])))
-
-  /** Asked once more: the room may be shared with the whole fleet. */
-  let sure = $state(false)
-  let unsure: ReturnType<typeof setTimeout> | undefined
-  function reset() {
-    if (sure) form.reset(edits)
-    sure = !sure
-    clearTimeout(unsure)
-    unsure = setTimeout(() => (sure = false), 4000)
-  }
 
   const jump = (id: string) => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   /** #room/walls opens the page at that card. */
@@ -66,7 +57,8 @@
       {:else if form.state === 'error'}Not saved: {form.error}
       {/if}
     </span>
-    <button onclick={reset} disabled={isDefault}>{sure ? 'Click again to reset' : 'Reset this page to defaults'}</button>
+    <!-- Asked once more: the room may be shared with the whole fleet. -->
+    <TwiceButton label="Reset this page to defaults" sure="Click again to reset" disabled={isDefault} onsure={() => form.reset(edits)} />
   </footer>
 </div>
 
