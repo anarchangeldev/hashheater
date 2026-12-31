@@ -94,18 +94,6 @@ struct DeskState {
     /// Attempts that stopped before the digits (possible guessing).
     abandoned: u32,
     next: u64,
-    /// How far tests are ahead of the clock.
-    #[cfg(test)]
-    ahead: Duration,
-}
-
-impl DeskState {
-    fn now(&self) -> Instant {
-        #[cfg(test)]
-        return Instant::now() + self.ahead;
-        #[cfg(not(test))]
-        Instant::now()
-    }
 }
 
 /// The member's side: at most one request open.
@@ -123,7 +111,7 @@ pub struct DeskView {
 impl Desk {
     pub fn view(&self) -> DeskView {
         let s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        let now = s.now();
+        let now = Instant::now();
         let request = s
             .open
             .as_ref()
@@ -137,7 +125,7 @@ impl Desk {
     /// approval can't land on another request than the one compared.
     pub fn decide(&self, d: Decision, digits: &str) -> bool {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        let now = s.now();
+        let now = Instant::now();
         let Some(o) = s.open.as_mut() else { return false };
         if now - o.started > OPEN_FOR || o.req.digits.as_deref() != Some(digits) {
             return false;
@@ -155,7 +143,7 @@ impl Desk {
     /// [`START_EVERY`] of the last start, or from a blocked machine.
     fn begin(&self, ask: &Ask, from: IpAddr) -> anyhow::Result<(u64, watch::Receiver<Option<Decision>>)> {
         let mut s = self.s.lock().unwrap_or_else(|e| e.into_inner());
-        let now = s.now();
+        let now = Instant::now();
         if let Some(o) = &s.open {
             let its_time = if o.req.approved { OPEN_FOR } else { GIVES_WAY_AFTER };
             anyhow::ensure!(now - o.started > its_time, "another request is open");
@@ -590,7 +578,12 @@ mod tests {
         let ask = Ask { id: "n".into(), name: "n".into(), commit: String::new() };
         let mut serial = desk.begin(&ask, HERE).unwrap().0;
         desk.set_digits(serial, "123456");
-        let wait = |seconds| desk.s.lock().unwrap().ahead += Duration::from_secs(seconds);
+        // As if everything had happened earlier.
+        let wait = |seconds| {
+            let (mut s, by) = (desk.s.lock().unwrap(), Duration::from_secs(seconds));
+            s.open.as_mut().unwrap().started -= by;
+            *s.last_start.as_mut().unwrap() -= by;
+        };
 
         wait(50);
         assert!(desk.begin(&ask, HERE).is_err(), "time to walk over and approve it");
