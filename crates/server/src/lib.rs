@@ -1115,6 +1115,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_hue_key_and_certificate_are_in_no_answer_about_the_config() {
+        let state = state_with_snapshot();
+        state.settings.set(paired_hue).unwrap();
+        let app = router(state.clone(), UiSource::None);
+        let page = serde_json::to_value(state.settings.get()).unwrap();
+        let mut no_token = with_token("GET", "/api/config", json!({}));
+        no_token.headers_mut().remove("authorization");
+
+        for (what, request) in [
+            ("GET without the token", no_token),
+            ("GET with the token", with_token("GET", "/api/config", json!({}))),
+            ("PUT", with_token("PUT", "/api/config", page)),
+            ("PATCH", with_token("PATCH", "/api/config", json!({ "room": { "target_c": 21.5 } }))),
+        ] {
+            let (status, body) = call(app.clone(), from("127.0.0.1", request)).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            assert!(!body.contains("made-up-application-key") && !body.contains("0707070707"), "{what}: {body}");
+        }
+        assert!(state.settings.read(|c| c.smart.hue.paired()), "kept all the same");
+    }
+
+    #[tokio::test]
     async fn another_machine_leaves_the_hue_thermometer_chosen() {
         let state = state_with_snapshot();
         state.settings.set(|c| c.room_sensor.sensor_id = Some("hue:sensor-made-up".into())).unwrap();

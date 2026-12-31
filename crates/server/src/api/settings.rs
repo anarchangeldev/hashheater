@@ -6,9 +6,14 @@ pub(crate) async fn get_config(State(st): State<AppState>, caller: Caller) -> Re
     Json(config_for(&st.settings.get(), caller)).into_response()
 }
 
-/// The settings as `caller` may see them.
+/// The settings as `caller` may see them. The Hue bridge's key and pinned
+/// certificate are in no answer, for anyone: they are kept in the file
+/// only (a saved page keeps them, see [`page_settings`]).
 pub(crate) fn config_for(c: &Config, caller: Caller) -> serde_json::Value {
-    full_config_json(&caller.sees(c.clone()))
+    let mut c = caller.sees(c.clone());
+    (c.smart.hue.key, c.smart.hue.cert_sha256) = (None, None);
+
+    full_config_json(&c)
 }
 
 /// The config file leaves out heat values that equal the detected defaults;
