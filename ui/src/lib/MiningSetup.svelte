@@ -222,7 +222,7 @@
       </p>
       {#if mining && w?.state === 'failed'}<p class="warn">{w.stopped?.reason}</p>{/if}
       {#if rows.length}
-        <table>
+        <div class="wide"><table>
           <thead>
             <tr><th>Profile</th><th>Hashrate</th><th>Power</th><th>Earns / day</th><th>Electricity</th><th>Profit / day</th><th></th></tr>
           </thead>
@@ -246,7 +246,7 @@
               </tr>
             {/each}
           </tbody>
-        </table>
+        </table></div>
       {/if}
       <p class="muted small">
         {#if !ms.prices.enabled}
@@ -378,7 +378,7 @@
       <div class="grid" onchange={() => save()}>
         <fieldset>
           <legend>Choosing the profile</legend>
-          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({nameOf(cfg.selected) || 'first ready'})</label>
+          <label class="row"><input type="radio" bind:group={cfg.switching} value="manual" /> By hand: the selected profile ({cfg.selected ? nameOf(cfg.selected) : 'first ready'})</label>
           <label class="row"><input type="radio" bind:group={cfg.switching} value="auto" /> Automatically: the most profitable ready profile</label>
           {#if cfg.switching === 'auto'}
             <div class="form small-form">
@@ -403,7 +403,7 @@
               </select>
             </label>
             <label class="row"><input type="radio" bind:group={cfg.cpu_lane.switching} value="auto" /> Automatically: the most profitable CPU profile</label>
-            {#if !cfg.profiles.some(cpuOnly)}<p class="warn small">No CPU profile yet: add “Monero on the CPU” below.</p>{/if}
+            {#if !cfg.profiles.some(cpuOnly)}<p class="warn small">No CPU profile yet: add “Monero on the CPU” above.</p>{/if}
           {/if}
         </fieldset>
         <fieldset>
@@ -480,6 +480,7 @@
   .form label { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: center; font-size: 0.9rem; }
   .form label > span:first-child { color: var(--muted); }
   .form label.tall { align-items: start; }
+  @media (max-width: 560px) { .form:not(.small-form) label:not(.row) { grid-template-columns: minmax(0, 1fr); gap: 3px; } }
   textarea { width: 100%; font-family: var(--mono, monospace); font-size: 0.85rem; background: var(--panel-2); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .small-form label { grid-template-columns: minmax(0, 1fr) 80px auto; }
   .small-form input { min-width: 0; width: 100%; box-sizing: border-box; }

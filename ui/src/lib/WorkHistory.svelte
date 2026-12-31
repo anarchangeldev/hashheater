@@ -112,9 +112,7 @@
   .tot b { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
   .tot small { color: var(--muted); font-size: 0.75rem; }
   .label { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; }
-  /* A phone scrolls the table, not the page. */
-  .wide { overflow-x: auto; }
-  table { width: 100%; white-space: nowrap; border-collapse: collapse; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
   th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
   td { padding: 4px 8px; border-bottom: 1px solid var(--line); }
   .label-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }

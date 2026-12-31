@@ -351,9 +351,7 @@
   .stats { list-style: none; padding: 0; margin: 6px 0; display: flex; gap: 22px; flex-wrap: wrap; }
   .stats li { display: flex; flex-direction: column; gap: 2px; }
   .stats b { font-size: 1.3rem; }
-  /* A phone scrolls the table, not the page. */
-  .wide { overflow-x: auto; }
-  table { width: 100%; white-space: nowrap; border-collapse: collapse; font-size: 0.88rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
   th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
   td { padding: 7px 8px; border-bottom: 1px dashed var(--panel-2); vertical-align: top; }
   .r { text-align: right; }

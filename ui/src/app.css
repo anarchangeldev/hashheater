@@ -33,3 +33,7 @@ body {
 .num { font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .est { color: var(--muted); font-size: 0.75em; margin-left: 0.25em; }
+
+/* A phone scrolls the table, not the page. */
+.wide { overflow-x: auto; }
+.wide table { white-space: nowrap; }
