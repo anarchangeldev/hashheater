@@ -14,7 +14,7 @@
   import { form } from './form.svelte'
   import type { Snapshot } from './types'
   import { big, duration, fmtWorkStat } from './format'
-  import { rebase } from './merge'
+  import { edits, rebase } from './merge'
   import { Note } from './note.svelte'
   import { poll } from './poll'
 
@@ -139,7 +139,9 @@
     try {
       // Who folds; what folds has its own switch above.
       const { devices: _, ...identity } = sent
-      await form.patch({ workload: { folding: { ...identity, user: sent.user.trim(), passkey: sent.passkey.trim(), team } } })
+      const changed = edits(folding, { ...identity, user: sent.user.trim(), passkey: sent.passkey.trim(), team })
+      if (changed === undefined) return
+      await form.patch({ workload: { folding: changed } })
       // What was typed meanwhile stays.
       who = rebase($state.snapshot(who), sent, $state.snapshot(folding))
       whoNote.done('Saved.')
