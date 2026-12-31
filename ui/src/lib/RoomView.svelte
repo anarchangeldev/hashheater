@@ -2,7 +2,7 @@
   // The room: its size, what is around it, and how its temperature is known.
   import { patchRoom, why } from './api'
   import CopyRoom from './CopyRoom.svelte'
-  import { MIN_DESCRIBED_SHARE, describedShare } from './room'
+  import { usesSurfaces } from './room'
   import RoomSurfaces from './RoomSurfaces.svelte'
   import SettingsForm from './SettingsForm.svelte'
   import { settings, type Settings } from './settings.svelte'
@@ -19,7 +19,6 @@
   const EDITS: (keyof Settings)[] = ['room', 'room_name', 'room_away', 'insulation', 'construction', 'base_c', 'target_c', 'boundaries', 'surroundings', 'space_heater_w', 'room_sensor_id']
 
   const volume = $derived(settings.room.width_m * settings.room.length_m * settings.room.height_m)
-  const usesSurfaces = $derived(settings.boundaries.length > 0 && describedShare(settings.room, settings.boundaries) >= MIN_DESCRIBED_SHARE)
 
   /** Temperature sensors that could stand in for the room (not CPU/GPU dies). */
   const sensorChoices = $derived(
@@ -92,7 +91,7 @@
   <section class="card" id="set-temps">
     <h3>🌡️ Temperatures</h3>
     <div class="row">
-      {#if usesSurfaces}
+      {#if usesSurfaces(settings.room, settings.boundaries)}
         <div class="field">Room without the PC <span class="computed">computed from the walls and surroundings below</span></div>
       {:else}
         <label>Room without the PC <span><input type="number" step="0.5" bind:value={settings.base_c} /> °C</span></label>

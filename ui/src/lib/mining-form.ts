@@ -3,6 +3,9 @@
 import type { MiningConfig } from './api'
 import { refill } from './merge'
 
+/** One entry per line; empty lines don't count. */
+export const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
+
 /** An emptied number is not a change in the options. */
 function filled({ profiles: _, ...options }: MiningConfig, loaded: MiningConfig | null) {
   return refill(options, loaded)

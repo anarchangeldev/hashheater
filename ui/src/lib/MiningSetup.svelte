@@ -14,7 +14,7 @@
   import { money, sats } from './format'
   import { edits } from './merge'
   import { poll } from './poll'
-  import { withOptionsOf, wholeSetup } from './mining-form'
+  import { lines, withOptionsOf, wholeSetup } from './mining-form'
   import { hashrate, MINERS, TEMPLATES } from './mining-presets'
   import type { Snapshot } from './types'
   import Hashrate from './Hashrate.svelte'
@@ -28,10 +28,6 @@
 
   const PLACEHOLDERS = '{pool} {wallet} {worker} {password} {algorithm} {api_port}'
   const API_LIKE = MINERS.filter((m) => m.kind !== 'custom')
-  const argsText = (p: MinerProfile) => p.extra_args.join('\n')
-  function setArgs(p: MinerProfile, v: string) {
-    p.extra_args = v.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)
-  }
 
   /** hashrate.no's figure in CZK (2026-12-29, 22.98 CZK/USD); other currencies start at 0. */
   const czk = (v: number) => ((cfgCurrency() ?? 'CZK') === 'CZK' ? v : 0)
@@ -287,7 +283,7 @@
             {#if p.miner === 'custom'}
               <label class="tall">
                 <span>Command line<br /><small class="muted">one argument per line; {PLACEHOLDERS} are filled in from the fields below</small></span>
-                <textarea rows="6" value={argsText(p)} onchange={(e) => setArgs(p, e.currentTarget.value)} spellcheck="false" placeholder={'-o\n{pool}\n-u\n{wallet}.{worker}'}></textarea>
+                <textarea rows="6" value={p.extra_args.join('\n')} onchange={(e) => (p.extra_args = lines(e.currentTarget.value))} spellcheck="false" placeholder={'-o\n{pool}\n-u\n{wallet}.{worker}'}></textarea>
               </label>
               <label>
                 <span>It heats</span>
@@ -328,7 +324,7 @@
               <label><span>Script</span><input bind:value={p.revenue.command} placeholder="full path to the program" spellcheck="false" /></label>
               <label class="tall">
                 <span>Its arguments<br /><small class="muted">one per line</small></span>
-                <textarea rows="2" value={p.revenue.args.join('\n')} onchange={(e) => { if (p.revenue.source === 'script') p.revenue.args = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+                <textarea rows="2" value={p.revenue.args.join('\n')} onchange={(e) => { if (p.revenue.source === 'script') p.revenue.args = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
               </label>
               <p class="muted small">
                 HashHeater runs it every {cfg.prices.refresh_min} min (20 s at most) and reads the first number it prints as the
@@ -424,11 +420,11 @@
               <label class="row"><input type="checkbox" bind:checked={cfg.gaming.detect_libraries} /> Recognise games from Steam, Epic, GOG, Xbox, EA, Ubisoft and Riot by where they are installed</label>
               <label class="form tall-label">
                 <span>Also these programs<br /><small class="muted">one name per line, e.g. cs2.exe</small></span>
-                <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.programs = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+                <textarea rows="2" value={cfg.gaming.programs.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.programs = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
               </label>
               <label class="form tall-label">
                 <span>Never these<br /><small class="muted">a launcher that sits in a games folder</small></span>
-                <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.ignore = e.currentTarget.value.split('\n').map((l) => l.trim()).filter((l) => l) }} spellcheck="false"></textarea>
+                <textarea rows="2" value={cfg.gaming.ignore.join('\n')} onchange={(e) => { if (cfg?.gaming) cfg.gaming.ignore = lines(e.currentTarget.value) }} spellcheck="false"></textarea>
               </label>
               <div class="form small-form">
                 <label><span>Resume after the game closes</span><input type="number" min="0" max="3600" bind:value={cfg.gaming.resume_after_s} /> <span class="muted">s</span></label>

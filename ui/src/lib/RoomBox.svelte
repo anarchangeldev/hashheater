@@ -2,7 +2,7 @@
   // The room as a box you can click: each wall, the floor and the ceiling
   // show what's behind them; windows and doors sit on their wall.
   import { settings, type Boundary, type BoundaryKind } from './settings.svelte'
-  import { KIND_LABEL, PRESETS, SPOTS, isOpening, onSpot, resolveAreas, setKind, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
+  import { KIND_LABEL, PRESETS, SPOTS, behind, isOpening, onSpot, resolveAreas, setKind, spotArea, spotKey, spotLabel, turnRoom, type Spot } from './room'
 
   let { changed }: { changed: () => void } = $props()
 
@@ -176,12 +176,10 @@
     changed()
   }
   function ownTemp(b: Boundary, on: boolean) {
-    b.behind_c = on ? (b.kind === 'outdoor' ? settings.surroundings.outdoor_c : b.kind === 'unheated' ? settings.surroundings.unheated_c : settings.surroundings.heated_c) : null
+    b.behind_c = on ? behind(settings.surroundings, b.kind) : null
     changed()
   }
-  const sharedTemp = (k: BoundaryKind) =>
-    k === 'outdoor' ? settings.surroundings.outdoor_c : k === 'unheated' ? settings.surroundings.unheated_c : settings.surroundings.heated_c
-  const tempLabel = (b: Boundary) => `${b.behind_c ?? sharedTemp(b.kind)} °C`
+  const tempLabel = (b: Boundary) => `${b.behind_c ?? behind(settings.surroundings, b.kind)} °C`
 </script>
 
 <div class="roombox">

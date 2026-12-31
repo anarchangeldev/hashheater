@@ -2,7 +2,7 @@
   // What is around the room: walls, windows, floors, and how warm it is behind them.
   import { form } from './form.svelte'
   import RoomBox from './RoomBox.svelte'
-  import { KIND_LABEL, MIN_DESCRIBED_SHARE, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, withScan, type ScanResult } from './room'
+  import { KIND_LABEL, PRESETS, SCAN_MAX_BYTES, describedShare, faceOf, parseRoomPlan, resolveAreas, setKind, usesSurfaces, withScan, type ScanResult } from './room'
   import { settings, type Boundary, type BoundaryKind, type Face, type Side } from './settings.svelte'
   import { read, write } from './stored'
   import WeatherPlace from './WeatherPlace.svelte'
@@ -52,7 +52,6 @@
   $effect(() => write(IRREGULAR_KEY, irregular ? '1' : '0'))
   const resolved = $derived(resolveAreas(settings.room, settings.boundaries))
   const share = $derived(describedShare(settings.room, settings.boundaries))
-  const usesSurfaces = $derived(settings.boundaries.length > 0 && share >= MIN_DESCRIBED_SHARE)
   let presetPick = $state('')
 
   function addBoundary() {
@@ -74,8 +73,6 @@
   const totalUA = $derived(settings.boundaries.reduce((s: number, b: Boundary, i: number) => s + resolved[i] * b.u_value, 0))
 
   const FACE_LABEL: Record<Face, string> = { wall: 'walls', floor: 'floor', ceiling: 'ceiling' }
-  const tempOf = (k: BoundaryKind) =>
-    k === 'outdoor' ? settings.surroundings.outdoor_c : k === 'unheated' ? settings.surroundings.unheated_c : settings.surroundings.heated_c
   const countOf = (k: BoundaryKind) => settings.boundaries.filter((b: Boundary) => b.kind === k).length
   /** The room's box vs what the surfaces describe. */
   const missing = $derived.by(() => {
@@ -113,7 +110,7 @@
     </div>
   {/if}
   <label class="inline-check"><input type="checkbox" bind:checked={irregular} /> My room isn't a simple box (slanted ceiling, L-shape…) — describe the surfaces as a list</label>
-  {#if settings.boundaries.length && !usesSurfaces}
+  {#if settings.boundaries.length && !usesSurfaces(settings.room, settings.boundaries)}
     <p class="warn small">
       {Math.round(share * 100)} % of the room is described. Until it's at least half, HashHeater keeps using the simple insulation guess from the Room card,
       because "everything else passes no heat" would make the room look far better insulated than it is.
@@ -155,9 +152,9 @@
             </td>
             <td>
               <select bind:value={() => b.kind, (k) => setKind(b, k)}>
-                <option value="outdoor">outdoors · {tempOf('outdoor')} °C</option>
-                <option value="unheated">unheated · {tempOf('unheated')} °C</option>
-                <option value="heated">heated · {tempOf('heated')} °C</option>
+                <option value="outdoor">outdoors · {settings.surroundings.outdoor_c} °C</option>
+                <option value="unheated">unheated · {settings.surroundings.unheated_c} °C</option>
+                <option value="heated">heated · {settings.surroundings.heated_c} °C</option>
               </select>
             </td>
             <td>
