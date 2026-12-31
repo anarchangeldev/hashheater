@@ -6,7 +6,8 @@ mod settings;
 
 use crate::{fmt, fmt_duration};
 use fire::Fire;
-use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, SensorHub};
+use hashheater_core::heat::HeatSummary;
+use hashheater_core::sensors::{Availability, DeviceKind, DeviceSample, Quality, SensorHub};
 use hashheater_core::settings::{ChangeError, Settings};
 use hashheater_core::snapshot::Snapshot;
 use hashheater_core::workload::{guard::GuardState, Mode, RunState, SharedWorkload};
@@ -485,13 +486,12 @@ impl App {
         for row in bigtext::render(&format!("{watts} W")) {
             lines.push(Line::from(format!(" {row}")).fg(EMBER));
         }
-        lines.push(
-            Line::from(format!(
-                " components {:.0} W · rest ~{:.0} W · PSU loss ~{:.0} W",
-                s.heat.components_w.value, s.heat.rest_w.value, s.heat.psu_loss_w.value
-            ))
-            .fg(MUTED),
-        );
+        let HeatSummary { components_w, rest_w, psu_loss_w, .. } = &s.heat;
+        let drawn = match rest_w.quality {
+            Quality::Measured => format!("whole computer {:.0} W", components_w.value),
+            Quality::Estimated => format!("components {:.0} W · rest ~{:.0} W", components_w.value, rest_w.value),
+        };
+        lines.push(Line::from(format!(" {drawn} · PSU loss ~{:.0} W", psu_loss_w.value)).fg(MUTED));
         lines.push(workload_line(s));
         f.render_widget(Paragraph::new(lines), big);
 
@@ -657,6 +657,7 @@ fn draw_devices(f: &mut Frame, area: Rect, s: &Snapshot) {
             DeviceKind::Cpu => "CPU",
             DeviceKind::Board => "BOARD",
             DeviceKind::Storage => "DISK",
+            DeviceKind::Computer => "TOTAL",
         };
         let temp = d.temp_c.map(|t| t.value);
         Row::new(vec![

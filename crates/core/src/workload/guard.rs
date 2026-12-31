@@ -52,7 +52,7 @@ impl GuardLimits {
             DeviceKind::Gpu => Some(self.gpu_stop_c),
             DeviceKind::Cpu => Some(self.cpu_stop_c),
             DeviceKind::Storage => Some(self.drive_stop_c),
-            DeviceKind::Board => None,
+            DeviceKind::Board | DeviceKind::Computer => None,
         }
     }
 }
@@ -95,7 +95,7 @@ pub fn missing_code(kind: DeviceKind) -> &'static str {
         DeviceKind::Cpu => "no_cpu_temp",
         DeviceKind::Gpu => "no_gpu_temp",
         DeviceKind::Storage => "no_drive_temp",
-        DeviceKind::Board => "no_board_temp",
+        DeviceKind::Board | DeviceKind::Computer => "no_board_temp",
     }
 }
 
@@ -117,7 +117,9 @@ pub fn missing_message(kind: DeviceKind) -> String {
         }
         DeviceKind::Gpu => "GPU temperature not available — the heat load stays off for safety.".into(),
         DeviceKind::Storage => "Drive temperature not available — the heat load stays off for safety.".into(),
-        DeviceKind::Board => "Board temperature not available — the heat load stays off for safety.".into(),
+        DeviceKind::Board | DeviceKind::Computer => {
+            "Board temperature not available — the heat load stays off for safety.".into()
+        }
     }
 }
 

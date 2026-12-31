@@ -122,7 +122,7 @@
         <div class="label">Heating your room with</div>
         <div class="big num">{Math.round(heatW)}<span class="unit">W</span>{#if est(snap.heat.heat_w)}<span class="est">est.</span>{/if}</div>
         <div class="breakdown muted num">
-          components {w(snap.heat.components_w)} W · rest ~{w(snap.heat.rest_w)} W · PSU loss ~{w(snap.heat.psu_loss_w)} W
+          {#if snap.heat.rest_w.quality === 'measured'}whole computer {w(snap.heat.components_w)} W{:else}components {w(snap.heat.components_w)} W · rest ~{w(snap.heat.rest_w)} W{/if} · PSU loss ~{w(snap.heat.psu_loss_w)} W
         </div>
         {#if working}
           <a class="working" href="#workload/{working.mode}">

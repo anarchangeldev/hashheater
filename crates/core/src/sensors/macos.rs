@@ -1,4 +1,5 @@
-//! macOS: CPU and GPU temperatures from the SMC, no admin rights needed.
+//! macOS: CPU and GPU temperatures and what the whole Mac draws, from the
+//! SMC; no admin rights needed.
 //!
 //! Apple Silicon has a sensor on every core, `Tp…` (performance), `Te…`
 //! (efficiency) and `Tg…` (GPU). Which ones exist differs per chip, so the
@@ -10,6 +11,10 @@ use anyhow::{bail, ensure};
 
 /// Anything outside is a sensor that is switched off or not a temperature.
 const PLAUSIBLE_C: std::ops::RangeInclusive<f64> = 10.0..=125.0;
+
+/// What the whole Mac draws, after its power supply; charging the battery isn't in it.
+const SYSTEM_POWER: &str = "PSTR";
+const PLAUSIBLE_W: std::ops::RangeInclusive<f64> = 0.1..=2000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -43,6 +48,10 @@ fn decode(kind: &[u8; 4], bytes: &[u8]) -> Option<f64> {
     }
 }
 
+fn value(smc: &smc::Smc, key: &smc::Key) -> Option<f64> {
+    decode(&key.kind, &smc.read(key)?[..key.size])
+}
+
 /// The hottest plausible reading.
 fn hottest(values: impl Iterator<Item = f64>) -> Option<f64> {
     values.filter(|v| PLAUSIBLE_C.contains(v)).max_by(f64::total_cmp)
@@ -57,17 +66,18 @@ struct Sensor {
 pub struct MacProvider {
     apple_silicon: bool,
     open: Option<(smc::Smc, Vec<Sensor>)>,
+    system_power: Option<smc::Key>,
 }
 
 impl MacProvider {
     fn hottest(&self, part: Part) -> Option<f64> {
         let (smc, sensors) = self.open.as_ref()?;
-        hottest(
-            sensors
-                .iter()
-                .filter(|s| s.part == part)
-                .filter_map(|s| decode(&s.key.kind, &smc.read(&s.key)?[..s.key.size])),
-        )
+        hottest(sensors.iter().filter(|s| s.part == part).filter_map(|s| value(smc, &s.key)))
+    }
+
+    fn system_w(&self) -> Option<f64> {
+        let (smc, _) = self.open.as_ref()?;
+        value(smc, self.system_power.as_ref()?).filter(|w| PLAUSIBLE_W.contains(w))
     }
 }
 
@@ -76,7 +86,7 @@ impl SensorProvider for MacProvider {
         "smc"
     }
     fn label(&self) -> &'static str {
-        "Mac temperatures (SMC)"
+        "Mac temperatures and power (SMC)"
     }
 
     fn probe(&mut self) -> Availability {
@@ -95,6 +105,7 @@ impl SensorProvider for MacProvider {
             })
             .collect();
         self.apple_silicon = apple_silicon;
+        self.system_power = smc.key(SYSTEM_POWER);
         self.open = Some((smc, sensors));
 
         if self.hottest(Part::Cpu).is_none() {
@@ -119,6 +130,11 @@ impl SensorProvider for MacProvider {
             let mut gpu = DeviceSample::new(id, DeviceKind::Gpu, name);
             gpu.temp_c = Some(Reading::measured(gpu_c));
             devices.push(gpu);
+        }
+        if let Some(w) = self.system_w() {
+            let mut mac = DeviceSample::new("computer", DeviceKind::Computer, "Whole Mac");
+            mac.power_w = Some(Reading::measured(w));
+            devices.push(mac);
         }
         Ok(devices)
     }
@@ -312,6 +328,7 @@ mod tests {
         let devices = mac.sample().unwrap();
         println!("{devices:?}");
         assert_eq!((devices[0].id.as_str(), devices[0].kind), ("cpu", DeviceKind::Cpu));
-        assert!(devices.iter().all(|d| PLAUSIBLE_C.contains(&d.temp_c.unwrap().value)));
+        assert!(devices.iter().filter_map(|d| d.temp_c).all(|t| PLAUSIBLE_C.contains(&t.value)));
+        assert!(devices.iter().filter_map(|d| d.power_w).all(|p| PLAUSIBLE_W.contains(&p.value)));
     }
 }

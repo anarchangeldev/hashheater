@@ -1,7 +1,7 @@
 //! Turn per-device samples into "how much am I heating".
 
 use crate::physics::{self, RoomModel, CFM_TO_M3S};
-use crate::sensors::{DeviceSample, Quality, Reading};
+use crate::sensors::{DeviceKind, DeviceSample, Quality, Reading};
 use serde::Serialize;
 
 /// Assumptions used where nothing is measured. All user-overridable.
@@ -94,7 +94,7 @@ impl Default for HeatAssumptions {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HeatSummary {
-    /// Sum of CPU + GPU power.
+    /// Sum of CPU + GPU power, or the whole computer where that is measured (`rest_w` is 0 then).
     pub components_w: Reading,
     pub rest_w: Reading,
     pub psu_loss_w: Reading,
@@ -114,22 +114,28 @@ fn worst(a: Quality, b: Quality) -> Quality {
     }
 }
 
+fn parts(samples: &[DeviceSample]) -> Reading {
+    samples.iter().filter_map(|s| s.power_w).fold(Reading::measured(0.0), |sum, p| Reading {
+        value: sum.value + p.value,
+        quality: worst(sum.quality, p.quality),
+    })
+}
+
 pub fn summarize(samples: &[DeviceSample], a: &HeatAssumptions) -> HeatSummary {
-    let mut comp = 0.0;
-    let mut q = Quality::Measured;
-    for p in samples.iter().filter_map(|s| s.power_w) {
-        comp += p.value;
-        q = worst(q, p.quality);
-    }
-    let dc = comp + a.rest_of_system_w;
+    let whole = samples.iter().find(|s| s.kind == DeviceKind::Computer).and_then(|s| s.power_w);
+    let (components, rest) = match whole {
+        Some(all) => (all, Reading::measured(0.0)),
+        None => (parts(samples), Reading::estimated(a.rest_of_system_w)),
+    };
+    let dc = components.value + rest.value;
     let eff = a.psu_efficiency.clamp(0.5, 1.0);
     let wall = dc / eff;
-    // The rest-of-system figure is always a guess for now; a smart plug
+    // At least the power supply's loss is always a guess for now; a smart plug
     // provider will later replace `heat_w` with a measured value.
     let heat_q = Quality::Estimated;
     HeatSummary {
-        components_w: Reading { value: comp, quality: q },
-        rest_w: Reading::estimated(a.rest_of_system_w),
+        components_w: components,
+        rest_w: rest,
         psu_loss_w: Reading::estimated(wall - dc),
         heat_w: Reading { value: wall, quality: heat_q },
         exhaust_delta_k: physics::exhaust_delta_t(wall, a.case_airflow_cfm * CFM_TO_M3S),
@@ -157,7 +163,6 @@ pub fn forecast(model: &RoomModel, current_c: f64, base_c: f64, heat_w: f64, tar
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sensors::DeviceKind;
 
     #[test]
     fn defaults_are_not_frozen_into_the_config_file() {
@@ -178,5 +183,16 @@ mod tests {
         let s = summarize(&[gpu, cpu], &HeatAssumptions::for_form_factor(FormFactor::Desktop));
         assert_eq!(s.components_w.quality, Quality::Estimated);
         assert!((s.heat_w.value - 420.0).abs() < 1.0, "{}", s.heat_w.value);
+    }
+
+    #[test]
+    fn a_measured_computer_beats_adding_up_its_parts() {
+        let mut cpu = DeviceSample::new("cpu", DeviceKind::Cpu, "Apple M1 Max");
+        cpu.power_w = Some(Reading::estimated(10.0));
+        let mut mac = DeviceSample::new("computer", DeviceKind::Computer, "Whole Mac");
+        mac.power_w = Some(Reading::measured(45.0));
+        let s = summarize(&[cpu, mac], &HeatAssumptions::for_form_factor(FormFactor::AppleSilicon));
+        assert_eq!((s.components_w, s.rest_w.value), (Reading::measured(45.0), 0.0));
+        assert!((s.heat_w.value - 50.0).abs() < 1e-9, "{}", s.heat_w.value);
     }
 }

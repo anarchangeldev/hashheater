@@ -7,7 +7,7 @@ export interface Reading {
   quality: Quality
 }
 
-export type DeviceKind = 'cpu' | 'gpu' | 'board' | 'storage'
+export type DeviceKind = 'cpu' | 'gpu' | 'board' | 'storage' | 'computer'
 
 export interface SensorValue {
   id: string

@@ -3,8 +3,8 @@
 
   let { snap }: { snap: Snapshot | null } = $props()
 
-  const KIND: Record<string, string> = { cpu: 'CPU', gpu: 'GPU', board: 'BOARD', storage: 'DISK' }
-  const ORDER = ['cpu', 'gpu', 'board', 'storage']
+  const KIND: Record<string, string> = { cpu: 'CPU', gpu: 'GPU', board: 'BOARD', storage: 'DISK', computer: 'TOTAL' }
+  const ORDER = ['computer', 'cpu', 'gpu', 'board', 'storage']
   const devices = $derived(
     [...(snap?.devices ?? [])].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.name.localeCompare(b.name)),
   )

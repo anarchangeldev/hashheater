@@ -52,6 +52,8 @@ pub enum DeviceKind {
     Board,
     /// SSDs and hard drives.
     Storage,
+    /// The whole machine: a sensor that measures everything it draws.
+    Computer,
 }
 
 /// Any other sensor value of a device, for detail views.
@@ -278,6 +280,40 @@ impl SensorHub {
                 }
             }
         }
+        drop_guesses(&mut out);
         out
+    }
+}
+
+/// Next to a measured draw of the whole computer, a part's estimated one says nothing.
+fn drop_guesses(devices: &mut [DeviceSample]) {
+    if devices.iter().any(|d| d.kind == DeviceKind::Computer && d.power_w.is_some()) {
+        for d in devices {
+            d.power_w = d.power_w.filter(|p| p.quality == Quality::Measured);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_measured_computer_leaves_no_guessed_parts() {
+        let part = |id: &str, kind, power| DeviceSample { power_w: Some(power), ..DeviceSample::new(id, kind, id) };
+        let parts = [
+            part("cpu", DeviceKind::Cpu, Reading::estimated(10.0)),
+            part("gpu", DeviceKind::Gpu, Reading::measured(5.0)),
+        ];
+        let powers = |devices: &[DeviceSample]| devices.iter().map(|d| d.power_w.map(|p| p.value)).collect::<Vec<_>>();
+
+        let mut alone = parts.to_vec();
+        drop_guesses(&mut alone);
+        assert_eq!(powers(&alone), [Some(10.0), Some(5.0)]);
+
+        let mut with_whole = parts.to_vec();
+        with_whole.push(part("computer", DeviceKind::Computer, Reading::measured(20.0)));
+        drop_guesses(&mut with_whole);
+        assert_eq!(powers(&with_whole), [None, Some(5.0), Some(20.0)]);
     }
 }

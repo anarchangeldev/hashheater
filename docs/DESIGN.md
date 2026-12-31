@@ -48,8 +48,9 @@ The Tauri GUI and the browser dashboard are the same frontend.
 | NVIDIA GPU | NVML | NVML | — |
 | AMD GPU | ADLX / LibreHardwareMonitor | amdgpu sysfs (hottest of all temp sensors) | — |
 | Intel GPU | LibreHardwareMonitor | sysfs/hwmon | — |
-| Apple Silicon | — | — | IOReport/SMC |
-| CPU power | LibreHardwareMonitor (admin) | RAPL/powercap | IOReport |
+| Apple Silicon | — | — | SMC (temperatures) |
+| CPU power | LibreHardwareMonitor (admin) | RAPL/powercap | — |
+| Whole computer | — | — | SMC (`PSTR`); replaces the sum of parts |
 | CPU fallback | load × TDP estimate | same | same |
 | Wall power | smart plug (Shelly, Tasmota, HA) | same | same |
 | Room temperature | USB/BLE thermometer, HA/MQTT, idle-offset estimate | same | same |

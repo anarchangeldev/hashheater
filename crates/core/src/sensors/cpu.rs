@@ -1,8 +1,8 @@
 //! CPU load (everywhere) and package power.
 //!
 //! Power comes from RAPL/powercap on Linux when readable; otherwise it is
-//! estimated from load and a TDP guess. Windows/macOS measured power will
-//! come from separate providers (LibreHardwareMonitor / powermetrics).
+//! estimated from load and a TDP guess. Measured power on Windows
+//! and macOS comes from separate providers (LibreHardwareMonitor / SMC).
 
 use super::{Availability, DeviceKind, DeviceSample, Reading, SensorProvider};
 use sysinfo::{CpuRefreshKind, RefreshKind, System};
