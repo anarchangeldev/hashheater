@@ -65,6 +65,8 @@
   const curBlocked = $derived(w ? (modeInfo(w, w.mode === 'off' ? 'heat' : w.mode)?.blocked ?? null) : null)
   /** From the newest numbers, also in the middle of a wait. */
   const modeReady = (m: WorkloadMode) => !!w && ready(w, m)
+  /** Needs a line of its own; what blocks everything is said above. */
+  const cantPick = (m: WorkloadMode) => !!w && !ready(w, m) && !fixable(w, m) && whyNot(w, m) !== curBlocked?.message
   let startingMode = $state<WorkloadMode | null>(null)
   async function pickMode(m: WorkloadMode) {
     // Any other choice (Off above all) cancels a pending start-and-switch.
@@ -211,6 +213,9 @@
       {#if curBlocked}
         <div class="blocked" role="status">⚠ {curBlocked.message}</div>
       {/if}
+      {#each MODES.filter((m) => cantPick(m.mode)) as m (m.mode)}
+        <p class="why muted small">{m.label}: {whyNot(w, m.mode)}</p>
+      {/each}
 
       {#if w.stats?.length && sub !== w.mode}
         <ul class="stats">
@@ -368,6 +373,7 @@
   .stats b { font-size: 1.3rem; }
   button { padding: 7px 16px; }
   .mode { display: flex; align-items: center; gap: 8px; padding: 10px 20px; font-size: 1rem; }
+  .why { margin: 8px 0 0; }
   .mode small { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
   .mode.ember { border: 1px solid transparent; }
   .slider { display: grid; gap: 8px; margin-top: 18px; max-width: 520px; }
