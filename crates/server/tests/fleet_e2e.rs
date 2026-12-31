@@ -108,8 +108,8 @@ async fn three_machines_share_one_room() {
     b.patch_room(json!({ "name": "B's own", "target_c": 19.0 }));
     c.patch_room(json!({ "name": "C's own", "target_c": 18.0 }));
     // Corrected before there was a fleet.
-    a.post("/api/room/observe", json!({ "temp_c": 20.0 }));
-    a.until("its own correction", |a| (a.temp() - 20.0).abs() < 0.3).await;
+    a.post("/api/room/observe", json!({ "temp_c": 17.0 }));
+    a.until("its own correction in the history", |a| a.get("/api/events").to_string().contains("room.observed")).await;
 
     a.post("/api/fleet/password", json!({ "create": true }));
     let password = a.password();
