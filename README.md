@@ -16,12 +16,12 @@
 Every watt your computer draws ends up as heat in your room — a PC is a
 100 %-efficient electric heater that happens to compute. HashHeater leans
 into that: it shows how much your PC is heating, learns how your room
-behaves, tells you when it will be warm, and (soon) spends the heat on
-something useful — **crypto mining** or **science** (Folding@home, BOINC).
+behaves, tells you when it will be warm, and can spend the heat on
+something useful — **crypto mining** or **science** (Folding@home).
 
-> 🚧 Early development: the heater, room model, dashboard, TUI, desktop app
-> and fleet work today, plus a built-in CPU heat load with a component guard;
-> mining, science and the thermostat are next.
+> 🚧 Early development: things change and there are bugs. HashHeater doesn't
+> hold a temperature for you yet: you turn the heating on and off, the
+> thermostat is still to come. Read [SAFETY.md](SAFETY.md) before you heat.
 
 ## A look around
 
@@ -43,14 +43,16 @@ something useful — **crypto mining** or **science** (Folding@home, BOINC).
 | | | |
 |---|---|---|
 | 🌡️ **Heater** | heat in watts, exhaust air temperature, fun comparisons | ✅ |
-| 🏠 **Room model** | max reachable temperature, time to target, "📍 it's X °C now" corrections | ✅ |
+| 🏠 **Room model** | max reachable temperature, time to target; walls, windows and what's behind them; airing, a space heater, people and the cat | ✅ |
+| 🧠 **Learns your room** | every "📍 it's X °C now" makes the next estimate better; outdoor temperature from Open-Meteo if you turn it on | ✅ |
 | 🔌 **Works with what you have** | NVIDIA, AMD, CPU power and load; missing sensors never break it; estimates are marked | ✅ |
 | 🖥️ **GUI, TUI, web** | desktop app (Win/macOS/Linux), terminal UI, local web dashboard | ✅ |
-| 🌐 **Fleet** | every HashHeater on your network, together | ✅ |
+| 🔥 **Heat load** | the CPU makes heat for its own sake, with a component guard; no GPU version yet | ✅ |
+| 🧬 **Science** | folds through the official Folding@home client | ✅ |
+| ⛏️ **Mining** | runs a miner you downloaded (XMRig, SRBMiner, OneZeroMiner, lolMiner or your own), pauses for games | ✅ |
+| 🌐 **Fleet** | every HashHeater on your network, together; machines with one fleet password share their rooms | ✅ |
 | 📈 **Prometheus** | `/metrics` for Grafana | ✅ |
-| ⛏️ **Mining** · 🧬 **Science** | XMRig, GPU miners; Folding@home, BOINC; watchdog | 🔜 |
 | 🎛️ **Thermostat** | power-limit control, quiet mode, preheat, spot prices | 🔜 |
-| 🧠 **Self-calibration** | the room model learns from measurements | 🔜 |
 | 🏡 **Smart home** | MQTT, Home Assistant climate entity, notifications | 🔜 |
 
 See the full [roadmap](docs/DESIGN.md#roadmap).
@@ -83,17 +85,26 @@ The desktop app runs the same engine and dashboard in a window. If
 
 ## Fleet (several machines)
 
-Run `hashheater serve --lan` on each machine. They find each other on the
-local network (mDNS) and the dashboard's **Fleet** tab shows them together.
+Turn it on in the **Fleet** tab of each machine (or run
+`hashheater serve --lan`). It's off by default. The machines find each other
+on the local network (mDNS) and the tab shows them together.
 
 <img src="docs/media/fleet.png" alt="Fleet tab: two machines and the total heat of the home" width="820">
 
-Turn it on in the **Fleet** tab (or run `hashheater serve --lan`). It's off by default.
+**Sharing rooms** (new after 0.3.2). Start a fleet on one machine and let the
+others ask to join: both screens show the same 6 digits, you compare them and
+approve. From then on they share everything about a room over an encrypted
+link: its description, target, corrections, airing, who is in it. Set it on
+one machine and all of them know. You choose each room's main machine; if it
+goes offline, another one stands in. What heats stays up to each machine. How
+it works: [fleet-protocol.md](docs/fleet-protocol.md).
 
 > **Privacy.** While the fleet is on, anyone on that network can *read* this
 > machine's snapshot — heat, device names and temperatures, room size and
-> temperature. Nobody else can change anything (that needs the machine's API
-> token, and turning the fleet on/off only works on the machine itself).
+> temperature. Who is in the room, wallets and passwords are hidden; the full
+> list is in [privacy.md](docs/privacy.md). Changing settings needs the
+> machine's API token, or the fleet password for the shared room, and turning
+> the fleet on/off only works on the machine itself.
 >
 > - **Per-network consent:** turning it on approves the network(s) you're on
 >   right now. On any other network (office, café…) the fleet pauses and the
