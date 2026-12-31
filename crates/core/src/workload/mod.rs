@@ -744,6 +744,13 @@ impl WorkloadManager {
         dt
     }
 
+    /// The work runs: since when, and the event.
+    fn started(&mut self, label: &str, ts: f64) {
+        self.since = Some(ts);
+        let pct = self.intensity * 100.0;
+        self.event(Level::Info, "workload.start", format!("{label} started at {pct:.0} %"));
+    }
+
     /// Only the current mode's workload may run.
     fn stop_strays(&mut self) {
         let mode = self.mode;
@@ -779,8 +786,7 @@ impl WorkloadManager {
                 self.state = if running { RunState::Running } else { RunState::Waiting };
                 // On but waiting until now (a miner's next try): it starts heating.
                 if running && self.since.is_none() {
-                    self.since = Some(ts);
-                    self.event(Level::Info, "workload.start", format!("{label} started at {:.0} %", intensity * 100.0));
+                    self.started(&label, ts);
                 }
             } else if may_start {
                 let label = w.label();
@@ -791,12 +797,7 @@ impl WorkloadManager {
                         self.retry_at = None;
                         // Only work that runs has started; on but waiting is told by the workload.
                         if running {
-                            self.since = Some(ts);
-                            self.event(
-                                Level::Info,
-                                "workload.start",
-                                format!("{label} started at {:.0} %", intensity * 100.0),
-                            );
+                            self.started(&label, ts);
                         }
                     }
                     Err(e) => {
