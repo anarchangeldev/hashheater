@@ -37,7 +37,8 @@ machine in the middle can't search for keys that give matching digits. Each
 try succeeds with a chance of one in a million. One request can be open at a
 time, for 2 minutes, and a new attempt starts at most every 10 s. After a
 minute without an approval the request gives way if another machine asks.
-Attempts that stop halfway are counted and shown. "Block" lasts until the app restarts.
+Attempts that stop halfway are counted and shown. "Block" lasts until the app
+restarts.
 
 This holds only if the person really compares the digits.
 
@@ -49,6 +50,9 @@ This holds only if the person really compares the digits.
 - The machine with the lower id dials. Members are found by mDNS.
 - Every ~2 s the machines exchange a beat. A link that is silent for 20 s is
   dropped and dialled again.
+- Of two machines with one id (a copied profile) the one linked first stays
+  linked and the other is refused. So a machine that lost power and is back at
+  once waits until its old link counts as silent.
 - Messages arrive in order or the link closes; none is skipped. After a
   reconnect both sides greet each other with everything they have.
 - Links form a mesh, and news is passed on, so two machines that can't reach
