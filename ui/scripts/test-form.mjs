@@ -233,3 +233,20 @@ await test('a failure right after a success stays on the page', async () => {
   assert.equal(form.state, 'error')
   refuse = null
 })
+
+await test('an edit made while the core restarts is saved once it is back', async () => {
+  refuse = null
+  form.follow(true)
+  await form.push()
+  form.follow(false)
+  settings.target_c = 24
+  await form.push()
+  assert.equal(form.state, 'local')
+  assert.notEqual(core.room.target_c, 24)
+
+  form.follow(true)
+  await new Promise((done) => setTimeout(done, 50))
+  form.follow(false)
+  assert.equal(core.room.target_c, 24)
+  assert.equal(form.state, 'saved')
+})

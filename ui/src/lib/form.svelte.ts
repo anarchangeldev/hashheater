@@ -1,6 +1,7 @@
 // The one place that reads and saves the core's config. The Room and Settings
 // pages edit the same `settings`; only what was changed here is sent.
 
+import { untrack } from 'svelte'
 import { ApiError, fromCore, getConfig, patchConfig, toCore, why, type CoreConfig } from './api'
 import { edits, rebase, refill, same } from './merge'
 import { poll } from './poll'
@@ -54,6 +55,9 @@ class Form {
     this.#demo = demo
     this.#stop?.()
     this.#stop = live ? poll(this.#refresh, 5000) : undefined
+    // Edited while the core was away, for example restarting. The page
+    // follows in an effect, which must not run again for what is read here.
+    if (live && untrack(() => this.core && this.state === 'local')) untrack(this.push)
   }
 
   /** Read the core's settings. What was edited and not saved yet stays. */
