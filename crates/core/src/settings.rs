@@ -74,8 +74,12 @@ impl Settings {
             return Ok(out);
         }
 
-        next.validate().map_err(ChangeError::Invalid)?;
-        *live = next;
+        // Only what this change breaks is refused: a value that was wrong in
+        // the file already must not hold up every other change.
+        match next.validate() {
+            Err(why) if live.validate().as_ref() != Err(&why) => return Err(ChangeError::Invalid(why)),
+            _ => *live = next,
+        }
         if let Some(path) = &self.path {
             live.save(path).map_err(|e| ChangeError::NotSaved(e.to_string()))?;
         }
@@ -148,6 +152,21 @@ mod tests {
 
         assert!(matches!(result, Err(ChangeError::NotSaved(_))));
         assert_eq!(s.read(|c| c.room.target_c), 21.5);
+    }
+
+    #[test]
+    fn a_value_wrong_since_the_file_does_not_block_other_changes() {
+        let mut from_file = Config::default();
+        from_file.electricity.currency = "crowns".into();
+        let s = Settings::new(from_file, None);
+
+        s.set(|c| c.room.target_c = 21.5).unwrap();
+        let worse = s.set(|c| c.room.geometry.height_m = 0.0);
+        s.set(|c| c.electricity.currency = "CZK".into()).unwrap();
+
+        assert!(matches!(worse, Err(ChangeError::Invalid(_))));
+        assert_eq!(s.read(|c| (c.room.target_c, c.room.geometry.height_m)), (21.5, 3.0));
+        assert_eq!(s.get().validate(), Ok(()));
     }
 
     #[test]
