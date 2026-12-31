@@ -15,6 +15,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
+mod records;
+mod room_peers;
+mod sessions;
+
+use room_peers::*;
+pub use room_peers::{room_peers, same_room_name};
+
 pub type LatestSnapshot = watch::Receiver<Option<Arc<Snapshot>>>;
 
 /// "It's actually 21.3 °C in here": a one-off correction of the room
@@ -164,17 +171,8 @@ pub struct Engine {
     last_correction_ts: Option<f64>,
 }
 
-/// A stopped session that starts again within this long (an update, a
-/// guard pause) continues instead of starting a new one.
-const SESSION_RESUME_S: i64 = 5 * 60;
-const SESSION_SAVE_EVERY: Duration = Duration::from_secs(30);
-
 /// Reads the fleet's current members.
 pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
-
-/// The most heat one other machine may claim, W (its figure comes over the
-/// network, so it is capped).
-const MAX_PEER_HEAT_W: f64 = 5000.0;
 
 /// The shared-history kinds for switches flipped here.
 fn activity_kinds(before: RoomActivity, now: RoomActivity) -> Vec<&'static str> {
@@ -186,106 +184,6 @@ fn activity_kinds(before: RoomActivity, now: RoomActivity) -> Vec<&'static str> 
         v.push(if now.space_heater { "room.heater.on" } else { "room.heater.off" });
     }
     v
-}
-
-/// Room names match ignoring case (any language) and surrounding spaces.
-pub fn same_room_name(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim(), b.trim());
-    !a.is_empty() && a.to_lowercase() == b.to_lowercase()
-}
-
-/// Snapshots of the other machines in the same room: online, the same room
-/// name, not away, both real or both simulated. Nobody while this machine
-/// is away or its room has no name.
-fn same_room<'a>(
-    members: &'a [crate::fleet::Member],
-    room: &hashheater_core::config::RoomConfig,
-    demo: bool,
-) -> Vec<(&'a crate::fleet::Member, &'a serde_json::Value)> {
-    if room.away || room.name.trim().is_empty() {
-        return Vec::new();
-    }
-    members
-        .iter()
-        .filter(|m| m.online)
-        .filter_map(|m| {
-            let s = m.snapshot.as_ref()?;
-            let r = s.get("room")?;
-            if r.get("away").and_then(|v| v.as_bool()) == Some(true) {
-                return None;
-            }
-            if !same_room_name(r.get("name")?.as_str()?, &room.name) {
-                return None;
-            }
-            if s.get("demo").and_then(|v| v.as_bool()).unwrap_or(false) != demo {
-                return None;
-            }
-            Some((m, s))
-        })
-        .collect()
-}
-
-/// Heat of the other machines in the same room (see [`same_room`]).
-pub fn room_peers(
-    members: &[crate::fleet::Member],
-    room: &hashheater_core::config::RoomConfig,
-    demo: bool,
-) -> Vec<RoomPeer> {
-    same_room(members, room, demo)
-        .into_iter()
-        .filter_map(|(m, s)| {
-            let w = s.get("heat")?.get("heat_w")?.get("value")?.as_f64()?;
-            (w.is_finite() && w >= 0.0).then(|| RoomPeer { name: m.name.clone(), heat_w: w.min(MAX_PEER_HEAT_W) })
-        })
-        .collect()
-}
-
-/// Corrections older than this are not taken over (a machine that comes
-/// online later must not learn today's sensor against an old temperature).
-const CORRECTION_MAX_AGE: Duration = Duration::from_secs(20 * 60);
-/// At most one correction from another machine per this long.
-const REMOTE_CORRECTION_EVERY: Duration = Duration::from_secs(60);
-
-/// A correction, here or taken over from another machine in the room.
-#[derive(Debug, Clone)]
-struct Correction {
-    id: String,
-    origin: Option<String>,
-    temp_c: f64,
-    at: Instant,
-}
-
-/// A correction another machine in the same room publishes: valid, recent,
-/// newer than `since` and not the one we already have. The newest wins.
-fn remote_correction(
-    members: &[crate::fleet::Member],
-    room: &hashheater_core::config::RoomConfig,
-    demo: bool,
-    now: Instant,
-    since: Instant,
-    have: Option<&Correction>,
-) -> Option<Correction> {
-    same_room(members, room, demo)
-        .into_iter()
-        .filter_map(|(m, s)| {
-            let c = s.get("room")?.get("correction")?;
-            let id = c.get("id")?.as_str()?;
-            let temp = c.get("temp_c")?.as_f64()?;
-            let age = c.get("age_s")?.as_f64()?;
-            if id.is_empty() || id.len() > 64 || !temp.is_finite() || !(-30.0..=50.0).contains(&temp) {
-                return None;
-            }
-            if !age.is_finite() || age < 0.0 || age > CORRECTION_MAX_AGE.as_secs_f64() {
-                return None;
-            }
-            let at = now.checked_sub(Duration::from_secs_f64(age))?;
-            if at < since || have.is_some_and(|h| h.id == id || at <= h.at + Duration::from_secs(1)) {
-                return None;
-            }
-            let origin = c.get("origin").and_then(|o| o.as_str()).filter(|o| o.len() <= 100).unwrap_or(&m.name);
-            Some(Correction { id: id.to_string(), origin: Some(origin.to_string()), temp_c: temp, at })
-        })
-        .max_by_key(|c| c.at)
 }
 
 fn new_correction_id() -> String {
@@ -634,88 +532,6 @@ impl Engine {
         }
     }
 
-    /// Add this tick to the running work session: time, extra energy and,
-    /// for mining, the estimated earnings and electricity.
-    fn track_session(&mut self, w: &hashheater_core::workload::WorkloadStatus, dt: f64, ts: i64, now: Instant) {
-        use hashheater_core::workload::RunState;
-        let running = w.state == RunState::Running && w.mode != Mode::Off;
-        let (label, estimate, currency) = if w.mode == Mode::Mining {
-            let m = self.mining.lock().ok();
-            let p = m.as_ref().and_then(|m| {
-                let id = m.running.clone().or_else(|| m.active.clone())?;
-                m.profiles.iter().find(|p| p.id == id).cloned()
-            });
-            let cur = m.as_ref().map(|m| m.currency.clone());
-            (p.as_ref().map(|p| p.name.clone()), p.map(|p| p.estimate), cur)
-        } else {
-            (None, None, None)
-        };
-        let label = label.or_else(|| w.workload.clone()).unwrap_or_else(|| w.mode.label().to_string());
-        let mode = w.mode.label();
-        // Finish the session when work stops or changes.
-        if self.session.as_ref().is_some_and(|s| !running || s.mode != mode || s.label != label) {
-            self.save_session(now);
-            self.session = None;
-        }
-        if !running {
-            return;
-        }
-        if self.session.is_none() {
-            let resumed = self
-                .store
-                .as_ref()
-                .and_then(|st| st.sessions(1).ok())
-                .and_then(|mut v| v.pop())
-                .filter(|s| s.mode == mode && s.label == label && s.last >= ts - SESSION_RESUME_S);
-            self.session = Some(resumed.unwrap_or_else(|| hashheater_core::storage::WorkSession {
-                id: None,
-                mode: mode.to_string(),
-                label: label.clone(),
-                start: ts,
-                last: ts,
-                seconds: 0.0,
-                energy_kwh: 0.0,
-                revenue: None,
-                cost: None,
-                btc: None,
-                currency: None,
-            }));
-        }
-        let Some(s) = self.session.as_mut() else { return };
-        let dt = dt.clamp(0.0, 10.0);
-        s.last = ts;
-        s.seconds += dt;
-        if let Some(a) = w.added_w {
-            s.energy_kwh += a.value.max(0.0) * dt / 3.6e6;
-        }
-        if let Some(e) = estimate {
-            let day = dt / 86_400.0;
-            let add = |acc: &mut Option<f64>, per_day: Option<f64>| {
-                if let Some(v) = per_day.filter(|v| v.is_finite()) {
-                    *acc = Some(acc.unwrap_or(0.0) + v * day);
-                }
-            };
-            add(&mut s.revenue, e.revenue_day);
-            add(&mut s.cost, e.power_cost_day);
-            add(&mut s.btc, e.revenue_btc_day);
-            if s.currency.is_none() {
-                s.currency = currency;
-            }
-        }
-        if self.session_saved.is_none_or(|t| now - t >= SESSION_SAVE_EVERY) || s.id.is_none() {
-            self.save_session(now);
-        }
-    }
-
-    fn save_session(&mut self, now: Instant) {
-        let (Some(store), Some(s)) = (self.store.as_mut(), self.session.as_mut()) else { return };
-        match store.save_session(s) {
-            Ok(id) => s.id = Some(id),
-            Err(e) => tracing::warn!("saving the work session failed: {e}"),
-        }
-        self.session_saved = Some(now);
-    }
-
     /// Pick up learning where it was: the time since the last correction
     /// counts (a restart in between must not make the next one teach
     /// nothing), and airing or the space heater since then still counts as
@@ -796,117 +612,6 @@ impl Engine {
             let Some((_, sensor_c)) = hashheater_core::snapshot::find_temperature(devices, &id) else { return };
             c.room_sensor.calibrate(sensor_c, observed);
         });
-    }
-
-    /// Airing / space heater changes go to the event log, so calibration can
-    /// leave those periods out (or model them).
-    fn log_activity(&mut self, ts: i64, before: RoomActivity, now: RoomActivity, room_c: f64) {
-        let Some(store) = self.store.as_mut() else { return };
-        let mut changes = Vec::new();
-        if before.airing != now.airing {
-            changes.push(if now.airing {
-                ("room.airing.start", "Airing started")
-            } else {
-                ("room.airing.stop", "Airing stopped")
-            });
-        }
-        if before.people != now.people {
-            changes.push(("room.people", "People in the room changed"));
-        }
-        if before.cat != now.cat {
-            changes.push(if now.cat {
-                ("room.cat.on", "Cat counted (easter egg)")
-            } else {
-                ("room.cat.off", "Cat no longer counted")
-            });
-        }
-        if before.space_heater != now.space_heater {
-            changes.push(if now.space_heater {
-                ("room.heater.on", "Space heater on")
-            } else {
-                ("room.heater.off", "Space heater off")
-            });
-        }
-        // Local event log only; never served to other machines.
-        let data = serde_json::json!({
-            "room_c": room_c, "airing": now.airing, "space_heater": now.space_heater,
-            "people": now.people, "cat": now.cat,
-        });
-        for (kind, msg) in changes {
-            if let Err(e) = store.log_event(ts, Level::Info, kind, msg, Some(&data)) {
-                tracing::warn!("logging activity failed: {e}");
-            }
-        }
-    }
-
-    /// Every workload start, stop, guard trip and mode change goes to the event log.
-    fn log_workload_events(&mut self) {
-        let events = match self.workload.lock() {
-            Ok(mut w) => w.take_events(),
-            Err(_) => return,
-        };
-        let ts = unix_now() as i64;
-        for e in events {
-            tracing::info!("{}: {}", e.kind, e.message);
-            if let Some(store) = self.store.as_mut() {
-                if let Err(err) = store.log_event(ts, e.level, e.kind, &e.message, Some(&e.data)) {
-                    tracing::warn!("logging workload event failed: {err}");
-                }
-            }
-        }
-    }
-
-    fn log_observation(&mut self, ts: i64, estimated: f64, observed: f64, from: Option<&str>) {
-        let Some(store) = self.store.as_mut() else { return };
-        let data = serde_json::json!({ "estimated_c": estimated, "observed_c": observed, "from": from });
-        let msg = match from {
-            Some(m) => format!("Room set to {observed:.1} °C, corrected on {m} (model said {estimated:.1} °C)"),
-            None => format!("Room set to {observed:.1} °C (model said {estimated:.1} °C)"),
-        };
-        if let Err(e) = store.log_event(ts, Level::Info, "room.observed", &msg, Some(&data)) {
-            tracing::warn!("logging observation failed: {e}");
-        }
-    }
-
-    fn record(&mut self, ts: i64, snap: &Snapshot) {
-        let Some(store) = self.store.as_mut() else { return };
-        let mut values: Vec<(String, f64)> =
-            vec![("heat_w".into(), snap.heat.heat_w.value), ("room_c".into(), snap.room.current_c)];
-        for d in &snap.devices {
-            if let Some(p) = d.power_w {
-                values.push((format!("{}/power_w", d.id), p.value));
-            }
-            if let Some(t) = d.temp_c {
-                values.push((format!("{}/temp_c", d.id), t.value));
-            }
-            if let Some(l) = d.load_pct {
-                values.push((format!("{}/load_pct", d.id), l));
-            }
-            if let Some(f) = d.fan_pct {
-                values.push((format!("{}/fan_pct", d.id), f));
-            }
-            // Board and drive extras (temperatures and fans), not every voltage.
-            for sv in d.sensors.iter().filter(|sv| matches!(sv.kind.as_str(), "temperature" | "fan")) {
-                values.push((format!("{}/{}", d.id, sv.id), sv.value));
-            }
-        }
-        // What the workload did: heat added, applied intensity and its own
-        // figures (points per day, hashrate…), also for modes not running now.
-        let w = &snap.workload;
-        values.push(("workload/effective_pct".into(), w.effective_pct));
-        if let Some(a) = w.added_w {
-            values.push(("workload/added_w".into(), a.value));
-        }
-        for m in &w.modes {
-            for st in &m.stats {
-                values.push((format!("workload/{}/{}", m.mode.label(), st.id), st.value));
-            }
-        }
-        values.push(("room/base_c".into(), snap.room.base_c));
-        let refs: Vec<(&str, f64)> = values.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        if let Err(e) = store.record(ts, &refs) {
-            tracing::warn!("recording metrics failed: {e}");
-        }
     }
 }
 
