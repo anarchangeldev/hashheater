@@ -26,7 +26,7 @@ const FORGET_AFTER: Duration = Duration::from_secs(120);
 /// More announcements than this are not a home: the rest are ignored, so
 /// nobody on the network can fill the memory or crowd out the real machines.
 const MAX_PEERS: usize = 32;
-/// A machine is asked at each of its addresses in turn, so not at many.
+/// A machine may be asked at each of its addresses, so not at many.
 const MAX_ADDRS: usize = 8;
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +62,10 @@ struct Peer {
 }
 
 impl Peer {
+    fn online(&self) -> bool {
+        self.last_good.is_some_and(|t| t.elapsed() < ONLINE_FOR)
+    }
+
     /// What an announcement under its name says.
     fn announced(&mut self, addrs: impl Iterator<Item = IpAddr>, port: u16, version: Option<&str>, id: Option<&str>) {
         // Address records can arrive in several events; keep them all.
@@ -71,6 +75,11 @@ impl Peer {
         self.id =
             id.filter(|i| i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).map(str::to_owned);
         self.discovered = Some(Instant::now());
+    }
+
+    /// No answer in a whole round.
+    fn gave_up(&mut self) {
+        self.error = Some("not answering".into());
     }
 
     /// It sent `snap` from `ip`.
@@ -113,7 +122,7 @@ impl Fleet {
                 address: p.addrs.first().map(|a| a.to_string()).unwrap_or_default(),
                 port: p.port,
                 version: p.version.clone(),
-                online: p.last_good.is_some_and(|t| t.elapsed() < ONLINE_FOR),
+                online: p.online(),
                 last_seen: p.last_seen_unix,
                 error: p.error.clone(),
                 snapshot: p.snapshot.clone(),
@@ -354,29 +363,42 @@ fn poll_loop(peers: Arc<RwLock<HashMap<String, Peer>>>, stop: Arc<AtomicBool>) {
     }
 }
 
-/// One round: ask every machine for its snapshot.
+/// One round: ask every machine for its snapshot, all at once. Each answer
+/// counts when it comes: a machine that doesn't answer must not make the
+/// others look gone.
 fn ask_all(peers: &RwLock<HashMap<String, Peer>>, agent: &ureq::Agent) {
     let targets: Vec<(String, Vec<IpAddr>, u16)> = match peers.read() {
         Ok(map) => map.iter().map(|(n, p)| (n.clone(), p.addrs.clone(), p.port)).collect(),
         Err(_) => return,
     };
-    // All at once: one machine that doesn't answer must not make the
-    // others look gone while the round waits for it.
-    let results: Vec<_> = std::thread::scope(|s| {
-        let asked: Vec<_> = targets
-            .iter()
-            .map(|(_, addrs, port)| s.spawn(|| addrs.iter().find_map(|ip| Some((*ip, fetch(agent, *ip, *port).ok()?)))))
-            .collect();
-        asked.into_iter().map(|a| a.join().ok().flatten()).collect()
-    });
-    for ((name, ..), result) in targets.into_iter().zip(results) {
-        let Ok(mut map) = peers.write() else { continue };
-        let Some(p) = map.get_mut(&name) else { continue };
-        match result {
-            Some((ip, snap)) => p.answered(ip, snap),
-            None => p.error = Some("not answering".into()),
+    std::thread::scope(|s| {
+        for (name, addrs, port) in &targets {
+            s.spawn(move || {
+                let answer = ask(agent, addrs, *port);
+                let Ok(mut map) = peers.write() else { return };
+                let Some(p) = map.get_mut(name) else { return };
+                match answer {
+                    Some((ip, snap)) => p.answered(ip, snap),
+                    None => p.gave_up(),
+                }
+            });
         }
-    }
+    });
+}
+
+/// Ask one machine: where it answered last, then everywhere else at once, so
+/// that many addresses take no longer than two.
+fn ask(agent: &ureq::Agent, addrs: &[IpAddr], port: u16) -> Option<(IpAddr, serde_json::Value)> {
+    let at = |ip: IpAddr| Some((ip, fetch(agent, ip, port).ok()?));
+    let (first, others) = addrs.split_first()?;
+
+    at(*first).or_else(|| {
+        std::thread::scope(|s| {
+            let asked: Vec<_> = others.iter().map(|ip| s.spawn(move || at(*ip))).collect();
+
+            asked.into_iter().filter_map(|a| a.join().ok().flatten()).next()
+        })
+    })
 }
 
 fn fetch(agent: &ureq::Agent, ip: IpAddr, port: u16) -> anyhow::Result<serde_json::Value> {
@@ -494,6 +516,40 @@ mod tests {
             }
         });
         port
+    }
+
+    fn json(body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn one_silent_machine_holds_nobody_up() {
+        let here = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        // Takes the question and never answers, at as many addresses as fit.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        let fleet = Fleet::default();
+        fleet.peers.write().unwrap().extend([
+            ("silent".into(), Peer { addrs: vec![here; MAX_ADDRS], port: silent_port, ..Default::default() }),
+            ("well".into(), Peer { addrs: vec![here], port: answer_with(json("{}")), ..Default::default() }),
+        ]);
+        let wait = Duration::from_millis(500);
+        let peers = fleet.peers.clone();
+        let began = Instant::now();
+
+        let round = std::thread::spawn(move || ask_all(&peers, &lan_agent(wait)));
+        while !fleet.has_online_peer() {
+            assert!(began.elapsed() < wait * 20, "never came online");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (online_after, waiting) = (began.elapsed(), !round.is_finished());
+        round.join().unwrap();
+
+        assert!(waiting, "online only when the silent one was given up, after {online_after:?}");
+        assert!(began.elapsed() < wait * 4, "the round took {:?}", began.elapsed());
+        let silent = &fleet.peers.read().unwrap()["silent"];
+        assert_eq!((silent.last_good, silent.error.as_deref()), (None, Some("not answering")));
     }
 
     #[test]
