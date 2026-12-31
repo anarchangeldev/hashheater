@@ -241,6 +241,10 @@ export const putMining = async (m: MiningConfig): Promise<MiningConfig> =>
 
 export const getConfig = async (): Promise<CoreConfig> => (await call('GET', '/api/config')).json()
 export const putConfig = async (c: CoreConfig): Promise<CoreConfig> => (await call('PUT', '/api/config', c)).json()
+/** Change one part of the config on top of the core's current one, so an
+ * older copy held by a page never writes back the room or other settings. */
+export const updateConfig = async (change: (c: CoreConfig) => CoreConfig): Promise<CoreConfig> =>
+  putConfig(change(await getConfig()))
 export interface FleetStatus {
   enabled: boolean
   listening: string[]

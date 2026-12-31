@@ -36,7 +36,39 @@ CREATE TABLE IF NOT EXISTS events (
     delivered  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+
+CREATE TABLE IF NOT EXISTS work_sessions (
+    id         INTEGER PRIMARY KEY,
+    mode       TEXT    NOT NULL,   -- heat | science | mining
+    label      TEXT    NOT NULL,   -- profile or workload, e.g. 'Pearl → BTC (Kryptex)'
+    start      INTEGER NOT NULL,   -- unix seconds
+    last       INTEGER NOT NULL,   -- unix seconds of the last update
+    seconds    REAL    NOT NULL,   -- time it really ran
+    energy_kwh REAL    NOT NULL,   -- extra energy the workload drew
+    revenue    REAL,               -- estimated earnings in `currency` (mining)
+    cost       REAL,               -- electricity in `currency`
+    btc        REAL,               -- estimated earnings in BTC (mining)
+    currency   TEXT
+);
+CREATE INDEX IF NOT EXISTS work_sessions_start ON work_sessions (start);
 ";
+
+/// One stretch of work (mining, folding, heat load), kept up to date while it runs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkSession {
+    /// `None` until first saved.
+    pub id: Option<i64>,
+    pub mode: String,
+    pub label: String,
+    pub start: i64,
+    pub last: i64,
+    pub seconds: f64,
+    pub energy_kwh: f64,
+    pub revenue: Option<f64>,
+    pub cost: Option<f64>,
+    pub btc: Option<f64>,
+    pub currency: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -216,6 +248,51 @@ impl Store {
     }
 
     /// Newest first.
+    /// Save a work session (insert the first time, then update); returns its id.
+    pub fn save_session(&mut self, s: &WorkSession) -> anyhow::Result<i64> {
+        match s.id {
+            Some(id) => {
+                self.conn.execute(
+                    "UPDATE work_sessions SET last = ?2, seconds = ?3, energy_kwh = ?4, revenue = ?5, cost = ?6, btc = ?7, currency = ?8 WHERE id = ?1",
+                    params![id, s.last, s.seconds, s.energy_kwh, s.revenue, s.cost, s.btc, s.currency],
+                )?;
+                Ok(id)
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO work_sessions (mode, label, start, last, seconds, energy_kwh, revenue, cost, btc, currency)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![s.mode, s.label, s.start, s.last, s.seconds, s.energy_kwh, s.revenue, s.cost, s.btc, s.currency],
+                )?;
+                Ok(self.conn.last_insert_rowid())
+            }
+        }
+    }
+
+    /// The newest work sessions first.
+    pub fn sessions(&self, limit: usize) -> anyhow::Result<Vec<WorkSession>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, mode, label, start, last, seconds, energy_kwh, revenue, cost, btc, currency
+             FROM work_sessions ORDER BY start DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map(params![limit as i64], |r| {
+            Ok(WorkSession {
+                id: Some(r.get(0)?),
+                mode: r.get(1)?,
+                label: r.get(2)?,
+                start: r.get(3)?,
+                last: r.get(4)?,
+                seconds: r.get(5)?,
+                energy_kwh: r.get(6)?,
+                revenue: r.get(7)?,
+                cost: r.get(8)?,
+                btc: r.get(9)?,
+                currency: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn recent_events(&self, limit: usize) -> anyhow::Result<Vec<Event>> {
         let mut st = self.conn.prepare_cached(
             "SELECT id, ts, level, kind, message, data, delivered FROM events ORDER BY ts DESC, id DESC LIMIT ?1",
@@ -298,5 +375,36 @@ mod tests {
         assert_eq!(e.data.unwrap()["room_c"], 22.1);
         s.mark_delivered(id).unwrap();
         assert!(s.recent_events(10).unwrap()[0].delivered);
+    }
+
+    #[test]
+    fn work_sessions_save_and_update() {
+        let mut st = Store::open_in_memory().unwrap();
+        let mut s = WorkSession {
+            id: None,
+            mode: "mining".into(),
+            label: "Pearl".into(),
+            start: 100,
+            last: 100,
+            seconds: 0.0,
+            energy_kwh: 0.0,
+            revenue: None,
+            cost: None,
+            btc: None,
+            currency: Some("CZK".into()),
+        };
+        s.id = Some(st.save_session(&s).unwrap());
+        s.last = 160;
+        s.seconds = 60.0;
+        s.revenue = Some(0.03);
+        st.save_session(&s).unwrap();
+        let mut other = s.clone();
+        other.id = None;
+        other.start = 500;
+        st.save_session(&other).unwrap();
+        let all = st.sessions(10).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].start, 500, "newest first");
+        assert_eq!((all[1].last, all[1].seconds, all[1].revenue), (160, 60.0, Some(0.03)));
     }
 }

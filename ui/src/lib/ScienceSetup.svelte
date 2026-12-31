@@ -1,10 +1,11 @@
 <script lang="ts">
+  import WorkHistory from './WorkHistory.svelte'
   import {
     ApiError,
     getConfig,
     getScienceStatus,
     getToken,
-    putConfig,
+    updateConfig,
     startProvider,
     type CoreConfig,
     type FoldingDetails,
@@ -137,7 +138,7 @@
       return
     }
     try {
-      core = await putConfig({ ...core, workload: { ...core.workload, folding: { ...(core.workload.folding ?? form), devices: d } } })
+      core = await updateConfig((c) => ({ ...c, workload: { ...c.workload!, folding: { ...(c.workload?.folding ?? form), devices: d } } }))
       devMsg = d === 'client' ? 'Saved.' : 'Saved — the client follows within a few seconds while Science is on.'
     } catch (e) {
       devMsg = e instanceof ApiError ? e.message : String(e)
@@ -159,10 +160,10 @@
     }
     busy = true
     try {
-      core = await putConfig({
-        ...core,
-        workload: { ...core.workload, folding: { ...form, user: form.user.trim(), passkey: form.passkey.trim(), team } },
-      })
+      core = await updateConfig((c) => ({
+        ...c,
+        workload: { ...c.workload!, folding: { ...form, user: form.user.trim(), passkey: form.passkey.trim(), team } },
+      }))
       if (core.workload?.folding) form = { ...core.workload.folding }
       saved = 'Saved.'
     } catch (e) {
@@ -242,6 +243,7 @@
             {/each}
           </tbody>
         </table>
+      <WorkHistory mode="science" />
         <p class="muted small">Project numbers open what the unit researches. Credit is the base points; finishing early adds a bonus (with a passkey).</p>
       {:else}
         <p class="muted">No work units right now{#if active} — the client is asking for work{/if}.</p>

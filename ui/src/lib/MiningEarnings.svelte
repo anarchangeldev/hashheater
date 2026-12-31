@@ -61,6 +61,9 @@
   const LIGHTNING_MIN_BTC = 0.00001
   const toLightning = $derived(e?.revenue_btc_day ? (LIGHTNING_MIN_BTC / e.revenue_btc_day) * 86400 : null)
   const account = $derived(active?.account ?? null)
+  /** Kryptex converts the coin to BTC in the account's wallet as it goes,
+   * so the pool itself shows nothing unpaid; the balance is on kryptex.com. */
+  const converted = $derived(e?.source === 'kryptex' && account != null && !account.unpaid && !account.paid && !account.reward_week)
   const poolHr = $derived(account ? account.workers.filter((x) => x.online).reduce((a, x) => a + (x.hashrate_30m ?? 0), 0) : null)
   const coin = $derived(active && e?.source === 'kryptex' ? (cfg?.profiles.find((p) => p.id === active.id)?.revenue as { coin?: string })?.coin?.toUpperCase() ?? '' : '')
   const accepted = $derived(stat('accepted')?.value ?? null)
@@ -125,15 +128,21 @@
         <small>{rejected != null ? `${rejected} rejected` : on ? 'waiting for the miner' : 'when mining'}</small>
       </div>
       <div class="tile">
-        <span class="label">To the Lightning minimum</span>
+        <span class="label">Mining per Lightning payout</span>
         <b>{toLightning != null ? dur(toLightning) : '—'}</b>
-        <small>0.00001 BTC on Kryptex</small>
+        <small>for the 0.00001 BTC minimum on Kryptex</small>
       </div>
       {#if account}
         <div class="tile">
-          <span class="label">Unpaid at the pool</span>
-          <b>{account.unpaid != null ? `${account.unpaid.toFixed(3)} ${coin}` : '—'}</b>
-          <small>{account.reward_week != null ? `${account.reward_week.toFixed(3)} this week` : ''}</small>
+          {#if converted}
+            <span class="label">Your balance</span>
+            <b><a href="https://www.kryptex.com/en/dashboard" target="_blank" rel="noopener noreferrer">on kryptex.com ↗</a></b>
+            <small>{coin} is converted to BTC in your Kryptex wallet as you mine</small>
+          {:else}
+            <span class="label">Unpaid at the pool</span>
+            <b>{account.unpaid != null ? `${account.unpaid.toFixed(3)} ${coin}` : '—'}</b>
+            <small>{account.reward_week != null ? `${account.reward_week.toFixed(3)} this week` : ''}</small>
+          {/if}
         </div>
       {/if}
     </div>

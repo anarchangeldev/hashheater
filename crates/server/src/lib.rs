@@ -128,6 +128,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/workload/science/status", get(science_status))
         .route("/api/history", get(history))
         .route("/api/events", get(events))
+        .route("/api/sessions", get(sessions))
         .route("/metrics", get(metrics));
 
     let app = match ui {
@@ -205,6 +206,8 @@ fn config_for(c: &Config, peer: &Peer) -> serde_json::Value {
     let mut c = c.clone();
     c.workload.mining = c.workload.mining.redacted();
     c.room.presence = Default::default();
+    // Approved networks name the home router's MAC, which can locate a home.
+    c.fleet.networks.clear();
     let mut v = full_config_json(&c);
     // The passkey is a credential; user and team may be seen.
     v["workload"]["folding"]["passkey"] = serde_json::json!("");
@@ -337,6 +340,14 @@ async fn fleet_view(State(st): State<AppState>, peer: Peer) -> Response {
     let total_heat_w = online.iter().map(|m| heat(m)).sum();
     let online = online.len();
     let enabled = status.enabled;
+    // Which networks are approved (subnet + router MAC) is this machine's business.
+    let mut status = status;
+    if !is_local(&peer) {
+        status.approved_networks.clear();
+        status.pending_networks.clear();
+        status.candidates.clear();
+        status.listening.clear();
+    }
     Json(FleetView { enabled, status, can_change: is_local(&peer), members, total_heat_w, online }).into_response()
 }
 
@@ -642,6 +653,23 @@ async fn history(State(st): State<AppState>, Query(q): Query<HistoryQuery>) -> R
     .await;
     match result {
         Ok(Ok(points)) => Json(points).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SessionsQuery {
+    limit: Option<usize>,
+}
+
+/// Past and current work sessions (mining, folding, heat), newest first.
+async fn sessions(State(st): State<AppState>, Query(q): Query<SessionsQuery>) -> Response {
+    let Some(store) = st.store else { return (StatusCode::NOT_FOUND, "history disabled").into_response() };
+    let limit = q.limit.unwrap_or(500).min(5000);
+    let result =
+        tokio::task::spawn_blocking(move || store.lock().map_err(|_| anyhow::anyhow!("lock"))?.sessions(limit)).await;
+    match result {
+        Ok(Ok(s)) => Json(s).into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1017,6 +1045,7 @@ mod tests {
             c.room.presence.cat = true;
             c.workload.mining.gaming.programs = vec!["secret-game.exe".into()];
             c.workload.mining.gaming.ignore = vec!["hidden-launcher.exe".into()];
+            c.fleet.networks = vec!["10.9.8.0/24 via de:ad:be:ef:00:01".into()];
         }
         {
             let mut m = state.mining.lock().unwrap();
@@ -1061,7 +1090,9 @@ mod tests {
             r.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("192.168.1.30:50000".parse().unwrap()));
             let (_, body) = call(app.clone(), r).await;
             let flat = body.replace(' ', "");
-            for bad in ["0123456789abcdef", "\"people\":3", "\"cat\":true", "secret-game", "hidden-launcher"] {
+            for bad in
+                ["0123456789abcdef", "\"people\":3", "\"cat\":true", "secret-game", "hidden-launcher", "de:ad:be:ef"]
+            {
                 assert!(!flat.contains(bad), "{route} shows {bad} to the LAN: {body}");
             }
         }
@@ -1106,6 +1137,30 @@ mod tests {
         assert!(private_event("room.people"));
         assert!(private_event("room.cat.on") && private_event("room.cat.off"));
         assert!(!private_event("room.airing.start"));
+    }
+
+    #[tokio::test]
+    async fn foreign_pages_get_nothing_even_from_this_machine() {
+        let app = router(state_with_snapshot(), UiSource::None);
+        for origin in ["null", "http://203.0.113.5", "https://evil.example", "http://localhost:5173"] {
+            for (method, path) in
+                [("GET", "/api/ws"), ("GET", "/api/snapshot"), ("PUT", "/api/config"), ("POST", "/api/room/observe")]
+            {
+                let r = HttpRequest::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "localhost:7878")
+                    .header("origin", origin)
+                    .header("connection", "upgrade")
+                    .header("upgrade", "websocket")
+                    .header("sec-websocket-version", "13")
+                    .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .body(Body::empty())
+                    .unwrap();
+                let (st, _) = call(app.clone(), r).await;
+                assert_eq!(st, StatusCode::FORBIDDEN, "{method} {path} from {origin}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -69,9 +69,12 @@ impl Guard {
         if !self.host_ok(host) {
             return Err((StatusCode::FORBIDDEN, "unknown host"));
         }
-        if let Some(origin) = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
-            let origin_host = origin.split("://").nth(1).unwrap_or("");
-            if origin != "null" && !self.host_ok(origin_host) {
+        // A browser page may only talk to us if it was served by us: its
+        // Origin must be this very host and port. "null" (sandboxed frames,
+        // files) and any other site or address are refused, WebSockets too.
+        if let Some(origin) = headers.get(header::ORIGIN) {
+            let origin = origin.to_str().unwrap_or("").to_ascii_lowercase();
+            if !origin_matches(&origin, host) && !dev_origin().is_some_and(|d| d == origin) {
                 return Err((StatusCode::FORBIDDEN, "foreign origin"));
             }
         }
@@ -91,6 +94,22 @@ impl Guard {
             Err((StatusCode::UNAUTHORIZED, "missing or wrong API token"))
         }
     }
+}
+
+/// `http://<host>` or `https://<host>` for exactly the request's Host.
+fn origin_matches(origin: &str, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    !host.is_empty()
+        && origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).is_some_and(|rest| rest == host)
+}
+
+/// One extra origin for a UI dev server (e.g. `http://localhost:5173`),
+/// only when set in `HASHHEATER_DEV_ORIGIN`.
+fn dev_origin() -> Option<String> {
+    std::env::var("HASHHEATER_DEV_ORIGIN")
+        .ok()
+        .map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|o| !o.is_empty())
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -166,10 +185,30 @@ mod tests {
     #[test]
     fn origins() {
         let g = Guard::new(vec![], "t".repeat(32));
-        let ok = headers(&[(header::HOST, "localhost:7878"), (header::ORIGIN, "http://localhost:5173")]);
-        assert!(g.check_origin(&ok).is_ok());
-        let evil = headers(&[(header::HOST, "localhost:7878"), (header::ORIGIN, "https://evil.example")]);
-        assert!(g.check_origin(&evil).is_err());
+        let o = |host: &str, origin: &str| g.check_origin(&headers(&[(header::HOST, host), (header::ORIGIN, origin)]));
+        // The app and the dashboard: served by us, so Origin = our own host.
+        assert!(o("localhost:7878", "http://localhost:7878").is_ok());
+        assert!(o("LOCALHOST:7878", "http://localhost:7878").is_ok());
+        // Sandboxed frames and files, other sites, other ports, raw IPs: refused.
+        for bad in
+            ["null", "https://evil.example", "http://localhost:5173", "http://203.0.113.5", "http://127.0.0.1:7878", ""]
+        {
+            assert!(o("localhost:7878", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lan_origins_must_match_their_host() {
+        let lan = Guard::new(vec![], "t".repeat(32)).with_host_name("Office PC");
+        lan.set_lan(true);
+        let o =
+            |host: &str, origin: &str| lan.check_origin(&headers(&[(header::HOST, host), (header::ORIGIN, origin)]));
+        // Another machine's browser opening this one by its address.
+        assert!(o("192.168.1.20:7878", "http://192.168.1.20:7878").is_ok());
+        // Any IP was accepted as an origin before; now only our own.
+        assert!(o("192.168.1.20:7878", "http://192.168.1.99:7878").is_err());
+        assert!(o("localhost:7878", "http://203.0.113.5").is_err());
+        assert!(o("192.168.1.20:7878", "null").is_err());
     }
 
     #[test]

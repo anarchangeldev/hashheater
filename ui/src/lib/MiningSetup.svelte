@@ -14,6 +14,7 @@
   } from './api'
   import type { Snapshot } from './types'
   import MiningEarnings from './MiningEarnings.svelte'
+  import WorkHistory from './WorkHistory.svelte'
 
   let { snap, live }: { snap: Snapshot | null; live: boolean } = $props()
 
@@ -345,11 +346,12 @@
 
     {#if ms}
       <MiningEarnings {w} {ms} {cfg} />
+      <WorkHistory mode="mining" />
       <p class="muted small">
         {ms.switching === 'auto' ? 'Automatic' : 'Manual'} ·
         {mining && w?.state === 'running' ? 'mining' : 'would run'}: <b>{nameOf(ms.active)}</b>
         {#if ms.cpu_lane} · on the CPU ({ms.cpu_lane.switching === 'auto' ? 'automatic' : 'manual'}): <b>{nameOf(ms.cpu_lane.active)}</b>{/if}
-        {#if ms.last_switch} · last switch {when(ms.last_switch.ts)} ({ms.last_switch.reason}){/if}
+        {#if ms.last_switch?.ts} · last switch {when(ms.last_switch.ts)} ({ms.last_switch.reason}){/if}
       </p>
       {#if mining && w?.state === 'failed'}<p class="warn">{w.stopped?.reason}</p>{/if}
       {#if rows.length}

@@ -89,7 +89,15 @@ pub struct Engine {
     /// The last 📍 correction, shared with the room's other machines.
     correction: Option<Correction>,
     last_remote: Option<Instant>,
+    /// The work session running now (mining, folding, heat), saved now and then.
+    session: Option<hashheater_core::storage::WorkSession>,
+    session_saved: Option<Instant>,
 }
+
+/// A stopped session that starts again within this long (an update, a
+/// guard pause) continues instead of starting a new one.
+const SESSION_RESUME_S: i64 = 5 * 60;
+const SESSION_SAVE_EVERY: Duration = Duration::from_secs(30);
 
 /// Reads the fleet's current members.
 pub type MembersFn = Box<dyn Fn() -> Vec<crate::fleet::Member> + Send>;
@@ -237,6 +245,8 @@ impl Engine {
                 members: None,
                 correction: None,
                 last_remote: None,
+                session: None,
+                session_saved: None,
             },
             rx,
         )
@@ -303,6 +313,7 @@ impl Engine {
                 if let Ok(mut w) = self.workload.lock() {
                     w.shutdown(unix_now());
                 }
+                self.save_session(Instant::now());
                 self.log_workload_events();
                 return;
             }
@@ -366,6 +377,9 @@ impl Engine {
                 Err(_) => None,
             };
             self.log_workload_events();
+            if let Some(w) = &workload {
+                self.track_session(w, dt, ts as i64, now);
+            }
             let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, next, activity, &peers);
             if let Some(w) = workload {
                 snap.workload = w;
@@ -394,6 +408,88 @@ impl Engine {
 
             let _ = self.tx.send(Some(Arc::new(snap)));
         }
+    }
+
+    /// Add this tick to the running work session: time, extra energy and,
+    /// for mining, the estimated earnings and electricity.
+    fn track_session(&mut self, w: &hashheater_core::workload::WorkloadStatus, dt: f64, ts: i64, now: Instant) {
+        use hashheater_core::workload::RunState;
+        let running = w.state == RunState::Running && w.mode != Mode::Off;
+        let (label, estimate, currency) = if w.mode == Mode::Mining {
+            let m = self.mining.lock().ok();
+            let p = m.as_ref().and_then(|m| {
+                let id = m.running.clone().or_else(|| m.active.clone())?;
+                m.profiles.iter().find(|p| p.id == id).cloned()
+            });
+            let cur = m.as_ref().map(|m| m.currency.clone());
+            (p.as_ref().map(|p| p.name.clone()), p.map(|p| p.estimate), cur)
+        } else {
+            (None, None, None)
+        };
+        let label = label.or_else(|| w.workload.clone()).unwrap_or_else(|| w.mode.label().to_string());
+        let mode = w.mode.label();
+        // Finish the session when work stops or changes.
+        if self.session.as_ref().is_some_and(|s| !running || s.mode != mode || s.label != label) {
+            self.save_session(now);
+            self.session = None;
+        }
+        if !running {
+            return;
+        }
+        if self.session.is_none() {
+            let resumed = self
+                .store
+                .as_ref()
+                .and_then(|st| st.sessions(1).ok())
+                .and_then(|mut v| v.pop())
+                .filter(|s| s.mode == mode && s.label == label && s.last >= ts - SESSION_RESUME_S);
+            self.session = Some(resumed.unwrap_or_else(|| hashheater_core::storage::WorkSession {
+                id: None,
+                mode: mode.to_string(),
+                label: label.clone(),
+                start: ts,
+                last: ts,
+                seconds: 0.0,
+                energy_kwh: 0.0,
+                revenue: None,
+                cost: None,
+                btc: None,
+                currency: None,
+            }));
+        }
+        let Some(s) = self.session.as_mut() else { return };
+        let dt = dt.clamp(0.0, 10.0);
+        s.last = ts;
+        s.seconds += dt;
+        if let Some(a) = w.added_w {
+            s.energy_kwh += a.value.max(0.0) * dt / 3.6e6;
+        }
+        if let Some(e) = estimate {
+            let day = dt / 86_400.0;
+            let add = |acc: &mut Option<f64>, per_day: Option<f64>| {
+                if let Some(v) = per_day.filter(|v| v.is_finite()) {
+                    *acc = Some(acc.unwrap_or(0.0) + v * day);
+                }
+            };
+            add(&mut s.revenue, e.revenue_day);
+            add(&mut s.cost, e.power_cost_day);
+            add(&mut s.btc, e.revenue_btc_day);
+            if s.currency.is_none() {
+                s.currency = currency;
+            }
+        }
+        if self.session_saved.is_none_or(|t| now - t >= SESSION_SAVE_EVERY) || s.id.is_none() {
+            self.save_session(now);
+        }
+    }
+
+    fn save_session(&mut self, now: Instant) {
+        let (Some(store), Some(s)) = (self.store.as_mut(), self.session.as_mut()) else { return };
+        match store.save_session(s) {
+            Ok(id) => s.id = Some(id),
+            Err(e) => tracing::warn!("saving the work session failed: {e}"),
+        }
+        self.session_saved = Some(now);
     }
 
     /// Continue from the last stored room estimate instead of starting over.
