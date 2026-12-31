@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import { load, test } from './testing.mjs'
 
-const { limitEdits, stopOf, warmth } = await load('/src/lib/guard.ts')
+const { ApiError } = await load('/src/lib/api.ts')
+const { limitEdits, stillTyped, stopOf, warmth } = await load('/src/lib/guard.ts')
 
 const saved = { gpu_stop_c: 83, cpu_stop_c: 90, drive_stop_c: 60, rearm_drop_c: 8, stale_after_s: 10 }
 
@@ -14,6 +15,15 @@ await test('only the limits typed here are sent', () => {
 await test('an emptied limit is not a change', () => {
   assert.equal(limitEdits(saved, { gpu_stop_c: null }), undefined)
   assert.deepEqual(limitEdits(saved, { gpu_stop_c: null, cpu_stop_c: 85 }), { cpu_stop_c: 85 })
+})
+
+await test('a limit stays typed until the core took or refused it', () => {
+  const sent = { gpu_stop_c: 80 }
+  const typed = { gpu_stop_c: 80, cpu_stop_c: 85 } // the second one meanwhile
+  assert.deepEqual(stillTyped(typed, sent), { cpu_stop_c: 85 }, 'saved')
+  assert.deepEqual(stillTyped(typed, sent, new ApiError(422, 'too hot')), { cpu_stop_c: 85 }, 'refused')
+  assert.deepEqual(stillTyped(typed, sent, new Error("HashHeater didn't answer in time.")), typed)
+  assert.deepEqual(stillTyped(typed, sent, new ApiError(401, 'no token')), typed)
 })
 
 await test('hot is what the guard stops at, warm what comes close', () => {

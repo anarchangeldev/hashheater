@@ -1,5 +1,6 @@
 // The guard's limits.
 
+import { ApiError } from './api'
 import { edits, refill } from './merge'
 import type { DeviceKind, DeviceSample, GuardLimits } from './types'
 
@@ -8,6 +9,13 @@ export type TypedLimits = Partial<Record<keyof GuardLimits, number | null>>
 
 /** What of it to send; `undefined` when nothing changes. */
 export const limitEdits = (saved: GuardLimits, typed: TypedLimits) => edits(saved, refill({ ...saved, ...typed }, saved))
+
+/** What is still typed once `sent` was answered. What the core refused goes back to the value in force; what it never got to judge stays. */
+export function stillTyped(typed: TypedLimits, sent: TypedLimits, error?: unknown): TypedLimits {
+  const refused = error instanceof ApiError && error.status === 422
+  if (error !== undefined && !refused) return typed
+  return Object.fromEntries(Object.entries(typed).filter(([key, value]) => value !== sent[key as keyof GuardLimits]))
+}
 
 /** Where the guard stops the work for a kind of part; `null` = not guarded. */
 export const stopOf = (kind: DeviceKind, l: GuardLimits) =>

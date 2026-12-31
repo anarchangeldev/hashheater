@@ -4,7 +4,7 @@
   import { form } from './form.svelte'
   import { settings } from './settings.svelte'
   import { fmtWorkStat, money, roughly } from './format'
-  import { limitEdits, stopOf, warmth, type TypedLimits } from './guard'
+  import { limitEdits, stillTyped, stopOf, warmth, type TypedLimits } from './guard'
   import { fixable, modeInfo, ready, whyNot } from './modes'
   import { Note } from './note.svelte'
   import ScienceSetup from './ScienceSetup.svelte'
@@ -134,12 +134,12 @@
     try {
       const guard = limitEdits(limits, sent)
       if (guard) await form.patch({ workload: { guard } })
+      typedLimits = stillTyped(typedLimits, sent)
       limitsNote.done('Saved.')
     } catch (e) {
+      typedLimits = stillTyped(typedLimits, sent, e)
       limitsNote.failed(e)
     }
-    // The fields show what the guard goes by, also when saving failed. What was typed meanwhile stays.
-    for (const { key } of LIMIT_FIELDS) if (typedLimits[key] === sent[key]) delete typedLimits[key]
   }
   const LIMIT_FIELDS: { key: keyof GuardLimits; label: string; unit: string }[] = [
     { key: 'cpu_stop_c', label: 'CPU stops at', unit: '°C' },
@@ -314,7 +314,10 @@
                 </label>
               {/each}
             </div>
-            {#if limitsNote.said}<p class={['small', limitsNote.said.ok ? 'ok' : 'warn']} role="status">{limitsNote.said.text}</p>{/if}
+            {#if limitsNote.said}<p class={['small', limitsNote.said.ok ? 'ok' : 'warn']} role="status">
+              {limitsNote.said.text}
+              {#if !limitsNote.said.ok && Object.keys(typedLimits).length}<button class="linkish" onclick={saveLimits}>Try again</button>{/if}
+            </p>{/if}
           </details>
         {/if}
       </section>
