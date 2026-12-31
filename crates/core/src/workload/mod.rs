@@ -872,16 +872,17 @@ impl WorkloadManager {
             blocked: self.blocked_for(Mode::Heat).cloned(),
             modes: std::iter::once(Mode::Off)
                 .chain(MODES)
-                .map(|m| ModeInfo {
-                    mode: m,
-                    availability: self.mode_availability(m),
-                    workload: self.slot(m).filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
-                    blocked: self.blocked_for(m).cloned(),
-                    stats: self.slot(m).map(|w| w.stats()).unwrap_or_default(),
-                    action: (!self.mode_availability(m).is_available())
-                        .then(|| self.slot(m).and_then(|w| w.action()))
-                        .flatten(),
-                    client: self.slot(m).and_then(|w| w.identity()),
+                .map(|m| {
+                    let (w, availability) = (self.slot(m), self.mode_availability(m));
+                    ModeInfo {
+                        mode: m,
+                        workload: w.filter(|w| w.kind() != WorkloadKind::NotBuilt).map(|w| w.label()),
+                        blocked: self.blocked_for(m).cloned(),
+                        stats: w.map(|w| w.stats()).unwrap_or_default(),
+                        action: w.filter(|_| !availability.is_available()).and_then(|w| w.action()),
+                        client: w.and_then(|w| w.identity()),
+                        availability,
+                    }
                 })
                 .collect(),
             stats: cur.map(|w| w.stats()).unwrap_or_default(),
