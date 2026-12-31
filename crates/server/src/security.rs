@@ -134,16 +134,9 @@ pub fn load_or_create_token(path: &Path) -> anyhow::Result<String> {
             return Ok(t);
         }
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let token = generate_token();
-    std::fs::write(path, &token)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    hashheater_core::config::write_private(path, token.as_bytes())?;
+
     Ok(token)
 }
 

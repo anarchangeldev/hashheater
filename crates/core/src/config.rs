@@ -408,22 +408,48 @@ impl Config {
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(s) => Ok(serde_json::from_str(&s)?),
+            Ok(s) => Ok(serde_json::from_str::<Self>(&s)?.with_safe_guard()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
     }
 
-    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+    /// Guard limits that make no sense (a typo in the file) become the
+    /// defaults: the file must not be a way to switch the guard off or
+    /// crash it. Every other change is checked before it gets here.
+    fn with_safe_guard(mut self) -> Self {
+        if self.workload.guard.validate().is_err() {
+            self.workload.guard = Default::default();
         }
-        // Write to a temp file first so a crash never leaves a half-written config.
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(tmp, path)?;
-        Ok(())
+
+        self
     }
+
+    /// The file holds a wallet, the Folding@home passkey and who is home.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        Ok(write_private(path, &serde_json::to_vec_pretty(self)?)?)
+    }
+}
+
+/// Write a file only this user may read (a secret, or who is at home):
+/// whole or not at all, and never readable by others on the way.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    // A leftover from a crash could have other permissions: start fresh.
+    let _ = std::fs::remove_file(&tmp);
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    // On Windows the per-user config folder is private to the user.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    let mut file = new.open(&tmp)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
+
+    std::fs::rename(&tmp, path)
 }
 
 fn dirs() -> Option<directories::ProjectDirs> {
@@ -587,6 +613,42 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.room.geometry, c.room.geometry);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_file_is_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hh-config-private-{}", std::process::id()));
+        let path = dir.join("config.json");
+
+        Config::default().save(&path).unwrap();
+        Config::default().save(&path).unwrap();
+
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn guard_limits_from_a_file_that_make_no_sense_are_not_used() {
+        let dir = std::env::temp_dir().join(format!("hh-config-guard-{}", std::process::id()));
+        let path = dir.join("config.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |guard: &str| {
+            std::fs::write(&path, format!(r#"{{"room":{{"target_c":21.5}},"workload":{{"guard":{guard}}}}}"#)).unwrap();
+            Config::load(&path).unwrap()
+        };
+
+        let off = load(r#"{"cpu_stop_c": 150}"#);
+        let crash = load(r#"{"stale_after_s": -1}"#);
+        let fine = load(r#"{"cpu_stop_c": 80}"#);
+
+        assert_eq!(off.workload.guard, Default::default());
+        assert_eq!(off.room.target_c, 21.5, "the rest of the file still counts");
+        assert_eq!(crash.workload.guard, Default::default());
+        assert_eq!(fine.workload.guard.cpu_stop_c, 80.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

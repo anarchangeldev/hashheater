@@ -80,7 +80,20 @@ pub struct RoomSync {
     inner: Mutex<Inner>,
     hub: Arc<Hub>,
     path: PathBuf,
+    log_id_path: PathBuf,
     name: String,
+}
+
+/// A new id for this machine's part of the history, written down. A
+/// replica that starts empty numbers its entries from one again, so it
+/// must not reuse the id the others have already counted.
+fn new_log_id(path: &std::path::Path) -> String {
+    let id = format!("{:016x}", rand::random::<u64>());
+    if let Err(e) = hashheater_core::config::write_private(path, id.as_bytes()) {
+        tracing::warn!("fleet sync log id not saved: {e}");
+    }
+
+    id
 }
 
 /// All group keys of the room `me` is in.
@@ -101,33 +114,30 @@ impl RoomSync {
     /// per database). A file from a newer version is kept aside, not lost.
     pub fn new(hub: Arc<Hub>, dir: PathBuf, me: &str, name: String) -> Arc<Self> {
         let path = dir.join("fleet-sync.json");
-        let log_path = dir.join("fleet-sync-log-id");
-        let log_id = std::fs::read_to_string(&log_path)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| s.len() == 16)
-            .unwrap_or_else(|| {
-                let id = format!("{:016x}", rand::random::<u64>());
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(&log_path, &id);
-                id
-            });
-        let saved = match std::fs::read_to_string(&path) {
-            Ok(text) => Saved::parse(&text).unwrap_or_else(|e| {
+        let log_id_path = dir.join("fleet-sync-log-id");
+        let saved = std::fs::read_to_string(&path).ok().and_then(|text| match Saved::parse(&text) {
+            Ok(saved) => Some(saved),
+            Err(e) => {
                 tracing::warn!("fleet sync file not read ({e}); kept as fleet-sync.unread.json");
                 let _ = std::fs::rename(&path, dir.join("fleet-sync.unread.json"));
-                Saved::default()
-            }),
-            Err(_) => Saved::default(),
-        };
+                None
+            }
+        });
+        let known_id = || std::fs::read_to_string(&log_id_path).ok().map(|s| s.trim().to_string());
+        let log_id = saved
+            .as_ref()
+            .and_then(|_| known_id())
+            .filter(|id| id.len() == 16)
+            .unwrap_or_else(|| new_log_id(&log_id_path));
         let now = utc_ms();
-        let r = Replica::new(me, &log_id, saved, Now { mono_ms: now, utc_ms: now });
+        let r = Replica::new(me, &log_id, saved.unwrap_or_default(), Now { mono_ms: now, utc_ms: now });
         // After a restart the fleet's groups are the truth for this room.
         let pending = my_room_keys(&r, me);
         let this = Arc::new(Self {
             inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending, weather: None }),
             hub: hub.clone(),
             path,
+            log_id_path,
             name,
         });
         let t = this.clone();
@@ -159,9 +169,9 @@ impl RoomSync {
 
     fn save(&self, i: &Inner) {
         let Ok(text) = serde_json::to_string(i.r.saved()) else { return };
-        let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.path)).is_err() {
-            tracing::warn!("saving the fleet sync failed");
+        // Who is in the room and its history: for this user only.
+        if let Err(e) = hashheater_core::config::write_private(&self.path, text.as_bytes()) {
+            tracing::warn!("saving the fleet sync failed: {e}");
         }
     }
 
@@ -288,10 +298,12 @@ impl RoomSync {
     /// file is set aside), so another fleet doesn't get them.
     pub fn forget(&self) {
         let Ok(mut i) = self.inner.lock() else { return };
-        let _ = std::fs::rename(&self.path, self.path.with_extension("left.json"));
+        // Set aside; if that fails, gone, but never loaded into the next fleet.
+        if std::fs::rename(&self.path, self.path.with_extension("left.json")).is_err() {
+            let _ = std::fs::remove_file(&self.path);
+        }
         let now = Self::now(&mut i);
-        let log_id = format!("{:016x}", rand::random::<u64>());
-        i.r = Replica::new(self.hub.id(), &log_id, Saved::default(), now);
+        i.r = Replica::new(self.hub.id(), &new_log_id(&self.log_id_path), Saved::default(), now);
         i.synced = None;
         i.pending.clear();
         i.weather = None;
@@ -460,6 +472,44 @@ mod tests {
         let h = Hub::new(id.into(), format!("machine-{id}"), dir.join("fleet-password"));
         h.use_password(p).unwrap();
         (h, dir)
+    }
+
+    /// The id this machine's history entries are numbered under.
+    fn log_id(sync: &RoomSync) -> String {
+        sync.log("room.airing.start");
+        sync.inner.lock().unwrap().r.saved().logs.keys().next().unwrap().clone()
+    }
+
+    #[test]
+    fn leaving_a_fleet_starts_a_new_log_for_good() {
+        let (h, dir) = hub("leaver", &Password::generate());
+        let load = || RoomSync::new(h.clone(), dir.clone(), "leaver", "machine".into());
+        let sync = load();
+        let before = log_id(&sync);
+        sync.inner.lock().map(|i| sync.save(&i)).unwrap();
+        assert_eq!(log_id(&load()), before, "the same log after a restart");
+
+        sync.forget();
+        let after = log_id(&sync);
+
+        assert_ne!(after, before);
+        sync.inner.lock().map(|i| sync.save(&i)).unwrap();
+        assert_eq!(log_id(&load()), after, "and still the new one after a restart");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_saved_rooms_are_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (h, dir) = hub("private", &Password::generate());
+        let sync = RoomSync::new(h, dir.clone(), "private", "machine".into());
+
+        sync.inner.lock().map(|i| sync.save(&i)).unwrap();
+
+        let mode = std::fs::metadata(dir.join("fleet-sync.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn serve(hub: Arc<Hub>) -> String {

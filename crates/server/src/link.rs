@@ -73,27 +73,7 @@ impl Password {
 
     /// Save it, readable by this user only.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        // A leftover from a crash could have other permissions: start fresh.
-        let _ = std::fs::remove_file(&tmp);
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-            f.write_all(self.0.as_bytes())?;
-            f.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        {
-            // The per-user config folder is private to the user on Windows.
-            std::fs::write(&tmp, self.0.as_bytes())?;
-        }
-        std::fs::rename(&tmp, path).context("saving the fleet password")?;
-        Ok(())
+        hashheater_core::config::write_private(path, self.0.as_bytes()).context("saving the fleet password")
     }
 }
 
