@@ -297,6 +297,57 @@ fn drop_guesses(devices: &mut [DeviceSample]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// A source that can stop answering; counts how often it is probed.
+    #[derive(Clone, Default)]
+    struct Flaky {
+        broken: Arc<AtomicBool>,
+        probes: Arc<AtomicUsize>,
+    }
+
+    impl SensorProvider for Flaky {
+        fn id(&self) -> &'static str {
+            "flaky"
+        }
+        fn label(&self) -> &'static str {
+            "Flaky"
+        }
+        fn probe(&mut self) -> Availability {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            Availability::Available
+        }
+        fn sample(&mut self) -> anyhow::Result<Vec<DeviceSample>> {
+            anyhow::ensure!(!self.broken.load(Ordering::SeqCst), "gone");
+            Ok(vec![DeviceSample::new("cpu", DeviceKind::Cpu, "CPU")])
+        }
+    }
+
+    #[test]
+    fn a_provider_that_stops_answering_is_unavailable_until_it_is_probed_again() {
+        let flaky = Flaky::default();
+        let mut hub = SensorHub::new(vec![Box::new(flaky.clone())]);
+        let available = |hub: &SensorHub| hub.statuses()[0].availability.is_available();
+        assert_eq!(hub.poll().len(), 1);
+        assert_eq!(flaky.probes.load(Ordering::SeqCst), 1);
+
+        flaky.broken.store(true, Ordering::SeqCst);
+        assert!(hub.poll().is_empty());
+        let reason = Availability::unavailable("stopped responding: gone", None);
+        assert_eq!(hub.statuses()[0].availability, reason);
+
+        // It answers again, but it was probed a moment ago: not yet asked.
+        flaky.broken.store(false, Ordering::SeqCst);
+        assert!(hub.poll().is_empty());
+        assert_eq!(flaky.probes.load(Ordering::SeqCst), 1, "waits for the next probe");
+        assert!(!available(&hub));
+
+        hub.reprobe_every = Duration::ZERO;
+        assert_eq!(hub.poll().len(), 1, "probed and read in the same poll");
+        assert_eq!(flaky.probes.load(Ordering::SeqCst), 2);
+        assert!(available(&hub));
+    }
 
     #[test]
     fn a_measured_computer_leaves_no_guessed_parts() {

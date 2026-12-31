@@ -287,18 +287,13 @@ impl PauseGate {
 
     /// Feed the current game (or none); returns a change if there is one.
     pub fn update(&mut self, game: Option<String>, resume_after: Duration, now: Instant) -> Option<GateChange> {
-        match (game, &self.paused_for) {
-            (Some(g), None) => {
+        match (game, self.paused()) {
+            (Some(g), was_paused) => {
                 self.paused_for = Some(g.clone());
                 self.clear_since = None;
-                Some(GateChange::Paused(g))
+                (!was_paused).then_some(GateChange::Paused(g))
             }
-            (Some(g), Some(_)) => {
-                self.paused_for = Some(g);
-                self.clear_since = None;
-                None
-            }
-            (None, Some(_)) => {
+            (None, true) => {
                 let since = *self.clear_since.get_or_insert(now);
                 if now.saturating_duration_since(since) >= resume_after {
                     self.paused_for = None;
@@ -308,7 +303,7 @@ impl PauseGate {
                     None
                 }
             }
-            (None, None) => None,
+            (None, false) => None,
         }
     }
 

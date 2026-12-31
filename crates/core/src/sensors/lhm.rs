@@ -168,6 +168,7 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
             value: f.value,
             unit: f.unit.clone(),
         };
+        let label = f.label.to_ascii_lowercase();
         match family {
             "amdcpu" | "intelcpu" => {
                 // Our CPU provider uses the id "cpu"; LHM adds measured values.
@@ -177,7 +178,6 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
                     DeviceKind::Cpu,
                     f.hardware_name,
                 );
-                let label = f.label.to_ascii_lowercase();
                 if f.kind == "Power" && label.contains("package") {
                     out[i].power_w = Some(Reading::measured(f.value));
                 }
@@ -189,7 +189,6 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
             "gpu-amd" | "gpu-intel" => {
                 let prefix = if family == "gpu-amd" { "amdgpu" } else { "intelgpu" };
                 let i = slot(&mut out, format!("{prefix}:{index}"), DeviceKind::Gpu, f.hardware_name);
-                let label = f.label.to_ascii_lowercase();
                 if f.kind == "Power" && (label.contains("package") || label.contains("total") || label == "gpu core") {
                     out[i].power_w = Some(Reading::measured(f.value));
                 }
@@ -213,7 +212,6 @@ fn devices(root: &Node) -> Vec<DeviceSample> {
                 // plain number they always had.
                 let id = if family == "nvme" { format!("storage:{index}") } else { format!("storage:{family}{index}") };
                 let i = slot(&mut out, id, DeviceKind::Storage, f.hardware_name);
-                let label = f.label.to_ascii_lowercase();
                 if !label.contains("warning") && !label.contains("critical") {
                     if out[i].temp_c.is_none() || label.contains("composite") {
                         out[i].temp_c = Some(Reading::measured(f.value));

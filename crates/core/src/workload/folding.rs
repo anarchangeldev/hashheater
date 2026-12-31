@@ -356,7 +356,7 @@ pub struct ClientView {
     /// Its remaining time, s.
     pub eta_s: Option<f64>,
     /// Every running unit (GPU ones first).
-    pub units: Vec<UnitView>,
+    pub units: Vec<UnitDetail>,
     /// Everything the Science page shows: version, folding, points per day,
     /// units done, the client's user and team (not the passkey).
     pub details: FoldingDetails,
@@ -402,6 +402,7 @@ pub struct UnitDetail {
     pub project: Option<u64>,
     /// `run/clone/gen`, e.g. `3/41/17`.
     pub prcg: Option<String>,
+    /// Folds on a graphics card (else on the CPU).
     pub gpu: bool,
     pub cpus: u64,
     /// The client's state: RUN, DOWNLOAD, UPLOAD, …
@@ -420,16 +421,6 @@ pub struct UnitDetail {
     /// Seconds from assignment until the unit expires / earns no bonus.
     pub deadline_s: Option<f64>,
     pub timeout_s: Option<f64>,
-}
-
-/// One running work unit.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct UnitView {
-    /// Folds on a graphics card (else on the CPU).
-    pub gpu: bool,
-    pub ppd: f64,
-    pub progress: Option<f64>,
-    pub eta_s: Option<f64>,
 }
 
 fn parse_version(v: &str) -> Option<(u32, u32)> {
@@ -508,15 +499,6 @@ fn on_gpu(u: &Value) -> bool {
     u["gpus"].as_array().is_some_and(|g| !g.is_empty())
 }
 
-fn unit_view(u: &Value) -> UnitView {
-    UnitView {
-        gpu: on_gpu(u),
-        ppd: u["ppd"].as_f64().unwrap_or(0.0),
-        progress: u["wu_progress"].as_f64(),
-        eta_s: u["eta"].as_str().and_then(parse_eta),
-    }
-}
-
 fn unit_detail(u: &Value) -> UnitDetail {
     let a = &u["assignment"];
     let wu = &u["wu"];
@@ -581,7 +563,7 @@ fn summarize(state: &Value) -> ClientView {
     let ppd = running.iter().filter_map(|u| u["ppd"].as_f64()).sum();
     let main =
         running.iter().max_by(|a, b| a["ppd"].as_f64().unwrap_or(0.0).total_cmp(&b["ppd"].as_f64().unwrap_or(0.0)));
-    let mut unit_views: Vec<UnitView> = running.iter().map(|u| unit_view(u)).collect();
+    let mut unit_views: Vec<UnitDetail> = running.iter().map(|u| unit_detail(u)).collect();
     unit_views.sort_by(|a, b| b.gpu.cmp(&a.gpu).then(b.ppd.total_cmp(&a.ppd)));
     let (units_done, points_done) = credited(state);
     let mut all: Vec<UnitDetail> = units.iter().map(unit_detail).collect();
@@ -779,6 +761,28 @@ fn worker(shared: Arc<Shared>, addr: SocketAddr, marker: Option<PathBuf>) {
     }
 }
 
+/// Take in what the client sent within the read timeout, if anything. A
+/// closed, broken or long silent connection is an error.
+fn receive(ws: &mut Socket, state: &mut Value, last_msg: &mut Instant) -> Result<(), String> {
+    match ws.read() {
+        Ok(tungstenite::Message::Text(t)) => {
+            *last_msg = Instant::now();
+            if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                apply_message(state, v);
+            }
+        }
+        Ok(tungstenite::Message::Close(_)) => return Err("Folding@home client closed the connection".into()),
+        Ok(_) => *last_msg = Instant::now(),
+        Err(tungstenite::Error::Io(e))
+            if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    if last_msg.elapsed() > SILENCE {
+        return Err("Folding@home client went silent".into());
+    }
+    Ok(())
+}
+
 /// One connection: mirror the state, follow the lease. Returns on error or exit.
 fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<PathBuf>) -> Result<(), String> {
     let mut state = Value::Null;
@@ -790,22 +794,7 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
     let mut last_resources: Option<(Value, Instant)> = None;
     send(ws, &json!({"cmd": "wus", "enable": true}))?;
     loop {
-        match ws.read() {
-            Ok(tungstenite::Message::Text(t)) => {
-                last_msg = Instant::now();
-                if let Ok(v) = serde_json::from_str::<Value>(&t) {
-                    apply_message(&mut state, v);
-                }
-            }
-            Ok(tungstenite::Message::Close(_)) => return Err("Folding@home client closed the connection".into()),
-            Ok(_) => last_msg = Instant::now(),
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if last_msg.elapsed() > SILENCE {
-            return Err("Folding@home client went silent".into());
-        }
+        receive(ws, &mut state, &mut last_msg)?;
         let have_state = state.get("info").is_some();
         let mut view = if have_state { summarize(&state) } else { ClientView::default() };
         let mut g = shared.lock();
@@ -815,11 +804,8 @@ fn session(shared: &Shared, ws: &mut Socket, clock: &mut Clock, marker: &Option<
         }
         let now = Instant::now();
         let leased = g.lease.is_some_and(|l| now < l);
-        let action = if g.exit {
-            decide(false, false, g.owned, view.details.folding)
-        } else {
-            decide(g.started, leased, g.owned, view.details.folding)
-        };
+        // Closing counts as not started: what is ours gets paused.
+        let action = decide(g.started && !g.exit, leased, g.owned, view.details.folding);
         // Told to fold but not confirmed yet: it may be about to.
         let action = if action == Action::Release && last_fold.is_some() { Action::Pause } else { action };
         let due = |last: Option<Instant>| last.is_none_or(|t| now.duration_since(t) >= RESEND);
@@ -1072,12 +1058,7 @@ impl Workload for FoldingAtHome {
         if !self.connected {
             return Vec::new();
         }
-        let stat = |id: &str, label: &str, value: f64, unit: &str| WorkStat {
-            id: id.into(),
-            label: label.into(),
-            value,
-            unit: unit.into(),
-        };
+        let stat = WorkStat::new;
         let mut out = vec![stat("ppd", "Points per day", self.view.details.ppd, "PPD")];
         if let Some(n) = self.view.details.units_done {
             out.push(stat("units_done", "Work units done", n as f64, "WU"));

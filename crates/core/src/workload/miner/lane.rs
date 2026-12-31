@@ -412,27 +412,19 @@ impl MinerWorkload {
         states: &[ProfileState],
         ts: f64,
     ) {
-        if let Some((to, reason)) = &pick {
-            if previous.as_deref() != Some(to.as_str()) {
-                let name = |id: &str| states.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone());
-                let message = match &previous {
-                    Some(from) => format!("Mining profile {} → {}: {reason}", name(from), name(to)),
-                    None => format!("Mining profile {}: {reason}", name(to)),
-                };
-                // Only log changes once something ran before (not the first pick).
-                if previous.is_some() {
-                    self.events.push(WorkloadEvent {
-                        level: Level::Info,
-                        kind: "workload.mining.switch",
-                        message,
-                        data: serde_json::json!({ "from": previous, "to": to, "reason": reason }),
-                    });
-                }
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.last_switch =
-                    Some(SwitchInfo { ts, from: previous.clone(), to: to.clone(), reason: reason.clone() });
-            }
+        let Some((to, reason)) = pick.filter(|(to, _)| previous.as_deref() != Some(to.as_str())) else { return };
+        let name = |id: &str| states.iter().find(|s| s.id == id).map_or(id.to_string(), |s| s.name.clone());
+        // Only log changes once something ran before (not the first pick).
+        if let Some(from) = &previous {
+            self.events.push(WorkloadEvent {
+                level: Level::Info,
+                kind: "workload.mining.switch",
+                message: format!("Mining profile {} → {}: {reason}", name(from), name(&to)),
+                data: serde_json::json!({ "from": previous, "to": to, "reason": reason }),
+            });
         }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.last_switch = Some(SwitchInfo { ts, from: previous, to, reason });
     }
 
     /// The state the UI reads.
