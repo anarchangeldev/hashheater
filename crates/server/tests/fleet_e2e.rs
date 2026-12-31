@@ -66,6 +66,17 @@ impl Machine {
             .unwrap_or_else(|e| panic!("{}: PATCH room: {e}", self.name));
     }
 
+    /// Sets the weather place the way the settings page does. (Simulated
+    /// machines never ask the weather service.)
+    fn put_weather(&self, weather: Value) {
+        let mut config = self.get("/api/config");
+        config["weather"] = weather;
+        ureq::put(format!("http://{}/api/config", self.addr))
+            .header("authorization", format!("Bearer {}", self.token))
+            .send_json(config)
+            .unwrap_or_else(|e| panic!("{}: PUT config: {e}", self.name));
+    }
+
     fn password(&self) -> String {
         let auth = format!("Bearer {}", self.token);
         let mut r =
@@ -117,6 +128,7 @@ async fn three_machines_share_one_room() {
     a.post("/api/room/observe", json!({ "temp_c": 17.0 }));
     a.until("its own correction in the history", |a| a.get("/api/events").to_string().contains("room.observed")).await;
 
+    a.put_weather(json!({ "enabled": true, "label": "Home", "latitude": 10.0, "longitude": 20.0 }));
     a.post("/api/fleet/password", json!({ "create": true }));
     let password = a.password();
     for m in [&b, &c] {
@@ -157,6 +169,18 @@ async fn three_machines_share_one_room() {
             .await;
         }
     }
+
+    // One weather place for the fleet, without the name it has on A.
+    let weather = |m: &Machine| m.get("/api/config")["weather"].clone();
+    for m in [&b, &c] {
+        let there = json!({ "enabled": true, "label": "", "latitude": 10.0, "longitude": 20.0 });
+        m.until("A's weather place", |m| weather(m) == there).await;
+    }
+    c.put_weather(json!({ "enabled": false, "label": "", "latitude": 10.0, "longitude": 20.0 }));
+    for m in [&a, &b] {
+        m.until("the weather off", |m| weather(m)["enabled"] == false).await;
+    }
+    assert_eq!(weather(&a)["label"], "Home");
 
     // An edit and a switch on C reach B through A, and leave the rest alone.
     c.patch_room(json!({ "target_c": 23.0 }));

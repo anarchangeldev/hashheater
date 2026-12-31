@@ -9,7 +9,8 @@
 
 use crate::fleet_link::Hub;
 use hashheater_core::config::{RoomActivity, RoomConfig};
-use hashheater_core::room::groups;
+use hashheater_core::room::groups::{self, Location};
+use hashheater_core::weather::WeatherConfig;
 use hashheater_sync::{room_key, Msg, Now, Out, Replica, Saved, Tick};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -60,6 +61,9 @@ pub struct Step {
     pub tick: Option<Tick>,
 }
 
+/// Where the fleet reads the weather for.
+const WEATHER_KEY: &str = "weather";
+
 struct Inner {
     r: Replica,
     last_mono: i64,
@@ -67,6 +71,9 @@ struct Inner {
     synced: Option<(RoomConfig, RoomActivity)>,
     /// Groups to take in on the next step besides the changes (after moving rooms).
     pending: std::collections::BTreeSet<String>,
+    /// The weather place as last published or taken, and the fleet's value
+    /// looked at last (one that can't be used is not tried again).
+    weather: Option<(Location, Option<serde_json::Value>)>,
 }
 
 pub struct RoomSync {
@@ -118,7 +125,7 @@ impl RoomSync {
         // After a restart the fleet's groups are the truth for this room.
         let pending = my_room_keys(&r, me);
         let this = Arc::new(Self {
-            inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending }),
+            inner: Mutex::new(Inner { r, last_mono: now, synced: None, pending, weather: None }),
             hub: hub.clone(),
             path,
             name,
@@ -287,6 +294,40 @@ impl RoomSync {
         i.r = Replica::new(self.hub.id(), &log_id, Saved::default(), now);
         i.synced = None;
         i.pending.clear();
+        i.weather = None;
+    }
+
+    /// The weather place, one for the whole fleet: publish an edit made
+    /// here, or return the settings with the fleet's place taken in. On the
+    /// first look the fleet's place wins over the one here.
+    pub fn weather(&self, here: &WeatherConfig) -> Option<WeatherConfig> {
+        let mut i = self.inner.lock().ok()?;
+        let place = Location::of(here);
+        let edited = match &i.weather {
+            Some((last, _)) => *last != place,
+            None => here.enabled && i.r.get(WEATHER_KEY).is_none(),
+        };
+        if edited {
+            let value = serde_json::to_value(place).ok()?;
+            let now = Self::now(&mut i);
+            let out = i.r.set(WEATHER_KEY, value.clone(), now);
+            i.weather = Some((place, Some(value)));
+            drop(i);
+            self.send(out);
+            return None;
+        }
+        let fleet = i.r.get(WEATHER_KEY).cloned();
+        if i.weather.as_ref().is_some_and(|(_, seen)| *seen == fleet) {
+            return None;
+        }
+        let mut new = here.clone();
+        if let Some(v) = &fleet {
+            if let Err(e) = Location::apply(v, &mut new) {
+                tracing::warn!("fleet: weather place not taken: {e}");
+            }
+        }
+        i.weather = Some((Location::of(&new), fleet));
+        (new != *here).then_some(new)
     }
 
     /// The fleet's rooms with who is in them and who leads, for the Rooms

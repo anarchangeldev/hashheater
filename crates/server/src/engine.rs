@@ -430,6 +430,19 @@ impl Engine {
                         activity = applied;
                     }
                 }
+                if let Some(new) = sync.weather(&config.weather) {
+                    if let Ok(mut c) = self.config.write() {
+                        // Unless it was edited here this very moment.
+                        if c.weather == config.weather {
+                            c.weather = new;
+                            if let Some(p) = &self.config_path {
+                                if let Err(e) = c.save(p) {
+                                    tracing::warn!("saving the fleet's weather place failed: {e}");
+                                }
+                            }
+                        }
+                    }
+                }
                 if step.new_room {
                     sync.bring_history(self.room_history());
                 }
