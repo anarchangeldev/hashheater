@@ -80,6 +80,8 @@ export interface Room {
   learned?: { offset_c: number; weight: number; corrections: number }
   /** Hours HashHeater was off or asleep since the last correction. */
   uncertain_after_h?: number
+  /** How far off current_c may be (nine times out of ten within it), K. */
+  doubt_c?: number
   /** A 📍 correction now would teach the model something. */
   ask_correction?: boolean
   /** Outdoor temperature the model uses now and where it comes from. */

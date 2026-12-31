@@ -412,6 +412,7 @@ impl Engine {
             snap.room.outdoor_source = "weather";
         }
         snap.room.uncertain_after_h = self.uncertain_after_h;
+        snap.room.doubt_c = Some(self.doubt_c(learned, outdoor.is_some()));
         snap.room.ask_correction = self.wants_correction(learned.weight, ts);
         snap.room.correction = self.shared_correction(now);
 
@@ -628,6 +629,13 @@ impl Engine {
         }
 
         status
+    }
+
+    /// How far off the temperature may be now, after this step's correction.
+    fn doubt_c(&self, learned: hashheater_core::config::LearnedOffset, weather: bool) -> f64 {
+        let weight = self.learn_weight.unwrap_or(learned.weight);
+
+        hashheater_core::config::LearnedOffset { weight, ..learned }.doubt_c(self.last_correction_ts.is_some(), weather)
     }
 
     /// Ask quietly when a correction would teach something: the base has
@@ -878,6 +886,20 @@ mod tests {
         assert_eq!(after.room.correction.as_ref().map(|c| &c.id), Some(&shared.id), "the same one until the next");
         assert_eq!(run.engine.last_correction_ts, Some(corrected.ts));
         assert_eq!(run.events(), ["room.observed"]);
+    }
+
+    #[test]
+    fn the_doubt_shrinks_with_a_correction_and_grows_again() {
+        let mut run = Stepped::new(Settings::default(), |e| e);
+        let before = run.step().room.doubt_c.unwrap();
+
+        // So early that nothing is learned from it: the temperature is known all the same.
+        run.engine.observation().set(21.3);
+        let corrected = run.step().room.doubt_c.unwrap();
+        let hour_later = (0..3600).map(|_| run.step()).last().unwrap().room.doubt_c.unwrap();
+
+        assert_eq!((before, corrected), (3.4, 0.5));
+        assert!(corrected < hour_later && hour_later < before, "{hour_later}");
     }
 
     #[test]

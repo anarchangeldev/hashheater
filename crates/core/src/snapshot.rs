@@ -20,6 +20,9 @@ pub struct RoomState {
     /// hours since the last correction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncertain_after_h: Option<f64>,
+    /// How far off `current_c` may be, K (nine times out of ten within it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doubt_c: Option<f64>,
     /// A 📍 correction now would teach the model something.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ask_correction: bool,
@@ -203,6 +206,7 @@ impl Snapshot {
                 peers: peers.to_vec(),
                 correction: None,
                 uncertain_after_h: None,
+                doubt_c: None,
                 ask_correction: false,
                 outdoor_c: r.surroundings.outdoor_c,
                 outdoor_source: "setting",

@@ -238,14 +238,16 @@ fn the_doubt_is_neither_too_narrow_nor_too_wide() {
         let mut within = [(0, 0); 4];
         for r in &rooms {
             let (shown, learned) = estimate_and_learned(r, app);
+            let first = r.typed.iter().position(Option::is_some).unwrap_or(N);
             for i in (0..N).filter(|&i| r.running[i]) {
-                let when = match learned[i] {
-                    LearnedOffset { corrections: 0, .. } => 0,
-                    l if l.weight < 0.3 => 1,
-                    l if l.weight < 0.8 => 2,
+                let corrected = i > first;
+                let when = match learned[i].weight {
+                    _ if !corrected => 0,
+                    w if w < 0.3 => 1,
+                    w if w < 0.8 => 2,
                     _ => 3,
                 };
-                within[when].0 += usize::from((shown[i] - r.air[i]).abs() <= learned[i].doubt_c(weather));
+                within[when].0 += usize::from((shown[i] - r.air[i]).abs() <= learned[i].doubt_c(corrected, weather));
                 within[when].1 += 1;
             }
         }

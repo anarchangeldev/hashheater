@@ -89,19 +89,26 @@ impl LearnedOffset {
 
     /// How far off the estimate may be, K: nine times out of ten the room is
     /// within this. Half a degree right after a correction (nobody reads a
-    /// thermometer better), more as the base temperature gets its say again.
-    /// The numbers come from the made-up rooms in `tests/room_sim.rs`, which
-    /// also check that this is neither too narrow nor uselessly wide.
-    /// `weather`: the outdoor temperature is followed, not guessed.
-    pub fn doubt_c(&self, weather: bool) -> f64 {
-        const NEVER_CORRECTED: f64 = 3.4;
+    /// thermometer better), more as the base temperature gets its say again:
+    /// up to what is left once corrections taught something, or up to what a
+    /// bare description is worth. The numbers come from the made-up rooms in
+    /// `tests/room_sim.rs`, which also check that this is neither too narrow
+    /// nor uselessly wide.
+    /// `corrected`: somebody ever said how warm it is. `weather`: the outdoor
+    /// temperature is followed, not guessed.
+    pub fn doubt_c(&self, corrected: bool, weather: bool) -> f64 {
         const JUST_CORRECTED: f64 = 0.5;
-        let later = if weather { 1.2 } else { 1.4 };
+        const DESCRIBED_ONLY: f64 = 3.4;
+        let later = match (self.corrections, weather) {
+            (0, _) => DESCRIBED_ONLY,
+            (_, true) => 1.7,
+            (_, false) => 1.9,
+        };
 
-        if self.corrections == 0 {
-            NEVER_CORRECTED
+        if corrected {
+            JUST_CORRECTED + (later - JUST_CORRECTED) * self.weight
         } else {
-            JUST_CORRECTED + later * self.weight
+            DESCRIBED_ONLY
         }
     }
 }

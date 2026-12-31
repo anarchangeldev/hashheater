@@ -521,7 +521,8 @@ impl App {
         let [now_line, gauge, eta, dims] = Layout::vertical([Constraint::Length(1); 4]).areas(inner);
         f.render_widget(
             Line::from(vec![
-                format!("{:.1} °C", s.room.current_c).bold(),
+                format!("{:.1}{} °C", s.room.current_c, s.room.doubt_c.map_or(String::new(), |d| format!(" ± {d:.1}")))
+                    .bold(),
                 format!("  →  {:.1} °C", s.room.target_c).fg(MUTED),
             ]),
             now_line,

@@ -145,7 +145,7 @@
 
       <article class="card room">
         <h3>🏠 Room</h3>
-        <div class="value num">{snap.room.current_c.toFixed(1)} °C <span class="muted small">→ {snap.room.target_c.toFixed(1)} °C</span></div>
+        <div class="value num">{snap.room.current_c.toFixed(1)}{#if snap.room.doubt_c != null}<span class="muted small" title="An estimate: nine times out of ten the room is within this. A 📍 Correct makes it smaller.">&nbsp;± {snap.room.doubt_c.toFixed(1)}</span>{/if} °C <span class="muted small">→ {snap.room.target_c.toFixed(1)} °C</span></div>
         <div class="bar"><div class="fill" style="width: {progress * 100}%"></div></div>
         <div class="muted">
           {#if snap.forecast.time_to_target_s == null && snap.room.current_c > snap.forecast.equilibrium_c + 0.3}
