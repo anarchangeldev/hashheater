@@ -1541,6 +1541,50 @@ mod tests {
         assert!(Saved::parse("broken").is_err());
     }
 
+    /// Machines wander between two rooms and outside, with links that break
+    /// and wrong clocks. Whatever is typed in the office is 10 to 20 °C, so
+    /// anything else on the machine that stays there came from elsewhere.
+    #[test]
+    fn no_temperature_ever_follows_a_machine_into_another_room() {
+        for seed in 0..300 {
+            let mut r = Rng(seed);
+            let n = 2 + r.next(3) as usize;
+            let mut net = joined(n);
+            for node in &mut net.nodes {
+                node.clock_off = r.next(7_200_000) as i64 - 3_600_000;
+            }
+            net.correct(0, 15.0);
+            net.run(4);
+            let mut place = vec![0; n]; // office, attic, outside
+            for step in 0..120 {
+                let (a, b) = (r.next(n as u64) as usize, r.next(n as u64) as usize);
+                match r.next(6) {
+                    0 | 1 if a > 0 => {
+                        place[a] = r.next(3) as usize;
+                        let (room, away) = (["r1", "attic", "r1"][place[a]], place[a] == 2);
+                        net.act(a, |f, now| (f.set_me(&format!("Machine {a}"), Some(room), away, now), ()));
+                    }
+                    2 if place[a] == 2 => net.nodes[a].temp = 5.0,
+                    2 | 3 if place[a] < 2 => net.correct(a, [10.0, 30.0][place[a]] + r.next(100) as f64 / 10.0),
+                    4 => net.cut(a, b),
+                    _ => net.link(a, b),
+                }
+                if r.next(2) == 0 {
+                    net.deliver();
+                }
+                net.step(500 + r.next(8000) as i64);
+
+                let office = net.nodes[0].temp;
+                assert!((10.0..20.0).contains(&office), "seed {seed}, step {step}: {office} °C, {place:?}");
+            }
+            net.link_all();
+            net.run(60);
+            for i in (0..n).filter(|i| place[*i] == 0) {
+                assert_eq!(net.nodes[i].temp, net.nodes[0].temp, "seed {seed}, machine {i}");
+            }
+        }
+    }
+
     /// Random edits, splits, restarts and wrong clocks; once everything is
     /// connected again, all copies must be equal and one machine must lead.
     #[test]
