@@ -268,10 +268,13 @@ fn serve(
     }
 
     let (router, running) = (built.router, built.running);
+    // A task of its own: it answers until everything here has ended, so the
+    // app doesn't take over while this one still holds the right to heat.
+    let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = rt.spawn(async move { axum::serve(listener, service).await });
     let served = rt.block_on(async {
-        let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
         tokio::select! {
-            served = axum::serve(listener, service) => served,
+            ended = server => ended.map_err(std::io::Error::other).and_then(|served| served),
             () = asked_to_stop() => Ok(()),
             () = broken(&running) => Ok(()),
         }

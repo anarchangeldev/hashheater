@@ -108,8 +108,9 @@ pub fn run(hub: SensorHub, sim: bool, settings: Settings, reset: &[&str]) -> any
     };
     let mut terminal = ratatui::init();
     let result = app.run(&mut terminal);
-    ratatui::restore();
+    // First what heats: with the terminal gone, restoring it can fail.
     stop(&engine);
+    let _ = ratatui::try_restore();
 
     result
 }

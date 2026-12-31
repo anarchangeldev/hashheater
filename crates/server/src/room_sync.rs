@@ -282,10 +282,20 @@ impl RoomSync {
             }
         };
         // Edits made here since the last step: only the groups they touched.
+        let mut came_back = false;
         if let Some((r0, a0)) = i.synced.take() {
+            came_back = r0.away && !room.away;
+            let away = room.away;
             for (g, v) in groups::changed((&r0, a0), (room, *act)) {
+                if away && groups::SWITCHES.contains(&g) {
+                    continue; // somewhere else, not in this room
+                }
                 out.extend(i.r.set(&room_key(&room_id, g), v, now));
             }
+        }
+        // Back home: what goes on there counts again.
+        if came_back {
+            i.pending.extend(groups::SWITCHES.map(|g| room_key(&room_id, g)));
         }
         // What the others changed (and a whole room after moving into it).
         let changes = i.r.take_changes();
@@ -295,9 +305,17 @@ impl RoomSync {
         let theirs = changes.groups.iter().filter(|k| i.r.saved().groups.get(*k).is_some_and(|g| g.at.by != me));
         let keys: std::collections::BTreeSet<String> = pending.into_iter().chain(theirs.cloned()).collect();
         step.room_entries = changes.entries.iter().any(|e| e.room.as_deref() == Some(room_id.as_str()));
-        for key in &keys {
-            let Some(g) = key.strip_prefix(&prefix) else { continue };
-            let Some(v) = i.r.get(key).cloned() else { continue };
+        let mut incoming: Vec<&str> = keys.iter().filter_map(|key| key.strip_prefix(&prefix)).collect();
+        // Last, and again after a new description: what was learned holds for one only.
+        if incoming.contains(&groups::SHAPE) || incoming.contains(&groups::LEARNED) {
+            incoming.retain(|g| *g != groups::LEARNED);
+            incoming.push(groups::LEARNED);
+        }
+        for g in incoming {
+            if room.away && groups::SWITCHES.contains(&g) {
+                continue;
+            }
+            let Some(v) = i.r.get(&room_key(&room_id, g)).cloned() else { continue };
             match groups::apply(g, &v, room, act) {
                 Ok(true) => {
                     step.applied = true;
@@ -792,6 +810,71 @@ pub(crate) mod tests {
         let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
         s.step(&mut room, &mut act, 20.0, 0.0, true);
         assert_eq!((room.target_c, act.airing), (21.0, true), "the others still see these");
+    }
+
+    /// Set groups of this machine's room as another machine did meanwhile.
+    pub(crate) fn others_set(s: &RoomSync, set: &[(&str, serde_json::Value)]) {
+        let id = s.my_room().unwrap();
+        let mut i = s.inner.lock().unwrap();
+        let now = RoomSync::now(&mut i);
+        for (g, v) in set {
+            i.r.set(&room_key(&id, g), v.clone(), now);
+            i.pending.insert(room_key(&id, g));
+        }
+    }
+
+    /// The weather was switched on on another machine.
+    pub(crate) fn others_turn_the_weather_on(s: &RoomSync) {
+        let on = serde_json::to_value(Location { on: true, latitude: 12.3, longitude: 45.6 }).unwrap();
+        let mut i = s.inner.lock().unwrap();
+        let now = RoomSync::now(&mut i);
+        i.r.set(WEATHER_KEY, on, now);
+    }
+
+    #[test]
+    fn the_switches_at_home_are_not_those_of_a_machine_that_is_away() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let airing_at_home = || {
+            let key = room_key(&s.my_room().unwrap(), groups::AIRING);
+            s.inner.lock().unwrap().r.get(&key).cloned()
+        };
+
+        room.away = true;
+        act.airing = true; // a window at work
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!(airing_at_home(), Some(false.into()));
+        others_set(&s, &[(groups::HEATER, true.into()), (groups::TARGET, 23.0.into())]);
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!((act.space_heater, room.target_c), (false, 23.0), "the room's description still comes in");
+
+        room.away = false;
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!((act.airing, act.space_heater), (false, true), "back home: what goes on there");
+        assert_eq!(airing_at_home(), Some(false.into()));
+    }
+
+    #[test]
+    fn a_new_description_comes_with_what_was_learned_against_it() {
+        let (s, ..) = alone();
+        let (mut room, mut act) = (RoomConfig::default(), RoomActivity::default());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 1.5, weight: 0.0, corrections: 2 };
+        let warmer = RoomConfig { base_c: room.base_c + 4.0, learned, ..room.clone() };
+        let of_warmer: Vec<_> = groups::of(&warmer, act);
+
+        others_set(&s, &of_warmer);
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+        assert_eq!((room.base_c, room.learned), (warmer.base_c, learned));
+
+        // Described anew once more; what was learned doesn't fit it any more.
+        let shape = groups::of(&RoomConfig { base_c: 12.0, ..room.clone() }, act);
+        others_set(&s, &shape.into_iter().filter(|(g, _)| *g == groups::SHAPE).collect::<Vec<_>>());
+        s.step(&mut room, &mut act, 20.0, 0.0, true);
+
+        assert_eq!((room.base_c, room.learned.offset_c), (12.0, 0.0));
     }
 
     #[test]

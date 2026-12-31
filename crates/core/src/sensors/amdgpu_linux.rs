@@ -5,10 +5,7 @@ use super::{Availability, DeviceKind, DeviceSample, Reading, SensorProvider};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Default)]
-pub struct AmdGpuSysfsProvider {
-    cards: Vec<Card>,
-}
+pub struct AmdGpuSysfsProvider;
 
 struct Card {
     name: String,
@@ -42,6 +39,10 @@ fn find_hwmon(device: &Path) -> Option<PathBuf> {
         .find(|p| fs::read_to_string(p.join("name")).map(|n| n.trim() == "amdgpu").unwrap_or(false))
 }
 
+fn is_asleep(device: &Path) -> bool {
+    fs::read_to_string(device.join("power/runtime_status")).is_ok_and(|s| s.trim() == "suspended")
+}
+
 fn find_cards() -> Vec<Card> {
     let Ok(entries) = fs::read_dir("/sys/class/drm") else { return Vec::new() };
     let mut cards = Vec::new();
@@ -72,8 +73,7 @@ impl SensorProvider for AmdGpuSysfsProvider {
     }
 
     fn probe(&mut self) -> Availability {
-        self.cards = find_cards();
-        if self.cards.is_empty() {
+        if find_cards().is_empty() {
             Availability::unavailable("no AMD GPU found", None)
         } else {
             Availability::Available
@@ -82,7 +82,8 @@ impl SensorProvider for AmdGpuSysfsProvider {
 
     fn sample(&mut self) -> anyhow::Result<Vec<DeviceSample>> {
         let mut out = Vec::new();
-        for c in &self.cards {
+        // Looked up every time: cards come, go and get another hwmon number.
+        for c in &find_cards() {
             let mut s =
                 DeviceSample::new(format!("amdgpu:{}", c.name), DeviceKind::Gpu, format!("AMD GPU ({})", c.name));
             s.load_pct = read_num(&c.device.join("gpu_busy_percent"));
@@ -98,6 +99,11 @@ impl SensorProvider for AmdGpuSysfsProvider {
                         s.fan_pct = Some(pwm / max * 100.0);
                     }
                 }
+            }
+            // A card that sleeps may not say how warm it is. It isn't heating,
+            // so that mustn't stop another card.
+            if s.temp_c.is_none() && is_asleep(&c.device) {
+                continue;
             }
             out.push(s);
         }

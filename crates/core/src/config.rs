@@ -240,6 +240,21 @@ impl Thermal {
     }
 }
 
+/// A room's description in two numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Described {
+    pub base_c: f64,
+    pub loss_w_per_k: f64,
+}
+
+impl Described {
+    pub fn differs(&self, other: &Self) -> bool {
+        let loss = self.loss_w_per_k.max(1e-6);
+
+        (self.base_c - other.base_c).abs() > 0.5 || ((self.loss_w_per_k - other.loss_w_per_k) / loss).abs() > 0.1
+    }
+}
+
 impl RoomConfig {
     pub fn validate(&self) -> Result<(), String> {
         let g = &self.geometry;
@@ -306,10 +321,14 @@ impl RoomConfig {
     /// learned against this description no longer applies: the described
     /// base moves by over 0.5 °C or the heat loss by over 10 %.
     pub fn description_changed(&self, other: &RoomConfig) -> bool {
-        let (a, b) =
-            (self.thermal_described(RoomActivity::default()), other.thermal_described(RoomActivity::default()));
-        let ua = a.model.loss_w_per_k.max(1e-6);
-        (a.base_c - b.base_c).abs() > 0.5 || ((a.model.loss_w_per_k - b.model.loss_w_per_k) / ua).abs() > 0.1
+        self.described().differs(&other.described())
+    }
+
+    /// What the description comes down to, for telling two of them apart.
+    pub fn described(&self) -> Described {
+        let thermal = self.thermal_described(RoomActivity::default());
+
+        Described { base_c: thermal.base_c, loss_w_per_k: thermal.model.loss_w_per_k }
     }
 
     /// The room model from the description alone (what other machines may

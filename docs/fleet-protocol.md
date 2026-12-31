@@ -60,7 +60,10 @@ behind them), target, wattages, people, cat, airing, heater, learned offset.
 Each carries the time and the machine of its last edit, and **the latest edit
 wins**. Fields that only make sense together are in one group. An edit sends
 only the groups it changed, so two people changing different things don't undo
-each other. A group from a newer version is kept and passed on unread.
+each other. A group from a newer version is kept and passed on unread. The
+learned offset says which description it was learned against and counts only
+with that one. The switches (people, cat, airing, heater) of a machine that is
+away are its own.
 
 **History.** Corrections, airing and the heater, kept for 90 days. Every
 machine numbers its own entries and the others collect them, so nothing can

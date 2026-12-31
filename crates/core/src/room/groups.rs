@@ -5,7 +5,7 @@
 //! (the walls belong to the size). Values from another machine pass the
 //! same limits as a saved config before they touch anything.
 
-use crate::config::{LearnedOffset, Presence, RoomActivity, RoomConfig};
+use crate::config::{Described, LearnedOffset, Presence, RoomActivity, RoomConfig};
 use crate::physics::{Boundary, Construction, Insulation, RoomGeometry, Surroundings};
 use crate::weather::WeatherConfig;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,9 @@ pub const CAT: &str = "cat";
 pub const AIRING: &str = "airing";
 pub const HEATER: &str = "heater";
 pub const LEARNED: &str = "learned";
+
+/// What goes on where a machine is, not what the room is like.
+pub const SWITCHES: [&str; 4] = [PEOPLE, CAT, AIRING, HEATER];
 
 /// As many as the switch in the app allows.
 pub const MAX_PEOPLE: u8 = 20;
@@ -45,6 +48,9 @@ struct Wattages {
 struct Learned {
     offset_c: f64,
     corrections: u32,
+    /// The description it was learned against; older versions don't say.
+    #[serde(default)]
+    against: Option<Described>,
 }
 
 /// The whole room as (group, value).
@@ -87,15 +93,23 @@ pub fn of(room: &RoomConfig, activity: RoomActivity) -> Vec<(&'static str, Value
         (CAT, json!(cat)),
         (AIRING, json!(airing)),
         (HEATER, json!(space_heater)),
-        (LEARNED, json!(Learned { offset_c: *offset_c, corrections: *corrections })),
+        (LEARNED, json!(Learned { offset_c: *offset_c, corrections: *corrections, against: Some(room.described()) })),
     ]
 }
 
 /// Only the groups an edit changed. Sending the others too would undo what
 /// another machine is changing right now.
 pub fn changed(before: (&RoomConfig, RoomActivity), after: (&RoomConfig, RoomActivity)) -> Vec<(&'static str, Value)> {
+    // What it was learned against alone is no edit: sent, it would undo a
+    // correction made elsewhere.
+    let learned = |room: &RoomConfig| (room.learned.offset_c, room.learned.corrections);
     let old = of(before.0, before.1);
-    of(after.0, after.1).into_iter().zip(old).filter(|(new, old)| new.1 != old.1).map(|(new, _)| new).collect()
+    of(after.0, after.1)
+        .into_iter()
+        .zip(old)
+        .filter(|(new, old)| if new.0 == LEARNED { learned(before.0) != learned(after.0) } else { new.1 != old.1 })
+        .map(|(new, _)| new)
+        .collect()
 }
 
 /// Take one group into the room. On an error nothing has changed.
@@ -121,7 +135,11 @@ pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut R
         AIRING => a.airing = read(group, value)?,
         HEATER => a.space_heater = read(group, value)?,
         LEARNED => {
-            let Learned { offset_c, corrections } = read(group, value)?;
+            let Learned { offset_c, corrections, against } = read(group, value)?;
+            // Described anew on one machine while another one learned: that
+            // says nothing about the room as it is described now.
+            let applies = against.is_none_or(|a| !a.differs(&r.described()));
+            let (offset_c, corrections) = if applies { (offset_c, corrections) } else { (0.0, 0) };
             if (offset_c, corrections) != (r.learned.offset_c, r.learned.corrections) {
                 // Learned from a correction just now, wherever it was typed.
                 r.learned = LearnedOffset { offset_c, corrections, weight: 0.0 };
@@ -229,7 +247,10 @@ mod tests {
     fn every_group_is_one_edit_and_nothing_else_goes_along() {
         let base = (RoomConfig::default(), RoomActivity::default());
         let (full, activity) = office();
-        for (group, value) in of(&full, activity) {
+        // What was learned goes with a description: with the same one here.
+        let learned = RoomConfig { learned: full.learned, ..base.0.clone() };
+        let learned = of(&learned, base.1).into_iter().filter(|(g, _)| *g == LEARNED);
+        for (group, value) in of(&full, activity).into_iter().filter(|(g, _)| *g != LEARNED).chain(learned) {
             let (mut r, mut a) = base.clone();
             apply(group, &value, &mut r, &mut a).unwrap();
             let sent = changed((&base.0, base.1), (&r, a));
@@ -290,6 +311,21 @@ mod tests {
         assert_eq!(r.learned.weight, 0.4, "reading it again at the next start changes nothing");
         apply(LEARNED, &json!({"offset_c": 2.0, "corrections": 7}), &mut r, &mut a).unwrap();
         assert_eq!(r.learned, LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 7 });
+    }
+
+    #[test]
+    fn what_was_learned_against_another_description_is_not_taken() {
+        let (room, activity) = office();
+        let learned = of(&room, activity).pop().unwrap().1;
+        let taken_with_base = |base_c: f64| {
+            let (mut r, mut a) = (RoomConfig { base_c, learned: Default::default(), ..room.clone() }, activity);
+            apply(LEARNED, &learned, &mut r, &mut a).unwrap();
+            r.learned.offset_c
+        };
+
+        assert_eq!(taken_with_base(room.base_c), 1.25);
+        assert_eq!(taken_with_base(room.base_c + 0.2), 1.25, "hardly another room");
+        assert_eq!(taken_with_base(room.base_c + 4.0), 0.0, "two machines edited it apart");
     }
 
     #[test]

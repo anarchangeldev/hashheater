@@ -418,7 +418,10 @@ impl Engine {
             typed.or_else(|| self.correction_nearby(fleet.is_some(), &members, &config, now, carried.started));
         let room_c = match (correction, fleet.as_ref().and_then(|f| f.adopt_c)) {
             // Somewhere else: that says nothing about the room at home.
-            (Some(c), _) if config.room.away => c.temp_c,
+            (Some(c), _) if config.room.away => {
+                self.uncertain_after_h = None;
+                c.temp_c
+            }
             (Some(c), _) => self.correct(c, estimated, learned, &devices, fleet.as_ref(), now, ts),
             // Another machine of this room leads: follow its temperature
             // (nothing to learn from it here).
@@ -433,7 +436,8 @@ impl Engine {
         };
         carried.room_c = Some(room_c);
 
-        self.note_switches(carried, activity, room_c, fleet.as_ref(), ts);
+        let at_home = fleet.as_ref().filter(|_| !config.room.away);
+        self.note_switches(carried, activity, room_c, at_home, ts);
         let workload = self.tick_workload(&devices, pc_heat, &config, dt, now, ts);
         let mut snap = Snapshot::build(ts, self.demo, devices, providers, &config, room_c, activity, &peers, others_w);
         if let Some(w) = workload {
@@ -493,21 +497,23 @@ impl Engine {
             }
         }
         let room_id = sync.my_room();
-        if self.fleet_room.is_some() && self.fleet_room != room_id {
+        if !step.new_room && self.fleet_room.is_some() && self.fleet_room != room_id {
             // The estimate comes from the room it was in before.
             self.restart_learning(ts);
         }
         self.fleet_room = room_id;
         if let Some(new) = sync.weather(&config.weather) {
-            if let Some((_, weather_on)) = &mut self.described {
-                *weather_on = new.enabled;
-            }
             remember(&self.settings, "the fleet's weather place", |c| {
                 // Unless it was edited here this very moment.
                 if c.weather == config.weather {
                     c.weather = new;
                 }
+                config.weather = c.weather.clone();
             });
+            // Not switched here: what the room learned was started over there.
+            if let Some((_, weather_on)) = &mut self.described {
+                *weather_on = config.weather.enabled;
+            }
         }
         if step.new_room {
             sync.bring_history(self.room_history());
@@ -1048,17 +1054,40 @@ mod tests {
     }
 
     #[test]
+    fn the_weather_turned_on_elsewhere_keeps_what_the_room_learned() {
+        use crate::room_sync::tests::{hub, others_turn_the_weather_on};
+        let settings = in_office();
+        let learned = hashheater_core::config::LearnedOffset { offset_c: 2.0, weight: 0.0, corrections: 3 };
+        settings.set(|c| c.room.learned = learned).unwrap();
+        let (hub, dir) = hub("weather", &crate::link::Password::generate());
+        let sync = RoomSync::new(hub, dir.clone(), "weather", "machine".into());
+        let mut run = Stepped::new(settings.clone(), |e| e.with_sync(sync.clone()));
+        run.step();
+
+        others_turn_the_weather_on(&sync);
+        for _ in 0..3 {
+            run.step();
+        }
+
+        assert!(settings.read(|c| c.weather.enabled));
+        assert_eq!(settings.read(|c| c.room.learned.offset_c), 2.0, "started over there, if at all");
+        assert!(!run.events().contains(&"room.described".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_correction_while_away_says_nothing_about_the_room_at_home() {
         let settings = in_office();
         settings.set(|c| c.room.away = true).unwrap();
         let mut run = Stepped::new(settings.clone(), |e| e);
         run.step();
         run.engine.learn_weight = Some(1.0);
+        run.engine.uncertain_after_h = Some(9.0);
 
         run.engine.observation().set(26.0);
         let snap = run.step();
 
-        assert_eq!(snap.room.current_c, 26.0);
+        assert_eq!((snap.room.current_c, snap.room.uncertain_after_h), (26.0, None));
         assert_eq!(settings.read(|c| c.room.learned.corrections), 0);
         assert_eq!((snap.room.correction.clone(), run.events()), (None, Vec::new()));
     }
