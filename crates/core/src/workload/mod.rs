@@ -1274,6 +1274,58 @@ mod tests {
         }
     }
 
+    /// Mining whose only miner can't start: a file that is there but is no program.
+    fn mining_that_cannot_start(dir: &std::path::Path) -> miner::MiningWorkload {
+        std::fs::create_dir_all(dir).unwrap();
+        let bin = dir.join("miner.txt");
+        std::fs::write(&bin, "not a program").unwrap();
+        let p = miner::MinerProfile {
+            id: "sh".into(),
+            miner: miner::MinerKind::Custom,
+            binary: Some(bin),
+            extra_args: vec!["--run".into()],
+            custom_heats: miner::CustomHeats::Cpu,
+            ..Default::default()
+        };
+        let ctx = miner::MiningContext {
+            mining: miner::MiningConfig {
+                selected: Some("sh".into()),
+                profiles: vec![p],
+                gaming: gaming::GamePause { enabled: false, ..Default::default() },
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+        miner::MiningWorkload::new(Box::new(move || ctx.clone()))
+    }
+
+    #[test]
+    fn mining_that_cannot_start_is_not_running_and_retries_on_the_lanes_backoff() {
+        let dir = std::env::temp_dir().join(format!("hh-manager-not-a-miner-{}", std::process::id()));
+        let mining = mining_that_cannot_start(&dir);
+        let handle = mining.handle();
+        let (m, _, t0) = setup();
+        let mut m = m.with_workload(Mode::Mining, Box::new(mining));
+        m.set(Some(Mode::Mining), None, 0.0).unwrap();
+
+        for s in 0..=60 {
+            tick(&mut m, 50.0, t0 + Duration::from_secs(s), 100.0);
+            let st = m.status();
+            assert!(st.state != RunState::Running && !st.running, "{s} s: {:?}", st.state);
+            assert_eq!(m.retry_at, None, "{s} s: only the lane plans its next try");
+        }
+
+        let restart = handle.lock().unwrap().restart.clone().expect("the failed try is shown");
+        assert!(restart.reason.contains("could not start miner"), "why it failed is told here: {}", restart.reason);
+        // The lanes keep real time: within these simulated seconds only the
+        // first try happened, and the next is on the lane's own backoff.
+        assert_eq!(restart.attempt, 1, "the manager adds no tries of its own");
+        assert!((25.0..=30.0).contains(&restart.in_s), "{}", restart.in_s);
+        m.set(Some(Mode::Off), None, 61.0).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn rejects_bad_input_and_unbuilt_modes() {
         let (mut m, _, _) = setup();
