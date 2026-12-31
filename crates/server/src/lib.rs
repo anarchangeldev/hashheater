@@ -117,7 +117,7 @@ pub fn router(state: AppState, ui: UiSource) -> Router {
         .route("/api/snapshot", get(snapshot))
         .route("/api/ws", get(ws))
         .route("/api/config", get(get_config).put(put_config))
-        .route("/api/room", get(room_description))
+        .route("/api/room", get(room_description).patch(patch_room))
         .route("/api/fleet/room/{name}", get(fleet_room))
         .route("/api/room/observe", post(observe_room))
         .route("/api/room/activity", post(set_activity))
@@ -282,6 +282,52 @@ async fn put_config(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     Json(config_for(&new, &peer)).into_response()
+}
+
+/// Change only the room fields named in the body, e.g.
+/// `{"target_c": 22.5}` or `{"name": "Office", "away": false}`; everything
+/// else stays as it is now. Who is in the room and what it learned change
+/// only from this machine.
+async fn patch_room(
+    State(st): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(change): Json<serde_json::Map<String, serde_json::Value>>,
+) -> Response {
+    if let Err(e) = st.guard.check_token(&headers) {
+        return e.into_response();
+    }
+    let Ok(current) = st.config.read().map(|c| c.clone()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut room = serde_json::to_value(&current.room).unwrap_or_default();
+    for (k, v) in change {
+        if !is_local(&peer) && (k == "presence" || k == "learned") {
+            continue;
+        }
+        if room.get(&k).is_none() {
+            return (StatusCode::UNPROCESSABLE_ENTITY, format!("unknown room field: {k}")).into_response();
+        }
+        room[k] = v;
+    }
+    let mut new = current.clone();
+    new.room = match serde_json::from_value(room) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, format!("room: {e}")).into_response(),
+    };
+    if let Err(msg) = new.validate() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
+    }
+    if let Some(path) = &st.config_path {
+        if let Err(e) = new.save(path) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("saving config failed: {e}")).into_response();
+        }
+    }
+    match st.config.write() {
+        Ok(mut c) => c.room = new.room.clone(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    Json(hashheater_core::config::RoomDescription::of(&new.room)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1185,6 +1231,30 @@ mod tests {
         assert!(private_event("room.people"));
         assert!(private_event("room.cat.on") && private_event("room.cat.off"));
         assert!(!private_event("room.airing.start"));
+    }
+
+    #[tokio::test]
+    async fn patch_room_changes_only_what_it_names() {
+        let state = state_with_snapshot();
+        let token = state.guard.token().to_string();
+        state.config.write().unwrap().room.presence.people = 2;
+        let app = router(state.clone(), UiSource::None);
+        let patch = |body: &str| {
+            HttpRequest::builder()
+                .method("PATCH")
+                .uri("/api/room")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let (st, _) = call(app.clone(), patch(r#"{"target_c": 21.5, "name": "Office"}"#)).await;
+        assert_eq!(st, StatusCode::OK);
+        let c = state.config.read().unwrap().clone();
+        assert_eq!((c.room.target_c, c.room.name.as_str(), c.room.presence.people), (21.5, "Office", 2));
+        assert_eq!(call(app.clone(), patch(r#"{"nope": 1}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(call(app, patch(r#"{"target_c": 99}"#)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
