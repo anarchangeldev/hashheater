@@ -262,8 +262,7 @@ impl Hub {
 
     /// Register a link once the hello opened; replaces an older one to the
     /// same machine. Refused if the password changed since the handshake
-    /// began (`generation`), or while another start of the machine is linked:
-    /// two copies of one profile would push each other out forever. Returns its serial and the outbound queue.
+    /// began (`generation`). Returns its serial and the outbound queue.
     #[allow(clippy::type_complexity)]
     fn register(
         &self,
@@ -285,14 +284,14 @@ impl Hub {
             if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
                 return None;
             }
-            match l.get(&h.id) {
-                // A silent link ends by itself, so one that is there is in use.
-                Some(old) if old.boot != h.boot => {
-                    tracing::warn!("fleet link to {} refused: linked already, under the id of {}. Restarted a moment ago, or a copy of its profile?", h.name, old.info.name);
-                    return None;
+            if let Some(old) = l.get(&h.id) {
+                if old.boot == h.boot {
+                    tracing::info!("fleet link to {} replaced", h.name);
+                } else {
+                    tracing::info!("fleet link to {} (restarted)", h.name);
                 }
-                Some(_) => tracing::info!("fleet link to {} replaced", h.name),
-                None => tracing::info!("fleet link to {} is up", h.name),
+            } else {
+                tracing::info!("fleet link to {} is up", h.name);
             }
             l.insert(h.id.clone(), Live { info, boot: h.boot.clone(), tx, serial, pending: pending.clone() });
             drop(l);
@@ -443,6 +442,7 @@ async fn hellos(hub: &Hub, ws: &mut Frames, s: &mut Session) -> anyhow::Result<H
 /// password changes or the other side goes silent.
 async fn run(hub: Arc<Hub>, ws: Frames, mut s: Session, peer: Hello, outbound: bool, generation: u64) {
     let Some((serial, mut rx, pending)) = hub.register(&peer, outbound, generation) else {
+        tracing::debug!("fleet link to {}: the password changed meanwhile", peer.name);
         return;
     };
     let (mut reader, writer) = (ws.reader, spawn_writer(ws.writer));
@@ -665,25 +665,6 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         assert_eq!(*told.lock().unwrap(), 2, "each time is a whole greeting");
-    }
-
-    #[tokio::test]
-    async fn a_copied_profile_does_not_push_out_the_machine_it_was_copied_from() {
-        let p = Password::generate();
-        let (a, copy, b) = (temp_hub("a", &p), temp_hub("a", &p), temp_hub("b", &p));
-        let addr = serve(b.clone()).await;
-        let first = tokio::spawn(dial(a.clone(), addr.clone()));
-        assert!(until(|| b.is_linked("a") && a.is_linked("b")).await);
-
-        let second = tokio::time::timeout(Duration::from_secs(2), dial(copy.clone(), addr.clone())).await;
-        assert!(second.is_ok(), "hung up on");
-        assert!(a.is_linked("b") && b.is_linked("a") && !first.is_finished());
-
-        // A restarted machine looks the same, and its old link is gone.
-        a.close_links();
-        assert!(until(|| !b.is_linked("a")).await);
-        tokio::spawn(dial(copy.clone(), addr));
-        assert!(until(|| b.is_linked("a") && copy.is_linked("b")).await);
     }
 
     #[tokio::test]

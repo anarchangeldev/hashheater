@@ -37,8 +37,9 @@ machine in the middle can't search for keys that give matching digits. Each
 try succeeds with a chance of one in a million. One request can be open at a
 time, for 2 minutes, and a new attempt starts at most every 10 s. After a
 minute without an approval the request gives way if another machine asks.
-Attempts that stop halfway are counted and shown. "Block" is by address and lasts until the app
-restarts.
+Attempts that stop halfway are counted and shown. "Block" is by address and
+lasts until the app restarts; a blocked machine with a new address can ask
+again.
 
 This holds only if the person really compares the digits.
 
@@ -50,9 +51,6 @@ This holds only if the person really compares the digits.
 - The machine with the lower id dials. Members are found by mDNS.
 - Every ~2 s the machines exchange a beat. A link that is silent for 20 s is
   dropped and dialled again.
-- Of two machines with one id (a copied profile) the one linked first stays
-  linked and the other is refused. So a machine that lost power and is back at
-  once waits until its old link counts as silent.
 - Messages arrive in order or the link closes; none is skipped. After a
   reconnect both sides greet each other with everything they have.
 - Links form a mesh, and news is passed on, so two machines that can't reach
@@ -113,6 +111,8 @@ The heat of a machine that went silent still counts for 60 s.
 - Received values pass the same checks as a config file, but a member can
   still set a wrong temperature or description for its fleet. A machine that
   can't take an edit gives everyone its own value back, so they stay equal.
+- Two machines must not share one profile: a copied profile has to get a new
+  id, or the two keep replacing each other.
 - The name of a machine that has been silent for 15 s can be taken over by
   another one in the list of machines. Links are not affected: they need the
   fleet password.
