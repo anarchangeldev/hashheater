@@ -15,6 +15,7 @@
   import { edits } from './merge'
   import { MINERS, TEMPLATES, UNITS } from './mining-presets'
   import type { Snapshot } from './types'
+  import Hashrate from './Hashrate.svelte'
   import MiningEarnings from './MiningEarnings.svelte'
   import WorkHistory from './WorkHistory.svelte'
 
@@ -117,6 +118,7 @@
     if (!cfg) return
     cfg.profiles = cfg.profiles.filter((p) => p.id !== id)
     if (cfg.selected === id) cfg.selected = null
+    if (cfg.cpu_lane.selected === id) cfg.cpu_lane.selected = null
   }
 
   function move(i: number, d: number) {
@@ -139,17 +141,6 @@
         : source === 'kryptex'
           ? { source, coin: 'prl', price_id: 'pearl-2', miner_fee_pct: p.miner === 'srb_miner' ? 2 : 1 }
           : { source, algorithm: algo }
-  }
-
-  /** Hashrate editor: value in the unit that fits. */
-  function hrParts(h: number | null): [number | null, number] {
-    if (h == null) return [null, 1e6]
-    const u = [...UNITS].reverse().find(([, f]) => h >= f) ?? UNITS[0]
-    return [Number((h / u[1]).toPrecision(6)), u[1]]
-  }
-  function setHr(p: MinerProfile, value: string, factor: number) {
-    const v = Number(value)
-    p.hashrate_hs = value.trim() && Number.isFinite(v) && v > 0 ? v * factor : null
   }
 
   /** Send a change of the setup; the core answers with the whole setup. */
@@ -366,10 +357,7 @@
             <label>
               <span>Expected hashrate</span>
               <span class="row">
-                <input type="number" min="0" value={hrParts(p.hashrate_hs)[0]} onchange={(e) => setHr(p, e.currentTarget.value, hrParts(p.hashrate_hs)[1])} />
-                <select value={hrParts(p.hashrate_hs)[1]} onchange={(e) => { const v = hrParts(p.hashrate_hs)[0]; if (v != null) setHr(p, String(v), Number(e.currentTarget.value)) }}>
-                  {#each UNITS as [u, f] (u)}<option value={f}>{u}</option>{/each}
-                </select>
+                <Hashrate bind:hs={p.hashrate_hs} />
               </span>
             </label>
             <label><span>Expected power</span><span class="row"><input type="number" min="0" bind:value={p.power_w} /> <span class="muted">W</span></span></label>
