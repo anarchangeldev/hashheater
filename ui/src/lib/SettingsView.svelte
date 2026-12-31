@@ -3,6 +3,7 @@
   import { ApiError, getToken, setToken, tokenFromApp, why } from './api'
   import { isDesktop, openDataFolder, openInBrowser } from './desktop'
   import { form } from './form.svelte'
+  import MqttCard from './MqttCard.svelte'
   import SettingsForm from './SettingsForm.svelte'
   import { settings, type Settings } from './settings.svelte'
   import StartWithComputer from './StartWithComputer.svelte'
@@ -17,6 +18,7 @@
     ...(settings.pc ? [{ id: 'pc', label: 'This PC' }] : []),
     ...(askToken ? [{ id: 'token', label: 'Token' }] : []),
     { id: 'fleet', label: 'Fleet' },
+    ...(live ? [{ id: 'mqtt', label: 'Home Assistant' }] : []),
     { id: 'about', label: 'About' },
   ])
   /** The same as in the terminal; one set elsewhere stays. */
@@ -136,6 +138,8 @@
     <h3>🌐 Fleet</h3>
     <p class="muted small">See all HashHeaters in your home together. Turn it on or off in the <a href="#fleet">Fleet</a> tab.</p>
   </section>
+
+  {#if live}<MqttCard {live} />{/if}
 
   <section class="card" id="set-about">
     <h3>ℹ️ About</h3>

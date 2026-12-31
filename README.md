@@ -53,8 +53,9 @@ something useful — **crypto mining** or **science** (Folding@home).
 | 🌐 **Fleet** | every HashHeater on your network, together; machines with one fleet password share their rooms | ✅ |
 | 📈 **Prometheus** | `/metrics` for Grafana | ✅ |
 | 💡 **Philips Hue** | a lamp lit hints that somebody is in; a Hue thermometer can be the room sensor. Supported, but not tried on real Hue hardware yet | 🧪 |
+| 🏠 **Home Assistant** | tells an MQTT broker in your home the room, the heat and the guard; Home Assistant shows the machine by itself (read-only, not tried against a real broker yet) | ✅ |
 | 🎛️ **Thermostat** | power-limit control, quiet mode, preheat, spot prices | 🔜 |
-| 🏡 **Smart home** | MQTT, Home Assistant climate entity, notifications | 🔜 |
+| 🏡 **Smart home** | Home Assistant climate entity and commands, notifications | 🔜 |
 
 See the full [roadmap](docs/DESIGN.md#roadmap).
 
