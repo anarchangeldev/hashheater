@@ -63,8 +63,8 @@
   ]
   const availability = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)?.availability
   const modeInfo = (m: WorkloadMode) => w?.modes.find((x) => x.mode === m)
-  /** Nothing behind the mode here (--sim). */
-  const notBuilt = (m: WorkloadMode) => availability(m)?.state === 'unavailable' && !modeInfo(m)?.workload
+  /** Science has nothing behind it in --sim. (Mining without a workload only needs its setup.) */
+  const notBuilt = (m: WorkloadMode) => m === 'science' && !modeInfo(m)?.workload
   const blockedFor = (m: WorkloadMode) => {
     if (w?.mode === m) return null
     const info = modeInfo(m)
