@@ -24,9 +24,6 @@ pub const LEARNED: &str = "learned";
 /// What goes on where a machine is, not what the room is like.
 pub const SWITCHES: [&str; 4] = [PEOPLE, CAT, AIRING, HEATER];
 
-/// As many as the switch in the app allows.
-pub const MAX_PEOPLE: u8 = 20;
-
 #[derive(Serialize, Deserialize)]
 struct Shape {
     geometry: RoomGeometry,
@@ -155,12 +152,10 @@ pub fn apply(group: &str, value: &Value, room: &mut RoomConfig, activity: &mut R
         }
         _ => return Ok(false),
     }
-    r.validate()?;
-    if a.people > MAX_PEOPLE {
-        return Err(format!("at most {MAX_PEOPLE} people"));
-    }
-    r.learned.validate()?;
     r.presence = Presence { people: a.people, cat: a.cat };
+    r.validate()?;
+    r.presence.validate()?;
+    r.learned.validate()?;
     (*room, *activity) = (r, a);
     Ok(true)
 }
