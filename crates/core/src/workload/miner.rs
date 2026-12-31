@@ -1032,6 +1032,28 @@ mod tests {
         assert_eq!(w.handle().lock().unwrap().running, None);
     }
 
+    /// A refresh setting no check would let through (not a number) still
+    /// gives a refresh time, not a panic.
+    #[test]
+    fn a_refresh_that_is_no_number_does_not_stop_polling() {
+        let p = cfg(MinerKind::Xmrig);
+        let ctx = MiningContext {
+            mining: MiningConfig {
+                selected: Some(p.id.clone()),
+                profiles: vec![p],
+                prices: PriceFeedConfig { enabled: false, refresh_min: f64::NAN, account_stats: false },
+                ..Default::default()
+            },
+            price_per_kwh: 5.5,
+            currency: "CZK".into(),
+        };
+
+        let mut w = MinerWorkload::new(Box::new(move || ctx.clone()));
+        w.poll();
+
+        assert!(w.handle().lock().unwrap().profiles.len() == 1);
+    }
+
     #[test]
     fn a_new_algorithm_forgets_the_old_hashrate() {
         let ctx = Arc::new(Mutex::new(two_profiles(20.0, 30.0, Switching::Manual)));

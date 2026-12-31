@@ -315,10 +315,10 @@ impl MinerWorkload {
     /// Ask for prices when allowed, and what is known of them.
     fn quotes(&mut self, mining: &MiningConfig) -> Quotes {
         if mining.prices.enabled {
-            self.feed.want(mining, &self.ctx.currency, mining.prices.refresh_min);
+            self.feed.want(mining, &self.ctx.currency, mining.prices.refresh());
             self.feed.quotes()
         } else {
-            self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh_min);
+            self.feed.want(&MiningConfig::default(), &self.ctx.currency, mining.prices.refresh());
             Quotes::default()
         }
     }
