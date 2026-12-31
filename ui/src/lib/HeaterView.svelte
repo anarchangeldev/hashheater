@@ -298,7 +298,7 @@
   .edit { color: var(--muted); }
   .edit:hover { color: var(--ember); }
 
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; }
   .value { font-size: 1.9rem; font-weight: 700; margin-bottom: 4px; }
   .small { font-size: 0.8rem; }
   .room .muted { margin-top: 6px; }
@@ -330,7 +330,7 @@
   .fun { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   .fun span { display: inline-block; width: 1.6em; }
 
-  .devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 16px; }
+  .devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; margin-top: 16px; }
   .dev-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .kind { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--ember); border: 1px solid var(--line); padding: 2px 8px; border-radius: 6px; }
   .name { font-weight: 600; }

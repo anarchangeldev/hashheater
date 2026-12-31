@@ -61,7 +61,7 @@
 </div>
 
 <style>
-  .devices { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; }
+  .devices { display: grid; gap: 16px; padding-top: 16px; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); align-items: start; }
   .devices > p { grid-column: 1 / -1; }
   .head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
   .kind { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; color: var(--ember); border: 1px solid var(--line); padding: 2px 8px; border-radius: 6px; }

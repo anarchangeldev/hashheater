@@ -47,7 +47,7 @@
 
 <svelte:window onfocus={form.refresh} onhashchange={jumpToHash} />
 
-<div class="form" oninput={form.changed} onchange={form.changed}>
+<div class="settings-form" oninput={form.changed} onchange={form.changed}>
   <nav class="jump" aria-label="Sections of this page">
     {#each cards as c (c.id)}
       <button onclick={() => jump(c.id)}>{c.label}</button>
@@ -71,9 +71,9 @@
 </div>
 
 <style>
-  .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 760px; padding-top: 16px; }
+  .settings-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 760px; padding-top: 16px; }
   .jump { position: sticky; top: 0; z-index: 2; display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 0; background: var(--bg, #120c09); }
-  .form .jump button { font-size: 0.8rem; padding: 3px 11px; }
+  .settings-form .jump button { font-size: 0.8rem; padding: 3px 11px; }
   footer { display: flex; align-items: center; justify-content: flex-end; gap: 16px; min-height: 32px; }
   .status { font-size: 0.9rem; }
   .status:not(.idle) { position: fixed; right: 20px; bottom: 20px; z-index: 10; padding: 8px 14px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
@@ -83,24 +83,24 @@
 
   /* What is inside the cards. `:where` keeps these weak: a component's own style wins. */
   :global {
-    :where(.form) section[id] { scroll-margin-top: 52px; }
-    :where(.form) :where(.row) { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
-    :where(.form) :where(.row + .row, p + .row) { margin-top: 12px; }
-    :where(.form) :where(label) { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); min-width: 150px; max-width: 100%; }
-    :where(.form) :where(label span) { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-    :where(.form) :where(label.inline-check) { flex-direction: row; align-items: center; gap: 8px; margin: 8px 0; color: var(--text); }
-    :where(.form) :where(input, select) { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 120px; max-width: 100%; }
-    :where(.form) :where(select) { width: 260px; }
-    :where(.form) :where(input[type='checkbox']) { width: auto; padding: 0; }
-    :where(.form) :where(input, select):focus { outline: 2px solid var(--ember); outline-offset: 1px; }
-    :where(.form) :where(p) { margin: 10px 0 0; }
-    :where(.form) :where(h4) { margin: 16px 0 4px; font-size: 0.9rem; font-weight: 600; color: var(--muted); }
-    :where(.form) :where(.small) { font-size: 0.8rem; }
-    :where(.form) :where(.warn) { color: var(--warn); }
-    :where(.form) :where(a) { color: var(--ember-2); }
-    :where(.form) :where(button) { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
-    :where(.form) :where(button:hover:not(:disabled)) { color: var(--text); }
-    :where(.form) :where(button:disabled) { opacity: 0.4; cursor: default; }
-    :where(.form) :where(button.linkish) { background: none; border: none; padding: 0; color: var(--ember-2); text-decoration: underline; }
+    :where(.settings-form) section[id] { scroll-margin-top: 52px; }
+    :where(.settings-form) :where(.row) { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
+    :where(.settings-form) :where(.row + .row, p + .row) { margin-top: 12px; }
+    :where(.settings-form) :where(label) { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); min-width: 150px; max-width: 100%; }
+    :where(.settings-form) :where(label span) { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+    :where(.settings-form) :where(label.inline-check) { flex-direction: row; align-items: center; gap: 8px; margin: 8px 0; color: var(--text); }
+    :where(.settings-form) :where(input, select) { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 120px; max-width: 100%; }
+    :where(.settings-form) :where(select) { width: 260px; }
+    :where(.settings-form) :where(input[type='checkbox']) { width: auto; padding: 0; }
+    :where(.settings-form) :where(input, select):focus { outline: 2px solid var(--ember); outline-offset: 1px; }
+    :where(.settings-form) :where(p) { margin: 10px 0 0; }
+    :where(.settings-form) :where(h4) { margin: 16px 0 4px; font-size: 0.9rem; font-weight: 600; color: var(--muted); }
+    :where(.settings-form) :where(.small) { font-size: 0.8rem; }
+    :where(.settings-form) :where(.warn) { color: var(--warn); }
+    :where(.settings-form) :where(a) { color: var(--ember-2); }
+    :where(.settings-form) :where(button) { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+    :where(.settings-form) :where(button:hover:not(:disabled)) { color: var(--text); }
+    :where(.settings-form) :where(button:disabled) { opacity: 0.4; cursor: default; }
+    :where(.settings-form) :where(button.linkish) { background: none; border: none; padding: 0; color: var(--ember-2); text-decoration: underline; }
   }
 </style>

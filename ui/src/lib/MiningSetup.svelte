@@ -479,7 +479,7 @@
   td { padding: 5px 6px; border-bottom: 1px dashed var(--panel-2); vertical-align: top; }
   tr.active td { background: rgba(255, 140, 60, 0.07); }
   .est { font-size: 0.65rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin-left: 6px; color: var(--muted); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 12px 0; align-items: start; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; margin: 12px 0; align-items: start; }
   fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; display: grid; gap: 6px; align-content: start; }
   legend { color: var(--muted); font-size: 0.85rem; padding: 0 6px; }
   details { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }

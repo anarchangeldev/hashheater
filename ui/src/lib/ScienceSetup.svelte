@@ -359,7 +359,7 @@
   .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; min-width: 70px; }
   .bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--ember-2)); }
   .dev { font-size: 0.7rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; color: var(--muted); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
   .kv { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
   .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
   .kv li span { color: var(--muted); }

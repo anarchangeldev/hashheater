@@ -180,7 +180,7 @@
   .side div { display: grid; gap: 2px; }
   .side b { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
   .side small, .tile small { color: var(--muted); font-size: 0.75rem; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
   .tile { display: grid; gap: 3px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
   .tile b { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
   .workers { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 0.85rem; }

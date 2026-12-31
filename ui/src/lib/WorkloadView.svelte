@@ -382,7 +382,7 @@
 </script>
 
 <style>
-  .workload { padding-top: 16px; display: grid; gap: 16px; }
+  .workload { padding-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .empty { max-width: 640px; }
   .small { font-size: 0.8rem; }
   .warn { color: var(--warn); }
@@ -412,7 +412,7 @@
   .mode.active { background: linear-gradient(180deg, var(--ember-2), var(--ember)); border-color: transparent; color: #1a0e08; font-weight: 600; }
   .slider { display: grid; gap: 8px; margin-top: 18px; max-width: 520px; }
   .slider input { accent-color: var(--ember); width: 100%; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
   .kv, .temps { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; font-size: 0.9rem; }
   .kv li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--panel-2); padding: 2px 0; }
   .kv li span { color: var(--muted); }
